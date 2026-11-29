@@ -128,7 +128,7 @@ BatchExportDialog        File > Batch export from template...
 
 Version
 -------
-1.8.1 (2026-11-28) - see `APP_VERSION` below and VERSION_HISTORY.md (the
+1.9.0 (2026-11-29) - see `APP_VERSION` below and VERSION_HISTORY.md (the
 same text as VERSION_HISTORY in this file).  Numbers follow Semantic Versioning: MAJOR.MINOR.PATCH.
 
 Developer
@@ -323,8 +323,8 @@ APP_NAME = "APlot"
 # Each release also gets a line in VERSION_HISTORY (and VERSION_HISTORY.md), the
 # date below, the same number in the description at the top of this file -
 # and, with git, a tag: `git tag -a v1.0.0 -m "APlot 1.0.0"`.
-APP_VERSION = "1.8.1"
-APP_VERSION_DATE = "2026-11-28"
+APP_VERSION = "1.9.0"
+APP_VERSION_DATE = "2026-11-29"
 __version__ = APP_VERSION
 # The Quick Look extensions of a Mac (the APlotQuickLook folder) have their
 # own number: it is raised only when that folder changes, so an update of
@@ -633,6 +633,15 @@ GAP_MARK = "<GAP>"
 EXCLUDED_MARK = "<EXCLUDED>"
 EXCLUDED_PREFIX = "#"
 EXCLUDED_INK = "#7d848e"     # the grey of a value left out
+# The paint bucket colours cells of a sheet: a mark for the eye only - the
+# diagrams and the analysis never look at it.  Pale shades, so the numbers
+# stay easy to read; the blue is kept away from the blue of the selection.
+CELL_COLORS = (("Yellow", "#fff1a6"), ("Orange", "#ffd9b0"),
+               ("Red", "#ffc8c4"), ("Pink", "#f9cbe6"),
+               ("Purple", "#ddd1f6"), ("Blue", "#c4e4f2"),
+               ("Green", "#cdecc6"), ("Grey", "#e2e4e8"))
+CELL_COLOR_DEFAULT = CELL_COLORS[0][1]      # yellow
+CELL_COLOR_INK = "#1f2328"   # the text on a coloured cell, light or dark theme
 # One curve is drawn with several artists - the line, the filled area under
 # it, its error bars - which matplotlib lays at distances of a few tenths
 # from each other.  Those distances are squeezed into this much, so that a
@@ -4031,9 +4040,78 @@ def _paint_exclude(draw, box):
                   fill=ICON_ROSE, width=width)
 
 
+def _darker(color, factor=0.62):
+    """The same colour in a deeper shade: the edge drawn around it."""
+    text = safe_hex(color, ICON_EDGE).lstrip("#")
+    red, green, blue = (int(text[at:at + 2], 16) for at in (0, 2, 4))
+    return "#%02x%02x%02x" % tuple(int(one * factor)
+                                   for one in (red, green, blue))
+
+
+def _paint_bucket(draw, box, color=CELL_COLOR_DEFAULT):
+    """A tipped paint bucket over a strip of the colour it pours."""
+    edge = max(1, int(round(0.026 * box)))
+    paint = safe_hex(color, CELL_COLOR_DEFAULT)
+    paint_edge = _darker(paint, 0.72)
+    # the bucket, tipped to the right around its middle
+    turn = math.radians(-35)
+    cx, cy = 0.40, 0.40
+
+    def placed(points):
+        cos, sin = math.cos(turn), math.sin(turn)
+        return [((cx + x * cos - y * sin) * box, (cy + x * sin + y * cos) * box)
+                for x, y in points]
+
+    # the paint running over the lip and dripping down (behind the bucket)
+    lip_top, lip_low = placed([(0.25, -0.17), (0.20, 0.02)])
+    pour = [lip_top, (0.90 * box, 0.42 * box), (0.90 * box, 0.58 * box),
+            (0.76 * box, 0.58 * box), (0.76 * box, 0.48 * box), lip_low]
+    draw.polygon(pour, fill=paint, outline=paint_edge, width=edge)
+    drop = 0.075 * box
+    draw.ellipse([0.83 * box - drop, 0.61 * box - drop,
+                  0.83 * box + drop, 0.61 * box + drop],
+                 fill=paint, outline=paint_edge, width=edge)
+    draw.rectangle([0.77 * box, 0.50 * box, 0.89 * box, 0.60 * box],
+                   fill=paint)
+    # the handle, the body and the open top full of paint
+    handle = placed([(-0.22, -0.17), (-0.22, -0.34), (-0.10, -0.43),
+                     (0.10, -0.43), (0.22, -0.34), (0.22, -0.17)])
+    draw.line(handle, fill=ICON_EDGE, width=max(1, int(round(0.035 * box))),
+              joint="curve")
+    draw.polygon(placed([(-0.26, -0.17), (0.26, -0.17), (0.19, 0.25),
+                         (-0.19, 0.25)]),
+                 fill=ICON_GEAR, outline=ICON_EDGE, width=edge)
+    draw.polygon(placed([(-0.26, -0.17), (0.26, -0.17), (0.245, -0.08),
+                         (-0.245, -0.08)]),
+                 fill=paint, outline=ICON_EDGE, width=edge)
+    # the strip of the chosen colour, as under a "fill colour" button
+    _bar(draw, box, 0.06, 0.78, 0.94, 0.96, paint, paint_edge, 0.026,
+         radius=0.03)
+
+
+def cell_color_icon(color=CELL_COLOR_DEFAULT, size=ICON_SIZE):
+    """The icon of the paint bucket button, in the colour it would pour."""
+    return _icon_photo(lambda draw, box: _paint_bucket(draw, box, color), size)
+
+
+def color_swatch_icon(color, size=14):
+    """A little square of a colour, for a line of the colour list; `None`
+    is a white square crossed out: no colour."""
+    def paint(draw, box):
+        width = max(1, int(round(0.06 * box)))
+        fill = safe_hex(color, "#ffffff") if color else "#ffffff"
+        draw.rectangle([0.06 * box, 0.06 * box, 0.94 * box, 0.94 * box],
+                       fill=fill, outline=_darker(fill) if color else ICON_EDGE,
+                       width=width)
+        if not color:
+            draw.line([(0.16 * box, 0.84 * box), (0.84 * box, 0.16 * box)],
+                      fill=ICON_DELETE_COLOR, width=width)
+    return _icon_photo(paint, size)
+
+
 FILE_ICON_PAINTERS = {"open": _paint_open, "save": _paint_save,
                       "import": _paint_import, "settings": _paint_settings,
-                      "exclude": _paint_exclude}
+                      "exclude": _paint_exclude, "bucket": _paint_bucket}
 
 
 # -- the tools of a diagram window, in the very same shades ----------------
@@ -4879,7 +4957,8 @@ class TableToolButton(ttk.Button):
     def describe(self):
         """The words of the tooltip: what this button does."""
         if self.action == "delete":
-            return "Delete row(s)" if self.kind == "row" else "Delete column"
+            return ("Delete the selected row(s)" if self.kind == "row"
+                    else "Delete the selected column(s)")
         places = {"above": "above", "below": "below", "before": "before", "after": "after", "end": "at the end"}
         thing = "row" if self.kind == "row" else "column"
         text = f"Insert {thing} {places.get(self.where, '')}"
@@ -11366,6 +11445,10 @@ class DataTable(ttk.Frame):
         # stored formulas do
         self.excluded = set()
         self._excluded_labels = []      # the italic #values laid over them
+        # the cells the paint bucket coloured: (row, column) -> "#rrggbb".
+        # A mark for the eye only, moved with its rows and columns as the
+        # cells left out are; drawn by the same labels over the cells.
+        self.cell_colors = {}
         self.plot_with_previous_var = tk.BooleanVar(value=False)
         # the highlighted block of cells: (row0, col0, row1, col1)
         self.block = None
@@ -11780,6 +11863,49 @@ class DataTable(ttk.Frame):
         self._changed()
         return done
 
+    def color_targets(self):
+        """The cells the paint bucket works on: every cell of the
+        highlighted block (or the selected cell), empty ones too."""
+        bounds = self.block_bounds()
+        if bounds is None:
+            return []
+        r0, c0, r1, c1 = bounds
+        return [(r, c) for r in range(r0, r1 + 1) for c in range(c0, c1 + 1)]
+
+    def paint_cells(self, color, toggle=False):
+        """Colour the selected cells; `None` takes their colour away.
+
+        With `toggle` (the bucket button itself) cells that all have this
+        colour already lose it - the button again takes it back, as the
+        `#` button does.  Returns "colored", "cleared" or None (nothing
+        selected, or nothing changed)."""
+        self._commit_edit()
+        cells = self.color_targets()
+        if not cells:
+            return None
+        color = safe_hex(color, None) if color else None
+        if color and toggle and all(self.cell_colors.get(cell) == color
+                                    for cell in cells):
+            color = None
+        if color:
+            if all(self.cell_colors.get(cell) == color for cell in cells):
+                return None
+            for cell in cells:
+                self.cell_colors[cell] = color
+            done = "colored"
+        else:
+            if not any(cell in self.cell_colors for cell in cells):
+                return None
+            for cell in cells:
+                self.cell_colors.pop(cell, None)
+            done = "cleared"
+        self._draw_excluded(force=True)
+        self._changed()
+        return done
+
+    def cell_color(self, row, col):
+        return self.cell_colors.get((int(row), int(col)))
+
     def _excluded_font(self):
         size = max(6, int(self.config_obj.get("table", "font_size")))
         font = getattr(self, "_excluded_font_obj", None)
@@ -11816,12 +11942,43 @@ class DataTable(ttk.Frame):
                 pass
         return label
 
+    def _cell_font(self):
+        """The font of the cells themselves, for a coloured cell's label."""
+        size = max(6, int(self.config_obj.get("table", "font_size")))
+        font = getattr(self, "_cell_font_obj", None)
+        if font is None:
+            try:
+                font = tkfont.nametofont("TkDefaultFont").copy()
+            except tk.TclError:
+                font = tkfont.Font()
+            self._cell_font_obj = font
+        try:
+            font.configure(size=size, slant="roman")
+        except tk.TclError:
+            pass
+        return font
+
+    @staticmethod
+    def _tinted(color, block):
+        """A coloured cell inside the selection: its colour and the blue
+        of the selection mixed, so that both show."""
+        if not block:
+            return color
+        try:
+            one, two = to_rgba(color)[:3], to_rgba(BLOCK_TINT)[:3]
+        except (ValueError, TypeError):
+            return BLOCK_TINT
+        return to_hex(tuple(0.5 * a + 0.5 * b for a, b in zip(one, two)))
+
     def _draw_excluded(self, force=False):
-        """Lay an italic `#value` over every left out cell on the screen."""
+        """Lay a label over every left out or coloured cell on the screen:
+        an italic grey `#value` over a value left out, the value on its
+        colour over a cell of the paint bucket (or both at once)."""
         pool = self._excluded_labels
         places = []
         rows = len(self.df.index)
-        if self.excluded and rows:
+        colors = getattr(self, "cell_colors", None) or {}
+        if (self.excluded or colors) and rows:
             tree = self.tree
             try:
                 height = tree.winfo_height()
@@ -11831,8 +11988,17 @@ class DataTable(ttk.Frame):
             first = max(0, int(top * rows) - 1)
             last = min(rows - 1, int(bottom * rows) + 1)
             columns = list(tree["columns"])
-            for r, c in sorted(self.excluded):
-                if not (first <= r <= last) or c >= len(columns):
+            marked = {cell for cell in self.excluded
+                      if first <= cell[0] <= last}
+            if len(colors) > (last - first + 1) * len(columns):
+                # whole columns painted: ask only the cells on the screen
+                marked.update((r, c) for r in range(first, last + 1)
+                              for c in range(len(columns)) if (r, c) in colors)
+            else:
+                marked.update(cell for cell in colors
+                              if first <= cell[0] <= last)
+            for r, c in sorted(marked):
+                if c >= len(columns):
                     continue
                 try:
                     box = tree.bbox(str(r), f"#{c + 1}")
@@ -11845,18 +12011,37 @@ class DataTable(ttk.Frame):
                 except tk.TclError:
                     shown = ""
                 block = "block" in (tree.item(str(r), "tags") or ())
-                places.append((box, f"{EXCLUDED_PREFIX}{shown}", block))
-        wanted = [(tuple(box), text, block) for box, text, block in places]
+                left_out = (r, c) in self.excluded
+                text = f"{EXCLUDED_PREFIX}{shown}" if left_out else shown
+                places.append((box, text, block, left_out, colors.get((r, c))))
+        wanted = [(tuple(box), text, block, left_out, color)
+                  for box, text, block, left_out, color in places]
         if not force and wanted == getattr(self, "_excluded_drawn", None):
             return len(wanted)
-        font = self._excluded_font() if wanted else None
+        italic = self._excluded_font() if wanted else None
+        upright = self._cell_font() if any(not one[3] for one in wanted) \
+            else None
         paper = self.table_background() if wanted else None
+        ink = None
         while len(pool) < len(places):
             pool.append(self._excluded_label())
-        for label, (box, text, block) in zip(pool, places):
+        for label, (box, text, block, left_out, color) in zip(pool, places):
             x, y, width, height_ = box
-            label.configure(text=text, font=font,
-                            background=BLOCK_TINT if block else paper)
+            if color:
+                background = self._tinted(color, block)
+            else:
+                background = BLOCK_TINT if block else paper
+            if left_out:
+                foreground = EXCLUDED_INK
+            elif color:
+                foreground = CELL_COLOR_INK
+            else:
+                if ink is None:
+                    ink = self.style.lookup("APlot.Treeview", "foreground") \
+                        or CELL_COLOR_INK
+                foreground = ink
+            label.configure(text=text, font=italic if left_out else upright,
+                            background=background, foreground=foreground)
             # clear of the lines of the net at its right and bottom
             label.place(x=x, y=y, width=max(1, width - 1),
                         height=max(1, height_ - 1))
@@ -13569,6 +13754,7 @@ class DataTable(ttk.Frame):
         if not keep_formulas:
             self.cell_formulas = {}
             self.excluded = set()
+            self.cell_colors = {}
         self.auto_columns = bool(blank)
         self.refresh(check_all=check_all)
         if self.auto_columns:
@@ -13820,6 +14006,8 @@ class DataTable(ttk.Frame):
                               in self.cell_formulas.items()}
         self.excluded = {((row + delta) if row >= at else row, col)
                          for row, col in self.excluded}
+        self.cell_colors = {((row + delta) if row >= at else row, col): color
+                            for (row, col), color in self.cell_colors.items()}
 
     def shift_column_formulas(self, at, delta=1):
         """The same for the columns from `at` on."""
@@ -13828,6 +14016,8 @@ class DataTable(ttk.Frame):
                               in self.cell_formulas.items()}
         self.excluded = {(row, (col + delta) if col >= at else col)
                          for row, col in self.excluded}
+        self.cell_colors = {(row, (col + delta) if col >= at else col): color
+                            for (row, col), color in self.cell_colors.items()}
 
     def remap_row_formulas(self, old_rows):
         """`old_rows[i]` is the row that becomes row `i`."""
@@ -13837,6 +14027,9 @@ class DataTable(ttk.Frame):
                               in self.cell_formulas.items() if row in place}
         self.excluded = {(place[row], col) for row, col in self.excluded
                          if row in place}
+        self.cell_colors = {(place[row], col): color
+                            for (row, col), color in self.cell_colors.items()
+                            if row in place}
 
     def renumber_formulas(self, rows=None, columns=None):
         """Rewrite the *text* of every formula after a move of the table.
@@ -13917,28 +14110,53 @@ class DataTable(ttk.Frame):
 
     def remove_column(self, name):
         """Delete one column with its data, and its stored formulas."""
+        return self.remove_columns([name])
+
+    def remove_columns(self, names):
+        """Delete these columns with their data, in one step.
+
+        Their formulas, left out cells and colours go with them; those on
+        their right move left by as many columns as were deleted before
+        them, and every formula is renumbered (a reference to a deleted
+        column becomes `#REF!`).  One column always stays.
+        """
         columns = [str(one) for one in self.df.columns]
-        name = str(name)
-        if name not in columns or len(columns) <= 1:
+        wanted = []
+        for name in names:
+            name = str(name)
+            if name in columns and name not in wanted:
+                wanted.append(name)
+        if not wanted or len(wanted) >= len(columns):
             return False
-        at = columns.index(name)
-        # the formulas of that column go with it, the ones on its right
-        # move one column to the left
-        self.cell_formulas = {(row, col - 1 if col > at else col): formula
+        gone = sorted(columns.index(name) for name in wanted)
+        gone_set = set(gone)
+
+        def moved(col):
+            return col - sum(1 for one in gone if one < col)
+
+        self.cell_formulas = {(row, moved(col)): formula
                               for (row, col), formula
-                              in self.cell_formulas.items() if col != at}
-        self.excluded = {(row, col - 1 if col > at else col)
-                         for row, col in self.excluded if col != at}
-        self.renumber_formulas(columns=(at, -1))
+                              in self.cell_formulas.items()
+                              if col not in gone_set}
+        self.excluded = {(row, moved(col)) for row, col in self.excluded
+                         if col not in gone_set}
+        self.cell_colors = {(row, moved(col)): color
+                            for (row, col), color in self.cell_colors.items()
+                            if col not in gone_set}
+        # from the right to the left: the places on the left stay true
+        for at in reversed(gone):
+            self.renumber_formulas(columns=(at, -1))
+        for name in wanted:
+            self.column_widths.pop(name, None)
         growing = getattr(self, "auto_columns", False)
         self.current_column = None
         self.block = None
-        self.set_dataframe(self.df.drop(columns=[name]), check_all=False,
+        self.set_dataframe(self.df.drop(columns=wanted), check_all=False,
                            keep_formulas=True)
         self.auto_columns = growing
         self.recalculate_all()
         self.select_cell(self.cursor[0] if self.cursor else 0,
-                         max(0, min(at, len(self.df.columns) - 1)))
+                         max(0, min(gone[0], len(self.df.columns) - 1)))
         return True
 
     def delete_row(self, index=None):
@@ -15249,6 +15467,18 @@ class DataTable(ttk.Frame):
         menu.add_command(label="Clear Cells (Delete)", command=self.clear_block)
         menu.add_command(label="Exclude / Include Values (#)",
                          command=self.toggle_exclusion)
+        colors = tk.Menu(menu, tearoff=0)
+        menu._pictures = []
+        for name, code in CELL_COLORS + (("No color", None),):
+            picture = color_swatch_icon(code)
+            command = (lambda code=code: self.paint_cells(code))
+            if picture is not None:
+                menu._pictures.append(picture)
+                colors.add_command(label=name, image=picture,
+                                   compound="left", command=command)
+            else:
+                colors.add_command(label=name, command=command)
+        menu.add_cascade(label="Cell Color", menu=colors)
         menu.add_separator()
         menu.add_command(label="Insert Row Above",
                          command=lambda: self.insert_row(self.cursor[0]))
@@ -15268,8 +15498,11 @@ class DataTable(ttk.Frame):
                                   col_idx if where == "before" else col_idx + 1)
 
     def _ask_delete_column(self, name):
+        """`None` is every column of the block."""
         if self.on_delete_column:
             return self.on_delete_column(name)
+        if name is None:
+            return self.remove_columns(self.selected_columns())
         return self.remove_column(name)
 
     def _show_header_context_menu(self, col_idx, event):
@@ -15291,8 +15524,14 @@ class DataTable(ttk.Frame):
             label="Insert Column After...",
             command=lambda: self._ask_new_column("after", col_idx))
         menu.add_command(label=f"Rename '{col_name}'...", command=lambda: self._begin_heading_edit(f"#{col_idx + 1}"))
-        menu.add_command(label=f"Delete Column '{col_name}'",
-                         command=lambda: self._ask_delete_column(col_name))
+        selected = self.selected_columns() if self.block is not None else []
+        if len(selected) > 1 and col_name in selected:
+            menu.add_command(
+                label=f"Delete {len(selected)} Selected Columns",
+                command=lambda: self._ask_delete_column(None))
+        else:
+            menu.add_command(label=f"Delete Column '{col_name}'",
+                             command=lambda: self._ask_delete_column(col_name))
         try:
             menu.tk_popup(event.x_root, event.y_root)
         finally:
@@ -28532,7 +28771,7 @@ It also answers a few questions on the command line:
 
 ## Version
 
-This is **APlot 1.8.1 (2026-11-28)**.  The number is written in one place
+This is **APlot 1.9.0 (2026-11-29)**.  The number is written in one place
 only, `APP_VERSION` near the top of `aplot.py` (with `APP_VERSION_DATE`
 beside it); the About window, `python3 aplot.py --version`, APlot.app on a
 Mac and every saved `.aplt` file (`application_version` in
@@ -28704,9 +28943,9 @@ Installing them:
   (once) - or in Terminal `xattr -dr com.apple.quarantine
   /Applications/APlot.app`.  "Read me first.txt" in the disk image says
   this, and the Quick Look extensions are in it as an optional `.zip`.
-* **.deb**: `sudo apt install ./aplot_1.8.1_amd64.deb` (a double click
+* **.deb**: `sudo apt install ./aplot_1.9.0_amd64.deb` (a double click
   opens it in the software installer too).  **.rpm**: `sudo dnf install
-  ./aplot-1.8.1-1.x86_64.rpm` (openSUSE: `sudo zypper install
+  ./aplot-1.9.0-1.x86_64.rpm` (openSUSE: `sudo zypper install
   --allow-unsigned-rpm ...`).  APlot is then in the applications menu,
   `aplot` starts it in a terminal, and the graph files have their icon and
   picture; it lives in `/usr/lib/aplot`, and even the thumbnailer runs on
@@ -28770,8 +29009,8 @@ updated with the newest `aplot.py` of the `main` branch, as always.
   the `.rpm` on Fedora and the `.msi` on Windows and tests each, and only
   then publishes the release with every package at once:
 
-        git tag -a v1.8.1 -m "APlot 1.8.1"
-        git push origin v1.8.1
+        git tag -a v1.9.0 -m "APlot 1.9.0"
+        git push origin v1.9.0
 
   (`Actions > Packages > Run workflow` builds and tests everything without
   a release; the packages are then downloads of that run.)  The releases
@@ -29198,13 +29437,14 @@ sheets together:
 | Save graph (disc icon) | first | Writes the whole graph - the sheets and the diagrams - into the `.aplt` file.  `Cmd/Ctrl+S`. |
 | (the Plot icon) | first | A picture of the style that will be drawn - it changes with the style chosen from the arrow. |
 | Add row (icon, split button) | first | Inserts an empty row **around the selected cell** and starts editing it. The arrow chooses the place: above, below, or at the end of the sheet. |
-| Delete row (icon) | first | Deletes every row the highlighted block touches. |
+| Delete row (icon) | first | Deletes every row the highlighted block touches (more than one after a confirmation). |
 | Add column (icon, split button) | first | Asks for a name and inserts an empty column **around the selected cell**. The arrow chooses: before, after, or at the right end of the sheet. |
-| Delete column (icon) | first | Deletes the column of the selected cell (after a confirmation). |
+| Delete column (icon) | first | Deletes **every column the highlighted block touches** - one cell selected, its column; a block over three columns, all three - after a confirmation, in one step that `Undo` takes back.  One column always stays. |
 | Gear (Settings) | first | Opens the settings editor (see section 5). |
 | **Regression** | second | Fits a curve to the columns of this sheet - see section 1.2.  `Ctrl/Cmd+R`, or `Plot > Regression...`. |
 | **Plot with previous tab** | second | Glues this sheet to the one before it, so that they are drawn in the same diagram (see `Sheets that are drawn together`).  Ticking it redraws nothing by itself: the next `Update` or `Plot` uses it.  It stands beside `Regression` on every sheet; on the first one there is nothing before it, so it cannot be ticked. |
 | **`#` (Exclude values)** | second, under `Add row` | Leaves the selected values **out of the diagrams and the analysis** - they stay in the sheet, written `#value` in grey italics.  Pressed again on them, it takes them back in.  See `Leaving values out (the # button)`. |
+| **Paint bucket** (split button) | second, beside `#` | **Colours the selected cells** - pale yellow to begin with; the arrow at its right chooses another pale colour or `No color`.  Pressed again on cells of its colour, it takes the colour away.  See `Colouring cells (the paint bucket)`. |
 
 Clearing, copying and pasting cells are done with the keys (`Delete`,
 `Ctrl/Cmd+C`, `Ctrl/Cmd+V`, `Ctrl/Cmd+X`) or with the `Edit` menu, which
@@ -29856,10 +30096,13 @@ about:
 Right-clicking inside the table opens a context menu:
 * On any **cell**: `Cut`, `Copy`, `Paste`, `Fill Down`, `Duplicate`,
   `Column Math...`, `Clear Cells`, `Exclude / Include Values (#)`,
+  `Cell Color` (the colours of the paint bucket and `No color`),
   `Insert Row Above`, `Insert Row Below`, `Delete Row(s)`.
 * On any **column header**: `Calculate Column '<name>'...`, `Sort Ascending`,
   `Sort Descending`, `Fill Down`, `Insert Column Before...`,
-  `Insert Column After...`, `Rename '<name>'...`, `Delete Column '<name>'`.
+  `Insert Column After...`, `Rename '<name>'...`, `Delete Column '<name>'`
+  (on a heading inside a selection of several columns:
+  `Delete N Selected Columns`).
 
 ### Column Math dialog
 
@@ -30248,6 +30491,34 @@ them, a column deleted beside them, the sheet sorted - as the formulas do.
 `Undo` takes the step back, and the `.aplt` file keeps them.  Typing a new
 value into such a cell keeps it left out; copying it copies the value
 itself.
+
+### Colouring cells (the paint bucket)
+
+Cells can be coloured to make them easy to find again - the values that
+matter, the rows of one measurement, a column to check.  Select the cells
+(a block, whole rows or columns) and press the **paint bucket**, the button
+beside the `#` button (or choose `Cell Color` in the right click menu of a
+cell):
+
+* the cells are painted **pale yellow** - empty cells too - and the values
+  stay as they were, in dark letters on the colour;
+* the **arrow** at the right of the button opens the list of the colours:
+  yellow, orange, red, pink, purple, blue, green and grey, all of them
+  pale so that the numbers stay easy to read.  Choosing one paints the
+  selected cells at once, and the bucket keeps it: the strip under the
+  bucket shows the colour the next press pours.  `No color` takes the
+  colour away from the selected cells;
+* **pressing the bucket again** on cells that all have its colour takes
+  the colour away; a block that is only partly of that colour is painted
+  all over.
+
+The colour is a mark for the eye only: the diagrams, the regression and
+the formulas do not see it.  A value left out with `#` keeps its colour
+under the grey `#value`.  The colours move with their rows and columns - a
+row inserted above them, a column deleted beside them, the sheet sorted -
+and a deleted row or column takes its colours with it.  `Undo` takes a
+colouring back, and the `.aplt` file keeps the colours of every sheet.
+Copying cells copies their values, not their colours.
 
 ### Column names
 
@@ -32491,6 +32762,7 @@ The numbers follow Semantic Versioning, `MAJOR.MINOR.PATCH` - see
 
 | Version | Date | What changed |
 | --- | --- | --- |
+| 1.9.0 | 2026-11-29 | **Cells coloured with a paint bucket**: the new bucket button beside the `#` button (and `Cell Color` in the right click menu of a cell) colours the selected cells - empty ones too - in pale yellow; the arrow at its right chooses one of eight pale colours (yellow, orange, red, pink, purple, blue, green, grey) or `No color`, and the icon shows the colour it pours.  Pressed again on cells of its colour, the bucket takes the colour away.  The colours are a mark for the eye only - the diagrams, the regression and the formulas do not see them; they move with their rows and columns, `Undo` takes them back, and the `.aplt` file keeps them (an older APlot opens such a file without them).  **`Delete column` deletes every selected column**: it deleted only the column of the cursor, however many columns were selected; now it deletes all the columns the selection touches at once (one question, one `Undo` step), as `Delete row` does with rows - their formulas, left out values and colours go with them, and a formula reading one of them gets `#REF!`.  One column always stays.  The right click menu of a heading inside a selection of columns offers `Delete N Selected Columns`, and the tooltips say `Delete the selected column(s)` / `row(s)`. |
 | 1.8.1 | 2026-11-28 | **Formulas in small letters**: `=if(c8<0.5,0,1)` gave `#ERROR!`, because `if`, `and`, `or` and `not` are words of Python itself - every function now works in small letters as well as in capitals, `;` may separate the arguments (`=IF(C8<0.5;0;1)`) and a single `=` compares (`=IF(A1=1,10,20)`).  `AND`, `OR`, `XOR` and `NOT` work at last (they were in the manual but gave `#NAME?`), as do `AVG` and `INT`, and `and` / `or` may stand between two conditions.  `SUM`, `MIN`, `MAX`, `AVERAGE`, `COUNT`, `MEDIAN` and `STDEV` take single cells and several ranges (`=MIN(A1,B2)`, `=SUM(A1:A5,C1)` gave `#VALUE!`); `IF` works out only the value it gives back (`=IF(A1=0,0,1/A1)` is 0, not `#DIV/0!`); `MEDIAN` of an even number of values is the middle of the two middle ones; `ROUND` takes a 5 away from zero, as Excel does.  **A whole row left out keeps its formula numbers**: with every cell of a row left out by the `#` button, a formula cell of that row (`=cos(A12/10)`) read its left out neighbour and showed `##N/A`; a left out formula cell now shows its own number, `#0.5403`, exactly as when it is left out alone.  **The X scale below and above the plot area**: the X column may tick both `x_B` and `x_T` - tick marks and numbers are drawn on both sides (the label below), `No frame` draws both lines, and the exported matplotlib program and the `.aplt` file keep it; at least one of the two stays ticked. |
 | 1.8.0 | 2026-11-28 | **APlot from a program**: `import aplot` and `aplot.Graph(table, style="line")` make a graph without opening a window; `diagram()` changes its look (`title`, `axis`, `curve`, `surface`, `legend`, `page` - or anything of the diagram through `state`), `save` writes the `.aplt` file and `export` the pictures (PDF, PNG, SVG...), with the very code of the menu, so the graph opens in APlot as it was made.  `Graph.open` reads a saved graph, and new numbers (`graph.data = table`) keep its look, as `Update plot` does.  A script draws with the built-in settings and never reads or changes yours (`settings="user"` takes them); a mistake is an `APlotError` with a message instead of a dialog.  **Pictures from the command line**: `aplot.py --export GRAPH.aplt` writes the picture of every diagram of saved graphs, `aplot.py --template STYLE.aplt DATA.csv ...` draws data files with the look of a saved graph - one picture each, and with `--save-graph` an `.aplt` too; a file that does not fit is reported and the others are still drawn.  **Two new commands in the File menu**: `Export as APlot script...` writes the whole graph as a Python program that draws it again with APlot - change its numbers or its look and run it; `Batch export from template...` draws other data files with the look of the graph on the screen (or of a graph file) into a folder, while the window stays usable. |
 | 1.7.1 | 2026-11-27 | **A legend moved outside the plot area is on the saved picture whole**: a legend box dragged above (or beside) the graph was shown on the screen, but `Save the figure`, `Copy figure` and the thumbnail cut the picture at the edge of the plot area, so the box was cut off or missing.  The picture now takes in every legend box wherever it stands, and the exported Python program does the same. |
@@ -32732,6 +33004,7 @@ class App:
             table.plot_with_previous_var.set(False)
             table.cell_formulas = {}
             table.excluded = set()
+            table.cell_colors = {}
             self.set_tab_color(index, None)
         return self.tables
 
@@ -33559,6 +33832,15 @@ class App:
         Tooltip(self.exclude_btn,
                 "Exclude selected values (not plotted, not analyzed) - "
                 "press again to include them")
+        # ...and beside it the paint bucket: it colours the selected cells,
+        # its arrow chooses the colour (pale yellow to begin with)
+        self.cell_color = CELL_COLOR_DEFAULT
+        self.paint_btn = ttk.Button(second, text="", width=0,
+                                    style=TOOLBAR_STYLE,
+                                    command=self.paint_selected_cells)
+        self.paint_btn.bind("<ButtonPress-1>", self._paint_button_pressed)
+        self.paint_btn.tooltip = Tooltip(self.paint_btn, "")
+        self._show_cell_color()
         for widget in (self.add_row_btn, self.plot_with_previous_cb,
                        self.regression_btn):
             widget.bind("<Configure>", lambda _e: self._place_exclude_button(),
@@ -33580,9 +33862,95 @@ class App:
             if beside.winfo_ismapped():
                 x = max(x, beside.winfo_x() + beside.winfo_width() + 12)
             button.place(x=x, y=0, bordermode="outside")
+            paint = getattr(self, "paint_btn", None)
+            if paint is not None:     # the bucket right beside it
+                paint.place(x=x + button.winfo_reqwidth() + 6, y=0,
+                            bordermode="outside")
         except tk.TclError:
             return None
         return x
+
+    # -- the paint bucket ----------------------------------------------------
+    PAINT_ARROW = " \u23f7"     # the small triangle of a split button
+    PAINT_ARROW_ZONE = 20       # the right pixels of the button: the list
+
+    def _show_cell_color(self):
+        """The bucket pours the chosen colour: its icon and tooltip say so."""
+        button = getattr(self, "paint_btn", None)
+        if button is None:
+            return None
+        name = next((label for label, code in CELL_COLORS
+                     if code == self.cell_color), self.cell_color)
+        picture = cell_color_icon(self.cell_color)
+        if picture is None:                  # no Pillow: words instead
+            button.configure(text="Color" + self.PAINT_ARROW)
+            self.as_tall_as_icons(button)
+        else:
+            button.icon_img = picture        # kept, or Tk lets it go
+            button.configure(image=picture, text=self.PAINT_ARROW,
+                             compound="left")
+        button.tooltip.set_text(
+            f"Color the selected cells ({name.lower()}) - press again to "
+            "remove the color; the arrow chooses the color")
+        return picture
+
+    def _paint_button_pressed(self, event):
+        """The arrow on the right of the bucket opens the colour list."""
+        try:
+            width = event.widget.winfo_width()
+        except tk.TclError:
+            return None
+        if event.x > width - self.PAINT_ARROW_ZONE:
+            self._show_cell_color_menu()
+            return "break"
+        return None
+
+    def _show_cell_color_menu(self, popup=True):
+        """The colours of the bucket, and `No color` to take them away."""
+        entries = [(label, color_swatch_icon(code),
+                    lambda code=code: self.choose_cell_color(code))
+                   for label, code in CELL_COLORS]
+        entries.append(("No color", color_swatch_icon(None),
+                        lambda: self.paint_selected_cells(color=None)))
+        where = None
+        if popup:
+            button = self.paint_btn
+            where = (button.winfo_rootx(),
+                     button.winfo_rooty() + button.winfo_height())
+        return popup_icon_menu(self.root, entries, where)
+
+    def choose_cell_color(self, color):
+        """A colour picked from the list: the bucket takes it and pours it
+        over the selected cells at once."""
+        self.cell_color = safe_hex(color, CELL_COLOR_DEFAULT)
+        self._show_cell_color()
+        return self.paint_selected_cells(color=self.cell_color, toggle=False)
+
+    def paint_selected_cells(self, color="current", toggle=True):
+        """The bucket: colour the selected cells of the sheet (`None` takes
+        their colour away).  The button itself toggles: cells that all have
+        the colour already lose it."""
+        table = self.table
+        if color == "current":
+            color = self.cell_color
+        done = table.paint_cells(color, toggle=toggle) \
+            if table is not None else None
+        if done is None:
+            note = ("Select the cells to color first (the paint bucket "
+                    "works on the selected cells)")
+            if table is not None and table.color_targets():
+                note = ""
+        elif done == "colored":
+            note = "Cells colored - the paint bucket again takes the color away"
+        else:
+            note = "Color removed from the cells"
+        label = getattr(table, "status_label", None)
+        if label is not None and note:
+            try:
+                label.configure(text=note)
+            except tk.TclError:
+                pass
+        return done
 
     def toggle_exclusion(self):
         """The # button: the selected values of the sheet are left out of
@@ -34708,6 +35076,8 @@ class App:
                      for name in frame.columns},
             "formulas": dict(getattr(table, "cell_formulas", {})),
             "excluded": sorted(getattr(table, "excluded", set()) or ()),
+            "cell_colors": sorted((r, c, color) for (r, c), color in
+                                  (getattr(table, "cell_colors", {}) or {}).items()),
             "random_seed": int(getattr(table, "random_seed", 0) or 0),
             "column_widths": dict(getattr(table, "column_widths", {}) or {}),
             "plot_with_previous": bool(
@@ -34734,6 +35104,8 @@ class App:
         table.cell_formulas = dict(snapshot.get("formulas") or {})
         table.excluded = {(int(r), int(c))
                           for r, c in snapshot.get("excluded") or ()}
+        table.cell_colors = {(int(r), int(c)): str(color) for r, c, color
+                             in snapshot.get("cell_colors") or ()}
         if snapshot.get("random_seed") is not None:
             table.random_seed = int(snapshot["random_seed"])
         for name, code in (snapshot.get("axes") or {}).items():
@@ -34942,6 +35314,11 @@ class App:
                 # the cells left out of the diagrams and the analysis
                 "excluded": [[int(r), int(c)] for r, c
                              in sorted(getattr(tab, "excluded", set()) or ())],
+                # the cells coloured with the paint bucket: [row, col, colour]
+                "cell_colors": [[int(r), int(c), str(color)]
+                                for (r, c), color in sorted(
+                                    (getattr(tab, "cell_colors", {})
+                                     or {}).items())],
                 # what RAND() and RANDN() draw from: the numbers of the
                 # sheet come back the same when the file is opened again
                 "random_seed": int(getattr(tab, "random_seed", 0) or 0),
@@ -35110,7 +35487,16 @@ class App:
                 except (TypeError, ValueError, IndexError):
                     pass
             table.excluded = excluded
-            if excluded:        # the italic #values, once the table is laid out
+            colors = {}
+            for place in tab_data.get("cell_colors") or ():
+                try:
+                    color = safe_hex(str(place[2]), None)
+                    if color:
+                        colors[(int(place[0]), int(place[1]))] = color
+                except (TypeError, ValueError, IndexError):
+                    pass
+            table.cell_colors = colors
+            if excluded or colors:   # their labels, once the table is laid out
                 table.after(60, lambda one=table: one._draw_gridlines(force=True))
             if tab_data.get("random_seed") is not None:
                 try:
@@ -35318,26 +35704,41 @@ class App:
         return followed
 
     def delete_column(self, name=None):
-        """Delete the column of the selected cell, with its data."""
+        """Delete every column the highlighted block touches, with their
+        data - or the column `name` (the menu of one column heading)."""
         columns = [str(one) for one in self.df.columns]
         if name is None:
-            cursor = self.table.cursor[1] if self.table.cursor else None
-            if cursor is not None and 0 <= cursor < len(columns):
-                name = columns[cursor]
-            else:
-                name = self.table.current_column
-        if name not in columns:
+            names = [one for one in self.table.selected_columns()
+                     if one in columns]
+            if not names and self.table.current_column in columns:
+                names = [self.table.current_column]
+        else:
+            names = [str(name)] if str(name) in columns else []
+        if not names:
             name = self._ask_column("Delete column")
-        if name is None:
-            return False
+            if name is None:
+                return False
+            names = [name]
         if len(columns) <= 1:
             messagebox.showinfo("Information", "The last column cannot be deleted.")
             return False
-        if not messagebox.askyesno("Delete column",
-                                   f"Delete the column '{name}' with its data?",
-                                   parent=self.root):
+        if len(names) >= len(columns):
+            messagebox.showinfo(
+                "Information", "Every column of the sheet is selected - at "
+                "least one column must stay.")
             return False
-        return self.table.remove_column(name)
+        if len(names) == 1:
+            question = ("Delete column", f"Delete the column '{names[0]}' "
+                        "with its data?")
+        else:
+            listed = ", ".join(f"'{one}'" for one in names[:6])
+            if len(names) > 6:
+                listed += ", ..."
+            question = ("Delete columns", f"Delete {len(names)} columns "
+                        f"({listed}) with their data?")
+        if not messagebox.askyesno(*question, parent=self.root):
+            return False
+        return self.table.remove_columns(names)
 
     # -- plotting ----------------------------------------------------------
     def _plottable(self, style=None):

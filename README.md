@@ -35,7 +35,7 @@ It also answers a few questions on the command line:
 
 ## Version
 
-This is **APlot 1.8.1 (2026-11-28)**.  The number is written in one place
+This is **APlot 1.9.0 (2026-11-29)**.  The number is written in one place
 only, `APP_VERSION` near the top of `aplot.py` (with `APP_VERSION_DATE`
 beside it); the About window, `python3 aplot.py --version`, APlot.app on a
 Mac and every saved `.aplt` file (`application_version` in
@@ -207,9 +207,9 @@ Installing them:
   (once) - or in Terminal `xattr -dr com.apple.quarantine
   /Applications/APlot.app`.  "Read me first.txt" in the disk image says
   this, and the Quick Look extensions are in it as an optional `.zip`.
-* **.deb**: `sudo apt install ./aplot_1.8.1_amd64.deb` (a double click
+* **.deb**: `sudo apt install ./aplot_1.9.0_amd64.deb` (a double click
   opens it in the software installer too).  **.rpm**: `sudo dnf install
-  ./aplot-1.8.1-1.x86_64.rpm` (openSUSE: `sudo zypper install
+  ./aplot-1.9.0-1.x86_64.rpm` (openSUSE: `sudo zypper install
   --allow-unsigned-rpm ...`).  APlot is then in the applications menu,
   `aplot` starts it in a terminal, and the graph files have their icon and
   picture; it lives in `/usr/lib/aplot`, and even the thumbnailer runs on
@@ -273,8 +273,8 @@ updated with the newest `aplot.py` of the `main` branch, as always.
   the `.rpm` on Fedora and the `.msi` on Windows and tests each, and only
   then publishes the release with every package at once:
 
-        git tag -a v1.8.1 -m "APlot 1.8.1"
-        git push origin v1.8.1
+        git tag -a v1.9.0 -m "APlot 1.9.0"
+        git push origin v1.9.0
 
   (`Actions > Packages > Run workflow` builds and tests everything without
   a release; the packages are then downloads of that run.)  The releases
@@ -701,13 +701,14 @@ sheets together:
 | Save graph (disc icon) | first | Writes the whole graph - the sheets and the diagrams - into the `.aplt` file.  `Cmd/Ctrl+S`. |
 | (the Plot icon) | first | A picture of the style that will be drawn - it changes with the style chosen from the arrow. |
 | Add row (icon, split button) | first | Inserts an empty row **around the selected cell** and starts editing it. The arrow chooses the place: above, below, or at the end of the sheet. |
-| Delete row (icon) | first | Deletes every row the highlighted block touches. |
+| Delete row (icon) | first | Deletes every row the highlighted block touches (more than one after a confirmation). |
 | Add column (icon, split button) | first | Asks for a name and inserts an empty column **around the selected cell**. The arrow chooses: before, after, or at the right end of the sheet. |
-| Delete column (icon) | first | Deletes the column of the selected cell (after a confirmation). |
+| Delete column (icon) | first | Deletes **every column the highlighted block touches** - one cell selected, its column; a block over three columns, all three - after a confirmation, in one step that `Undo` takes back.  One column always stays. |
 | Gear (Settings) | first | Opens the settings editor (see section 5). |
 | **Regression** | second | Fits a curve to the columns of this sheet - see section 1.2.  `Ctrl/Cmd+R`, or `Plot > Regression...`. |
 | **Plot with previous tab** | second | Glues this sheet to the one before it, so that they are drawn in the same diagram (see `Sheets that are drawn together`).  Ticking it redraws nothing by itself: the next `Update` or `Plot` uses it.  It stands beside `Regression` on every sheet; on the first one there is nothing before it, so it cannot be ticked. |
 | **`#` (Exclude values)** | second, under `Add row` | Leaves the selected values **out of the diagrams and the analysis** - they stay in the sheet, written `#value` in grey italics.  Pressed again on them, it takes them back in.  See `Leaving values out (the # button)`. |
+| **Paint bucket** (split button) | second, beside `#` | **Colours the selected cells** - pale yellow to begin with; the arrow at its right chooses another pale colour or `No color`.  Pressed again on cells of its colour, it takes the colour away.  See `Colouring cells (the paint bucket)`. |
 
 Clearing, copying and pasting cells are done with the keys (`Delete`,
 `Ctrl/Cmd+C`, `Ctrl/Cmd+V`, `Ctrl/Cmd+X`) or with the `Edit` menu, which
@@ -1359,10 +1360,13 @@ about:
 Right-clicking inside the table opens a context menu:
 * On any **cell**: `Cut`, `Copy`, `Paste`, `Fill Down`, `Duplicate`,
   `Column Math...`, `Clear Cells`, `Exclude / Include Values (#)`,
+  `Cell Color` (the colours of the paint bucket and `No color`),
   `Insert Row Above`, `Insert Row Below`, `Delete Row(s)`.
 * On any **column header**: `Calculate Column '<name>'...`, `Sort Ascending`,
   `Sort Descending`, `Fill Down`, `Insert Column Before...`,
-  `Insert Column After...`, `Rename '<name>'...`, `Delete Column '<name>'`.
+  `Insert Column After...`, `Rename '<name>'...`, `Delete Column '<name>'`
+  (on a heading inside a selection of several columns:
+  `Delete N Selected Columns`).
 
 ### Column Math dialog
 
@@ -1751,6 +1755,34 @@ them, a column deleted beside them, the sheet sorted - as the formulas do.
 `Undo` takes the step back, and the `.aplt` file keeps them.  Typing a new
 value into such a cell keeps it left out; copying it copies the value
 itself.
+
+### Colouring cells (the paint bucket)
+
+Cells can be coloured to make them easy to find again - the values that
+matter, the rows of one measurement, a column to check.  Select the cells
+(a block, whole rows or columns) and press the **paint bucket**, the button
+beside the `#` button (or choose `Cell Color` in the right click menu of a
+cell):
+
+* the cells are painted **pale yellow** - empty cells too - and the values
+  stay as they were, in dark letters on the colour;
+* the **arrow** at the right of the button opens the list of the colours:
+  yellow, orange, red, pink, purple, blue, green and grey, all of them
+  pale so that the numbers stay easy to read.  Choosing one paints the
+  selected cells at once, and the bucket keeps it: the strip under the
+  bucket shows the colour the next press pours.  `No color` takes the
+  colour away from the selected cells;
+* **pressing the bucket again** on cells that all have its colour takes
+  the colour away; a block that is only partly of that colour is painted
+  all over.
+
+The colour is a mark for the eye only: the diagrams, the regression and
+the formulas do not see it.  A value left out with `#` keeps its colour
+under the grey `#value`.  The colours move with their rows and columns - a
+row inserted above them, a column deleted beside them, the sheet sorted -
+and a deleted row or column takes its colours with it.  `Undo` takes a
+colouring back, and the `.aplt` file keeps the colours of every sheet.
+Copying cells copies their values, not their colours.
 
 ### Column names
 
