@@ -128,7 +128,7 @@ BatchExportDialog        File > Batch export from template...
 
 Version
 -------
-1.9.0 (2026-11-29) - see `APP_VERSION` below and VERSION_HISTORY.md (the
+1.9.1 (2026-11-29) - see `APP_VERSION` below and VERSION_HISTORY.md (the
 same text as VERSION_HISTORY in this file).  Numbers follow Semantic Versioning: MAJOR.MINOR.PATCH.
 
 Developer
@@ -323,7 +323,7 @@ APP_NAME = "APlot"
 # Each release also gets a line in VERSION_HISTORY (and VERSION_HISTORY.md), the
 # date below, the same number in the description at the top of this file -
 # and, with git, a tag: `git tag -a v1.0.0 -m "APlot 1.0.0"`.
-APP_VERSION = "1.9.0"
+APP_VERSION = "1.9.1"
 APP_VERSION_DATE = "2026-11-29"
 __version__ = APP_VERSION
 # The Quick Look extensions of a Mac (the APlotQuickLook folder) have their
@@ -565,11 +565,51 @@ LEGEND_STACK_STEP = 0.085
 NOTE_KEY = "note:"          # prefix that marks a free text box while dragging
 
 SHAPE_KINDS = [("Rectangle", "rect"), ("Triangle", "triangle"),
-               ("Circle", "circle"), ("Ellipse", "ellipse"), ("Line", "line")]
+               ("Circle", "circle"), ("Ellipse", "ellipse"),
+               ("4-pointed star", "star4"), ("5-pointed star", "star5"),
+               ("6-pointed star", "star6"), ("Line", "line")]
 OPEN_SHAPES = ("line",)     # drawings that are a stroke, not an area
+# the stars: how many points, and how deep the notches between them are
+# (the inner corners at this part of the way out to the points)
+STAR_SHAPES = {"star4": (4, 0.40), "star5": (5, 0.40), "star6": (6, 0.50)}
+
+
+def star_points(kind, x=0.0, y=0.0, w=1.0, h=1.0, y_down=False):
+    """The corners of a star filling the box (x, y, w, h), its first point
+    straight up.  The star is stretched to touch all four sides, so the
+    handles of the box sit on its points.  `y_down` is for pictures, whose
+    rows count downwards."""
+    points, depth = STAR_SHAPES.get(str(kind), (5, 0.40))
+    corners = []
+    for step in range(2 * points):
+        angle = math.pi / 2 + step * math.pi / points
+        reach = 1.0 if step % 2 == 0 else depth
+        corners.append((reach * math.cos(angle), reach * math.sin(angle)))
+    low_x = min(one[0] for one in corners)
+    high_x = max(one[0] for one in corners)
+    low_y = min(one[1] for one in corners)
+    high_y = max(one[1] for one in corners)
+    placed = []
+    for cx, cy in corners:
+        u = (cx - low_x) / (high_x - low_x)
+        v = (cy - low_y) / (high_y - low_y)
+        if y_down:
+            v = 1.0 - v
+        placed.append((x + u * w, y + v * h))
+    return placed
 
 ARROW_HEADS = [("Triangle head", "triangle"), ("Chevron head", "chevron"),
                ("Concave head", "concave"), ("Convex head", "convex")]
+# where an arrow has heads.  An arrow stores the head of its tail apart
+# (`tail_head`: "none", or a kind of ARROW_HEADS); for now both ends carry
+# the same kind, but the file can already hold a different one.
+ARROW_ENDS = [("Tip only", "tip"), ("Both ends", "both")]
+
+
+def arrow_both_ends(state):
+    """Does this arrow carry a head at its tail as well?"""
+    tail = (state or {}).get("tail_head", "none")
+    return bool(tail) and str(tail) != "none"
 # corners first, then the middle of the sides
 HANDLE_COUNT = 8
 ROTATE_HANDLE = 8           # the round control point above the object
@@ -1605,8 +1645,8 @@ DEFAULTS = {
         "fill_alpha": 0.6,
     },
     "arrow": {
-        "head": "Triangle head", "head_size": 14.0, "line_style": "Solid",
-        "line_width": 1.6, "color": "#000000",
+        "head": "Triangle head", "ends": "Tip only", "head_size": 14.0,
+        "line_style": "Solid", "line_width": 1.6, "color": "#000000",
     },
     "csv": {
         "separator": "auto", "decimal": "auto",
@@ -1716,6 +1756,7 @@ SETTINGS_SPEC = [
     ]),
     ("arrow", "Arrows", [
         ("head", "Arrow head", "choice", names(ARROW_HEADS)),
+        ("ends", "Arrow heads at", "choice", names(ARROW_ENDS)),
         ("head_size", "Head size [px]", "float"),
         ("line_style", "Line style", "choice", names(LINE_STYLES)),
         ("line_width", "Line thickness", "float"),
@@ -3567,14 +3608,17 @@ class ShapeToolButton(tk.Canvas):
         self._size = size
         self.family = family
         self.kind = kind
+        self.both = False               # an arrow with a head at each end
         self._on_draw = on_draw
         self._on_menu = on_menu
         self.bind("<Button-1>", self._clicked)
         self.set_shape(kind)
 
     # -- drawing the icon --------------------------------------------------
-    def set_shape(self, kind):
+    def set_shape(self, kind, both=None):
         self.kind = kind
+        if both is not None:
+            self.both = bool(both)
         self.delete("icon")
         pad = 4
         x0, y0 = pad, pad
@@ -3594,18 +3638,34 @@ class ShapeToolButton(tk.Canvas):
             self.create_oval(x0, y0, x1, y1, **style)
         elif kind == "ellipse":
             self.create_oval(x0, y0 + 3, x1, y1 - 3, **style)
+        elif kind in STAR_SHAPES:
+            corners = star_points(kind, x0 - 1, y0 - 1, x1 - x0 + 2,
+                                  y1 - y0 + 2, y_down=True)
+            self.create_polygon([value for point in corners for value in point],
+                                outline=self.LINE, fill=self.FILL, width=2,
+                                joinstyle="miter", tags="icon")
         else:
             self.create_rectangle(x0, y0 + 2, x1, y1 - 2, **style)
         self._draw_menu_arrow()
 
     def _draw_arrow_icon(self, kind, x0, y0, x1, y1):
-        """A right pointing arrow whose head shows the selected type."""
+        """A right pointing arrow whose head shows the selected type - with
+        the same head at its left end too when it is drawn at both ends."""
         middle = (y0 + y1) / 2
         # the head grows with the button
-        tip, back = x1, x1 - round(self._size * 0.32)
-        half = round(self._size * 0.2)
-        self.create_line(x0, middle, back, middle, fill=self.LINE, width=3,
-                         tags="icon")
+        # (two heads are a little smaller, so that the shaft still shows)
+        length = round(self._size * (0.24 if self.both else 0.32))
+        half = round(self._size * (0.17 if self.both else 0.2))
+        start = x0 + length if self.both else x0
+        self.create_line(start, middle, x1 - length, middle, fill=self.LINE,
+                         width=3, tags="icon")
+        self._draw_head_icon(kind, x1, middle, length, half, 1)
+        if self.both:
+            self._draw_head_icon(kind, x0, middle, length, half, -1)
+
+    def _draw_head_icon(self, kind, tip, middle, length, half, way):
+        """One head with its tip at `tip`, pointing right (way 1) or left."""
+        back = tip - way * length
         if kind == "chevron":
             self.create_line(back, middle - half, tip, middle, back,
                              middle + half, fill=self.LINE, width=3,
@@ -3613,10 +3673,10 @@ class ShapeToolButton(tk.Canvas):
             return
         if kind == "concave":
             points = [tip, middle, back, middle - half,
-                      back + 3, middle, back, middle + half]
+                      back + way * 3, middle, back, middle + half]
         elif kind == "convex":
             points = [tip, middle, back, middle - half,
-                      back - 2, middle, back, middle + half]
+                      back - way * 2, middle, back, middle + half]
         else:                                    # triangle
             points = [tip, middle, back, middle - half, back, middle + half]
         self.create_polygon(points, fill=self.FILL, outline=self.LINE,
@@ -4264,6 +4324,10 @@ def _paint_shape(kind):
                          outline=ICON_ADD_EDGE, width=width)
         elif kind == "ellipse":
             draw.ellipse([0.06 * box, 0.26 * box, 0.94 * box, 0.74 * box],
+                         fill=ICON_BLUE, outline=ICON_ADD_EDGE, width=width)
+        elif kind in STAR_SHAPES:
+            draw.polygon(star_points(kind, 0.06 * box, 0.06 * box, 0.88 * box,
+                                     0.88 * box, y_down=True),
                          fill=ICON_BLUE, outline=ICON_ADD_EDGE, width=width)
         elif kind == "line":
             draw.line([(low, high), (high, low)], fill=ICON_ADD_EDGE,
@@ -5955,6 +6019,10 @@ class ArrowDialog(DiagramMirror, ToolDialog):
 
         self.head_var = tk.StringVar(
             value=name_of(ARROW_HEADS, state["head"], "Triangle head"))
+        self.ends_var = tk.StringVar(
+            value=name_of(ARROW_ENDS,
+                          "both" if arrow_both_ends(state) else "tip",
+                          "Tip only"))
         self.size_var = tk.StringVar(value=f"{state['size']:g}")
         self.style_var = tk.StringVar(
             value=name_of(LINE_STYLES, state["style"], "Solid"))
@@ -5969,6 +6037,10 @@ class ArrowDialog(DiagramMirror, ToolDialog):
         self.field(head, 1, "Size [px]:",
                    ttk.Spinbox(head, from_=2, to=80, increment=1, width=8,
                                textvariable=self.size_var, command=self.apply))
+        ends = ttk.Combobox(head, textvariable=self.ends_var, state="readonly",
+                            values=names(ARROW_ENDS), width=16)
+        self.field(head, 2, "Heads at:", ends)
+        ends.bind("<<ComboboxSelected>>", lambda _e: self.apply())
 
         line = ttk.LabelFrame(self.body, text="Line", padding=8)
         line.pack(fill="x", pady=(10, 0))
@@ -6003,6 +6075,8 @@ class ArrowDialog(DiagramMirror, ToolDialog):
             return {}
         return {
             "head": (self.head_var, name_of(ARROW_HEADS, state.get("head"), None)),
+            "ends": (self.ends_var, name_of(
+                ARROW_ENDS, "both" if arrow_both_ends(state) else "tip", None)),
             "size": (self.size_var, field_number(state.get("size"), None)),
             "style": (self.style_var, name_of(LINE_STYLES, state.get("style"),
                                               None)),
@@ -6011,8 +6085,12 @@ class ArrowDialog(DiagramMirror, ToolDialog):
         }
 
     def values(self):
+        head = code_of(ARROW_HEADS, self.head_var.get(), "triangle")
+        both = code_of(ARROW_ENDS, self.ends_var.get(), "tip") == "both"
         return {
-            "head": code_of(ARROW_HEADS, self.head_var.get(), "triangle"),
+            "head": head,
+            # the tail carries the same head as the tip (for now)
+            "tail_head": head if both else "none",
             "size": max(2.0, to_float(self.size_var.get(), 14.0)),
             "style": code_of(LINE_STYLES, self.style_var.get(), "-"),
             "width": max(0.2, to_float(self.width_var.get(), 1.6)),
@@ -15794,6 +15872,8 @@ class PlotWindow(tk.Toplevel):
         self._pending_arrow = False
         self.arrow_head = code_of(ARROW_HEADS,
                                   config.get("arrow", "head"), "triangle")
+        self.arrow_both = code_of(ARROW_ENDS, config.get("arrow", "ends"),
+                                  "tip") == "both"
         # how far the title and the axis labels were dragged, in pixels
         self.text_offset = {"title": (0.0, 0.0), "x": (0.0, 0.0),
                             "y": (0.0, 0.0), "y2": (0.0, 0.0),
@@ -15990,6 +16070,8 @@ class PlotWindow(tk.Toplevel):
             background=button_background,
             on_draw=lambda: self.arm_arrow_drawing(armed=True),
             on_menu=self.show_arrow_menu)
+        if self.arrow_both:
+            self.arrow_button.set_shape(self.arrow_head, both=True)
         self.arrow_button.pack(side="left", padx=(4, 2), pady=2)
         self.arrow_button.bind(
             "<Enter>", lambda _e: toolbar.set_message(
@@ -22527,6 +22609,12 @@ class PlotWindow(tk.Toplevel):
                 out.append("%s.add_patch(Ellipse((%s, %s), %s, %s, %s))"
                            % (host, lit(x + w / 2), lit(y + h / 2), lit(w),
                               lit(h), common))
+            elif kind in STAR_SHAPES:
+                points = [[float(px), float(py)]
+                          for px, py in star_points(kind, x, y, w, h)]
+                out.append("%s.add_patch(Polygon(%s, closed=True, "
+                           "joinstyle='miter', %s))"
+                           % (host, lit(points), common))
             elif kind == PICTURE_KIND:
                 # the picture itself travels with the program, in one line
                 out.append("picture_%s = plt.imread(io.BytesIO(base64."
@@ -22552,36 +22640,36 @@ class PlotWindow(tk.Toplevel):
             out += ["", "# ----------------------------------------- the arrows"]
         for key, state in self.arrow_state.items():
             host = self.script_host("arrow", key)
-            points, shaft_end = self._head_polygon(state)
+            shaft_start, shaft_end, heads = self._arrow_parts(state)
             height = float(state.get("z") or Z_DEFAULT["arrow"])
             out.append(
                 "%s.plot([%s, %s], [%s, %s], transform=ax.transAxes, color=%s, "
                 "linestyle=%s, linewidth=%s, solid_capstyle='butt', "
                 "clip_on=False, zorder=%s, label='_nolegend_')"
-                % (host, lit(float(state["tail"][0])), lit(float(shaft_end[0])),
-                   lit(float(state["tail"][1])), lit(float(shaft_end[1])),
+                % (host, lit(float(shaft_start[0])), lit(float(shaft_end[0])),
+                   lit(float(shaft_start[1])), lit(float(shaft_end[1])),
                    lit(state["color"]), lit(state["style"]),
                    lit(float(state["width"])), lit(height)))
-            if points is None:
-                continue
-            corners = [[float(one[0]), float(one[1])] for one in points]
-            if state["head"] == "chevron":
-                out.append(
-                    "%s.plot(%s, %s, transform=ax.transAxes, color=%s, "
-                    "linestyle='-', linewidth=%s, solid_joinstyle='miter', "
-                    "clip_on=False, zorder=%s, label='_nolegend_')"
-                    % (host, lit([one[0] for one in corners]),
-                       lit([one[1] for one in corners]),
-                       lit(state["color"]), lit(float(state["width"])),
-                       lit(height)))
-            else:
-                out.append(
-                    "%s.add_patch(Polygon(%s, closed=True, "
-                    "transform=ax.transAxes, facecolor=%s, edgecolor=%s, "
-                    "linewidth=%s, clip_on=False, zorder=%s))"
-                    % (host, lit(corners), lit(state["color"]),
-                       lit(state["color"]),
-                       lit(max(0.2, float(state["width"]) * 0.5)), lit(height)))
+            for _end, kind, points in heads:
+                corners = [[float(one[0]), float(one[1])] for one in points]
+                if kind == "chevron":
+                    out.append(
+                        "%s.plot(%s, %s, transform=ax.transAxes, color=%s, "
+                        "linestyle='-', linewidth=%s, solid_joinstyle='miter', "
+                        "clip_on=False, zorder=%s, label='_nolegend_')"
+                        % (host, lit([one[0] for one in corners]),
+                           lit([one[1] for one in corners]),
+                           lit(state["color"]), lit(float(state["width"])),
+                           lit(height)))
+                else:
+                    out.append(
+                        "%s.add_patch(Polygon(%s, closed=True, "
+                        "transform=ax.transAxes, facecolor=%s, edgecolor=%s, "
+                        "linewidth=%s, clip_on=False, zorder=%s))"
+                        % (host, lit(corners), lit(state["color"]),
+                           lit(state["color"]),
+                           lit(max(0.2, float(state["width"]) * 0.5)),
+                           lit(height)))
         return out
 
     # -- saving / restoring the whole diagram ------------------------------
@@ -22681,6 +22769,7 @@ class PlotWindow(tk.Toplevel):
                         "name": str(name)}
                        for name, state in self.shape_state.items()],
             "arrows": [{"name": str(name), "head": state["head"],
+                        "tail_head": str(state.get("tail_head") or "none"),
                         "tail": [float(state["tail"][0]), float(state["tail"][1])],
                         "tip": [float(state["tip"][0]), float(state["tip"][1])],
                         "size": float(state["size"]), "style": state["style"],
@@ -22907,7 +22996,10 @@ class PlotWindow(tk.Toplevel):
             head = arrow.get("head", "triangle")
             base = self.default_arrow_state(head, arrow.get("tail", (0.3, 0.3)),
                                             arrow.get("tip", (0.5, 0.5)))
-            merged = {**base, **arrow, "head": head}
+            # an arrow of a file without it has its head at the tip only,
+            # whatever new arrows get now
+            merged = {**base, **arrow, "head": head,
+                      "tail_head": arrow.get("tail_head") or "none"}
             merged["tail"] = (float(merged["tail"][0]), float(merged["tail"][1]))
             merged["tip"] = (float(merged["tip"][0]), float(merged["tip"][1]))
             self.add_arrow(state={key_: value for key_, value in merged.items()
@@ -23408,6 +23500,9 @@ class PlotWindow(tk.Toplevel):
                             closed=True, **common)
         elif state["kind"] in ("circle", "ellipse"):
             patch = Ellipse((x + w / 2, y + h / 2), w, h, **common)
+        elif state["kind"] in STAR_SHAPES:
+            patch = Polygon(star_points(state["kind"], x, y, w, h),
+                            closed=True, joinstyle="miter", **common)
         else:
             patch = Rectangle((x, y), w, h, **common)
         host.add_patch(patch)
@@ -23736,21 +23831,51 @@ class PlotWindow(tk.Toplevel):
         return self._pending_arrow
 
     def show_arrow_menu(self, event=None, popup=True):
-        """The popup list of the arrow heads, each drawn beside its name."""
+        """The popup list of the arrow heads, each drawn beside its name,
+        and under them `Both ends`: new arrows get a head at the tail too."""
         entries = [(label, arrow_head_icon(code),
                     lambda c=code: self.arm_arrow_drawing(c, True))
                    for label, code in ARROW_HEADS]
-        where = None
+        menu = popup_icon_menu(self, entries, None)
+        menu._both_var = tk.BooleanVar(master=menu, value=self.arrow_both)
+        menu.add_separator()
+        menu.add_checkbutton(
+            label="Both ends", variable=menu._both_var,
+            command=lambda: self.set_arrow_both(menu._both_var.get()))
         if popup:
-            where = (self.arrow_button.winfo_rootx(),
-                     self.arrow_button.winfo_rooty()
-                     + self.arrow_button.winfo_height())
-        return popup_icon_menu(self, entries, where)
+            try:
+                menu.tk_popup(self.arrow_button.winfo_rootx(),
+                              self.arrow_button.winfo_rooty()
+                              + self.arrow_button.winfo_height())
+            finally:
+                menu.grab_release()
+        return menu
 
-    def default_arrow_state(self, head, tail, tip):
+    def set_arrow_both(self, both, arm=True):
+        """New arrows with a head at both ends (or at the tip only); the
+        choice is kept in the settings, as the kind of head is."""
+        self.arrow_both = bool(both)
+        self.settings.set("arrow", "ends", name_of(
+            ARROW_ENDS, "both" if self.arrow_both else "tip", "Tip only"))
+        try:
+            self.settings.save()
+        except OSError:
+            pass
+        try:
+            self.arrow_button.set_shape(self.arrow_head, both=self.arrow_both)
+        except (tk.TclError, AttributeError):
+            pass
+        if arm:
+            self.arm_arrow_drawing(armed=True)
+        return self.arrow_both
+
+    def default_arrow_state(self, head, tail, tip, both=None):
         cfg = self.settings.section("arrow")
+        if both is None:
+            both = getattr(self, "arrow_both", False)
         return {
-            "head": head, "tail": (float(tail[0]), float(tail[1])),
+            "head": head, "tail_head": head if both else "none",
+            "tail": (float(tail[0]), float(tail[1])),
             "tip": (float(tip[0]), float(tip[1])),
             "size": float(cfg["head_size"]),
             "style": code_of(LINE_STYLES, cfg["line_style"], "-"),
@@ -23792,7 +23917,17 @@ class PlotWindow(tk.Toplevel):
         self.draw()
 
     def _head_polygon(self, state):
-        """Head corners in axes coordinates, built in pixels so it is true."""
+        """Head corners at the tip in axes coordinates, and where the shaft
+        ends under it (see `_arrow_parts`)."""
+        _start, shaft_end, heads = self._arrow_parts(state)
+        tip = [points for end, _kind, points in heads if end == "tip"]
+        return (tip[0] if tip else None), shaft_end
+
+    def _arrow_parts(self, state):
+        """The pieces of one arrow, built in pixels so that they are true:
+        (shaft start, shaft end, [(end, kind, head corners)...]), all in
+        axes coordinates.  A head at the tail is the head of the tip turned
+        round; with two heads each may take at most half of the length."""
         transform = self.ax.transAxes
         inverse = transform.inverted()
         tail = np.array(transform.transform(state["tail"]), dtype=float)
@@ -23800,25 +23935,34 @@ class PlotWindow(tk.Toplevel):
         direction = tip - tail
         length = float(np.hypot(*direction))
         if length < 1e-6:
-            return None, state["tip"]
+            return state["tail"], state["tip"], []
         unit = direction / length
-        normal = np.array([-unit[1], unit[0]])
-        size = min(float(state["size"]), max(4.0, length))
-        half = size * 0.42
-        base = tip - unit * size
-        left, right = base + normal * half, base - normal * half
-        kind = state["head"]
-        if kind == "chevron":
-            points = [left, tip, right]
-        elif kind == "concave":
-            points = [tip, left, base + unit * size * 0.35, right]
-        elif kind == "convex":
-            points = [tip, left, base - unit * size * 0.22, right]
-        else:
-            points = [tip, left, right]
-        shaft_end = tip if kind == "chevron" else base + unit * size * 0.15
-        return ([inverse.transform(point) for point in points],
-                inverse.transform(shaft_end))
+        both = arrow_both_ends(state)
+        size = min(float(state["size"]),
+                   max(4.0, length / 2.0 if both else length))
+        ends = [("tip", state["head"], tip, unit)]
+        if both:
+            ends.append(("tail", state.get("tail_head") or state["head"],
+                         tail, -unit))
+        heads, shaft = [], {"tip": tip, "tail": tail}
+        for end, kind, point, way in ends:
+            normal = np.array([-way[1], way[0]])
+            half = size * 0.42
+            base = point - way * size
+            left, right = base + normal * half, base - normal * half
+            if kind == "chevron":
+                corners = [left, point, right]
+            elif kind == "concave":
+                corners = [point, left, base + way * size * 0.35, right]
+            elif kind == "convex":
+                corners = [point, left, base - way * size * 0.22, right]
+            else:
+                corners = [point, left, right]
+            heads.append((end, kind,
+                          [inverse.transform(one) for one in corners]))
+            shaft[end] = point if kind == "chevron" else base + way * size * 0.15
+        return (inverse.transform(shaft["tail"]), inverse.transform(shaft["tip"]),
+                heads)
 
     def refresh_arrow(self, key):
         for artist in self.arrows.pop(key, ()):
@@ -23826,18 +23970,18 @@ class PlotWindow(tk.Toplevel):
         state = self.arrow_state.get(key)
         if state is None:
             return None
-        points, shaft_end = self._head_polygon(state)
+        shaft_start, shaft_end, heads = self._arrow_parts(state)
         height = float(state.get("z") or Z_DEFAULT["arrow"])
         host = self.object_axes("arrow", key)
         shaft, = host.plot(
-            [state["tail"][0], shaft_end[0]], [state["tail"][1], shaft_end[1]],
+            [shaft_start[0], shaft_end[0]], [shaft_start[1], shaft_end[1]],
             transform=self.ax.transAxes, color=state["color"],
             linestyle=state["style"], linewidth=state["width"],
             solid_capstyle="butt", clip_on=False, zorder=height,
             label="_nolegend_")
         artists = [shaft]
-        if points is not None:
-            if state["head"] == "chevron":
+        for _end, kind, points in heads:
+            if kind == "chevron":
                 head, = host.plot(
                     [p[0] for p in points], [p[1] for p in points],
                     transform=self.ax.transAxes, color=state["color"],
@@ -28771,7 +28915,7 @@ It also answers a few questions on the command line:
 
 ## Version
 
-This is **APlot 1.9.0 (2026-11-29)**.  The number is written in one place
+This is **APlot 1.9.1 (2026-11-29)**.  The number is written in one place
 only, `APP_VERSION` near the top of `aplot.py` (with `APP_VERSION_DATE`
 beside it); the About window, `python3 aplot.py --version`, APlot.app on a
 Mac and every saved `.aplt` file (`application_version` in
@@ -28943,9 +29087,9 @@ Installing them:
   (once) - or in Terminal `xattr -dr com.apple.quarantine
   /Applications/APlot.app`.  "Read me first.txt" in the disk image says
   this, and the Quick Look extensions are in it as an optional `.zip`.
-* **.deb**: `sudo apt install ./aplot_1.9.0_amd64.deb` (a double click
+* **.deb**: `sudo apt install ./aplot_1.9.1_amd64.deb` (a double click
   opens it in the software installer too).  **.rpm**: `sudo dnf install
-  ./aplot-1.9.0-1.x86_64.rpm` (openSUSE: `sudo zypper install
+  ./aplot-1.9.1-1.x86_64.rpm` (openSUSE: `sudo zypper install
   --allow-unsigned-rpm ...`).  APlot is then in the applications menu,
   `aplot` starts it in a terminal, and the graph files have their icon and
   picture; it lives in `/usr/lib/aplot`, and even the thumbnailer runs on
@@ -29009,8 +29153,8 @@ updated with the newest `aplot.py` of the `main` branch, as always.
   the `.rpm` on Fedora and the `.msi` on Windows and tests each, and only
   then publishes the release with every package at once:
 
-        git tag -a v1.9.0 -m "APlot 1.9.0"
-        git push origin v1.9.0
+        git tag -a v1.9.1 -m "APlot 1.9.1"
+        git push origin v1.9.1
 
   (`Actions > Packages > Run workflow` builds and tests everything without
   a release; the packages are then downloads of that run.)  The releases
@@ -30787,7 +30931,7 @@ frame or sent back under it.
   still **behind the axes**, so adding a drawing never hides the frame by
   itself.
 
-### Drawing rectangles, triangles, circles, ellipses and lines
+### Drawing rectangles, triangles, circles, ellipses, stars and lines
 
 The button next to **T** is the drawing tool.  Its icon shows the shape
 that will be drawn, with a small arrow in its lower right corner:
@@ -30795,9 +30939,15 @@ that will be drawn, with a small arrow in its lower right corner:
 * clicking the **icon** starts drawing with the shape that is shown (a
   rectangle at the first start, later whatever was used last),
 * clicking the **arrow** opens the list `Rectangle`, `Triangle`, `Circle`,
-  `Ellipse`, `Line`, each line with a little picture of its shape; after
-  choosing one the tool is armed with it and the icon changes to that
-  shape.
+  `Ellipse`, `4-pointed star`, `5-pointed star`, `6-pointed star`, `Line`,
+  each line with a little picture of its shape; after choosing one the tool
+  is armed with it and the icon changes to that shape.
+
+A **star** stands with one point straight up and is stretched to fill the
+box it is drawn in, so its points touch the control points of the box:
+dragging a side makes it wider or taller, a corner with `Shift` keeps its
+proportions, and like the other areas it has a fill, a line and a
+rotation in its properties.
 
 While the tool is armed the button stays pressed and the pointer becomes a
 cross.  Press in the diagram and drag: the object is drawn between the
@@ -31093,7 +31243,9 @@ arrow in its lower right corner:
 * clicking the **arrow** in the corner opens the list `Triangle head`,
   `Chevron head`, `Concave head`, `Convex head`, each with a little arrow
   wearing that very head beside its name; the icon changes to the chosen
-  one.
+  one.  Under them, **`Both ends`** can be ticked: the new arrows then get
+  the same head at the tail too (the icon shows a head at each end).  The
+  choice is kept, like the head, until it is unticked.
 
 Press in the diagram at the **tail** of the arrow and drag: the arrow
 follows the pointer, so its length and its direction are drawn immediately,
@@ -31117,12 +31269,17 @@ An arrow behaves like the drawn objects:
   move it by one pixel, with `Shift` by ten),
 * a **second click** opens its **properties**: the arrow head
   (`Triangle`, `Chevron`, `Concave`, `Convex`), the head size in pixels,
-  the line style, the line thickness, the colour and a `Delete` button,
+  **`Heads at`** (`Tip only` or `Both ends` - an arrow already drawn is
+  turned into a double arrow here, and back), the line style, the line
+  thickness, the colour and a `Delete` button.  The two heads of a double
+  arrow have the same shape and size; on a very short arrow each takes at
+  most half of its length,
 * clicking an empty part of the diagram deselects it.
 
 The tip and the tail are kept in the coordinates of the plot area, so the
 arrows follow the graph wherever it is moved or resized on the page, while
-the head keeps its size in points.  They are stored in `.aplt` files, and the head, size,
+the head keeps its size in points.  They are stored in `.aplt` files (a file of an older
+APlot opens with one head per arrow), and the head, the ends, the size,
 line and colour of new arrows come from the `Arrows` tab of the settings.
 
 ### Pictures in the diagram
@@ -32672,7 +32829,7 @@ less room than a title.
 | Frame | Default frame style, thickness, colour, tick lengths, background colours, and the default size and origin of the axes (as fractions of the page). |
 | Text boxes | Font size and colour, frame and background of the text boxes added with the **T** button. |
 | Drawings | The shape the drawing tool starts with, and the line style, thickness, colour, fill colour and opacity of new objects. |
-| Arrows | The head type the arrow tool starts with, the head size in pixels, and the line style, thickness and colour of new arrows. |
+| Arrows | The head type the arrow tool starts with, whether new arrows have heads at both ends (`Arrow heads at`), the head size in pixels, and the line style, thickness and colour of new arrows. |
 | Data files | Field separator and decimal sign of text data files (`auto` recognises them). |
 | Updates | Whether APlot looks for a new version on GitHub once a week, at the start (see `Updates`). |
 
@@ -32762,6 +32919,7 @@ The numbers follow Semantic Versioning, `MAJOR.MINOR.PATCH` - see
 
 | Version | Date | What changed |
 | --- | --- | --- |
+| 1.9.1 | 2026-11-29 | **Arrows with a head at both ends**: `Heads at` in the arrow properties (a double click on an arrow) turns an arrow into a double arrow - `Both ends` gives its tail the same head as its tip, in the same size - and `Tip only` back; until now this took two arrows laid on each other.  `Both ends` in the menu of the arrow tool draws the new arrows that way (the icon shows a head at each end), and the choice is kept in the settings (`Arrows` > `Arrow heads at`).  On a very short arrow each head takes at most half of its length.  The exported matplotlib program draws both heads, and the `.aplt` file keeps the head of the tail apart (`tail_head`), so a different head at each end can come later without a new file format; a file of an older APlot opens with one head per arrow.  **Stars among the drawings**: the drawing tool lists a `4-pointed star`, a `5-pointed star` and a `6-pointed star` after the ellipse.  A star stands with a point straight up and fills the box it is drawn in, so the control points sit on its points; it has a line, a fill and a rotation like the other drawings, and is in the exported program and the `.aplt` file too (an older APlot does not know the stars and draws such a drawing as a rectangle). |
 | 1.9.0 | 2026-11-29 | **Cells coloured with a paint bucket**: the new bucket button beside the `#` button (and `Cell Color` in the right click menu of a cell) colours the selected cells - empty ones too - in pale yellow; the arrow at its right chooses one of eight pale colours (yellow, orange, red, pink, purple, blue, green, grey) or `No color`, and the icon shows the colour it pours.  Pressed again on cells of its colour, the bucket takes the colour away.  The colours are a mark for the eye only - the diagrams, the regression and the formulas do not see them; they move with their rows and columns, `Undo` takes them back, and the `.aplt` file keeps them (an older APlot opens such a file without them).  **`Delete column` deletes every selected column**: it deleted only the column of the cursor, however many columns were selected; now it deletes all the columns the selection touches at once (one question, one `Undo` step), as `Delete row` does with rows - their formulas, left out values and colours go with them, and a formula reading one of them gets `#REF!`.  One column always stays.  The right click menu of a heading inside a selection of columns offers `Delete N Selected Columns`, and the tooltips say `Delete the selected column(s)` / `row(s)`. |
 | 1.8.1 | 2026-11-28 | **Formulas in small letters**: `=if(c8<0.5,0,1)` gave `#ERROR!`, because `if`, `and`, `or` and `not` are words of Python itself - every function now works in small letters as well as in capitals, `;` may separate the arguments (`=IF(C8<0.5;0;1)`) and a single `=` compares (`=IF(A1=1,10,20)`).  `AND`, `OR`, `XOR` and `NOT` work at last (they were in the manual but gave `#NAME?`), as do `AVG` and `INT`, and `and` / `or` may stand between two conditions.  `SUM`, `MIN`, `MAX`, `AVERAGE`, `COUNT`, `MEDIAN` and `STDEV` take single cells and several ranges (`=MIN(A1,B2)`, `=SUM(A1:A5,C1)` gave `#VALUE!`); `IF` works out only the value it gives back (`=IF(A1=0,0,1/A1)` is 0, not `#DIV/0!`); `MEDIAN` of an even number of values is the middle of the two middle ones; `ROUND` takes a 5 away from zero, as Excel does.  **A whole row left out keeps its formula numbers**: with every cell of a row left out by the `#` button, a formula cell of that row (`=cos(A12/10)`) read its left out neighbour and showed `##N/A`; a left out formula cell now shows its own number, `#0.5403`, exactly as when it is left out alone.  **The X scale below and above the plot area**: the X column may tick both `x_B` and `x_T` - tick marks and numbers are drawn on both sides (the label below), `No frame` draws both lines, and the exported matplotlib program and the `.aplt` file keep it; at least one of the two stays ticked. |
 | 1.8.0 | 2026-11-28 | **APlot from a program**: `import aplot` and `aplot.Graph(table, style="line")` make a graph without opening a window; `diagram()` changes its look (`title`, `axis`, `curve`, `surface`, `legend`, `page` - or anything of the diagram through `state`), `save` writes the `.aplt` file and `export` the pictures (PDF, PNG, SVG...), with the very code of the menu, so the graph opens in APlot as it was made.  `Graph.open` reads a saved graph, and new numbers (`graph.data = table`) keep its look, as `Update plot` does.  A script draws with the built-in settings and never reads or changes yours (`settings="user"` takes them); a mistake is an `APlotError` with a message instead of a dialog.  **Pictures from the command line**: `aplot.py --export GRAPH.aplt` writes the picture of every diagram of saved graphs, `aplot.py --template STYLE.aplt DATA.csv ...` draws data files with the look of a saved graph - one picture each, and with `--save-graph` an `.aplt` too; a file that does not fit is reported and the others are still drawn.  **Two new commands in the File menu**: `Export as APlot script...` writes the whole graph as a Python program that draws it again with APlot - change its numbers or its look and run it; `Batch export from template...` draws other data files with the look of the graph on the screen (or of a graph file) into a folder, while the window stays usable. |

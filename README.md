@@ -35,7 +35,7 @@ It also answers a few questions on the command line:
 
 ## Version
 
-This is **APlot 1.9.0 (2026-11-29)**.  The number is written in one place
+This is **APlot 1.9.1 (2026-11-29)**.  The number is written in one place
 only, `APP_VERSION` near the top of `aplot.py` (with `APP_VERSION_DATE`
 beside it); the About window, `python3 aplot.py --version`, APlot.app on a
 Mac and every saved `.aplt` file (`application_version` in
@@ -207,9 +207,9 @@ Installing them:
   (once) - or in Terminal `xattr -dr com.apple.quarantine
   /Applications/APlot.app`.  "Read me first.txt" in the disk image says
   this, and the Quick Look extensions are in it as an optional `.zip`.
-* **.deb**: `sudo apt install ./aplot_1.9.0_amd64.deb` (a double click
+* **.deb**: `sudo apt install ./aplot_1.9.1_amd64.deb` (a double click
   opens it in the software installer too).  **.rpm**: `sudo dnf install
-  ./aplot-1.9.0-1.x86_64.rpm` (openSUSE: `sudo zypper install
+  ./aplot-1.9.1-1.x86_64.rpm` (openSUSE: `sudo zypper install
   --allow-unsigned-rpm ...`).  APlot is then in the applications menu,
   `aplot` starts it in a terminal, and the graph files have their icon and
   picture; it lives in `/usr/lib/aplot`, and even the thumbnailer runs on
@@ -273,8 +273,8 @@ updated with the newest `aplot.py` of the `main` branch, as always.
   the `.rpm` on Fedora and the `.msi` on Windows and tests each, and only
   then publishes the release with every package at once:
 
-        git tag -a v1.9.0 -m "APlot 1.9.0"
-        git push origin v1.9.0
+        git tag -a v1.9.1 -m "APlot 1.9.1"
+        git push origin v1.9.1
 
   (`Actions > Packages > Run workflow` builds and tests everything without
   a release; the packages are then downloads of that run.)  The releases
@@ -2051,7 +2051,7 @@ frame or sent back under it.
   still **behind the axes**, so adding a drawing never hides the frame by
   itself.
 
-### Drawing rectangles, triangles, circles, ellipses and lines
+### Drawing rectangles, triangles, circles, ellipses, stars and lines
 
 The button next to **T** is the drawing tool.  Its icon shows the shape
 that will be drawn, with a small arrow in its lower right corner:
@@ -2059,9 +2059,15 @@ that will be drawn, with a small arrow in its lower right corner:
 * clicking the **icon** starts drawing with the shape that is shown (a
   rectangle at the first start, later whatever was used last),
 * clicking the **arrow** opens the list `Rectangle`, `Triangle`, `Circle`,
-  `Ellipse`, `Line`, each line with a little picture of its shape; after
-  choosing one the tool is armed with it and the icon changes to that
-  shape.
+  `Ellipse`, `4-pointed star`, `5-pointed star`, `6-pointed star`, `Line`,
+  each line with a little picture of its shape; after choosing one the tool
+  is armed with it and the icon changes to that shape.
+
+A **star** stands with one point straight up and is stretched to fill the
+box it is drawn in, so its points touch the control points of the box:
+dragging a side makes it wider or taller, a corner with `Shift` keeps its
+proportions, and like the other areas it has a fill, a line and a
+rotation in its properties.
 
 While the tool is armed the button stays pressed and the pointer becomes a
 cross.  Press in the diagram and drag: the object is drawn between the
@@ -2357,7 +2363,9 @@ arrow in its lower right corner:
 * clicking the **arrow** in the corner opens the list `Triangle head`,
   `Chevron head`, `Concave head`, `Convex head`, each with a little arrow
   wearing that very head beside its name; the icon changes to the chosen
-  one.
+  one.  Under them, **`Both ends`** can be ticked: the new arrows then get
+  the same head at the tail too (the icon shows a head at each end).  The
+  choice is kept, like the head, until it is unticked.
 
 Press in the diagram at the **tail** of the arrow and drag: the arrow
 follows the pointer, so its length and its direction are drawn immediately,
@@ -2381,12 +2389,17 @@ An arrow behaves like the drawn objects:
   move it by one pixel, with `Shift` by ten),
 * a **second click** opens its **properties**: the arrow head
   (`Triangle`, `Chevron`, `Concave`, `Convex`), the head size in pixels,
-  the line style, the line thickness, the colour and a `Delete` button,
+  **`Heads at`** (`Tip only` or `Both ends` - an arrow already drawn is
+  turned into a double arrow here, and back), the line style, the line
+  thickness, the colour and a `Delete` button.  The two heads of a double
+  arrow have the same shape and size; on a very short arrow each takes at
+  most half of its length,
 * clicking an empty part of the diagram deselects it.
 
 The tip and the tail are kept in the coordinates of the plot area, so the
 arrows follow the graph wherever it is moved or resized on the page, while
-the head keeps its size in points.  They are stored in `.aplt` files, and the head, size,
+the head keeps its size in points.  They are stored in `.aplt` files (a file of an older
+APlot opens with one head per arrow), and the head, the ends, the size,
 line and colour of new arrows come from the `Arrows` tab of the settings.
 
 ### Pictures in the diagram
@@ -3936,7 +3949,7 @@ less room than a title.
 | Frame | Default frame style, thickness, colour, tick lengths, background colours, and the default size and origin of the axes (as fractions of the page). |
 | Text boxes | Font size and colour, frame and background of the text boxes added with the **T** button. |
 | Drawings | The shape the drawing tool starts with, and the line style, thickness, colour, fill colour and opacity of new objects. |
-| Arrows | The head type the arrow tool starts with, the head size in pixels, and the line style, thickness and colour of new arrows. |
+| Arrows | The head type the arrow tool starts with, whether new arrows have heads at both ends (`Arrow heads at`), the head size in pixels, and the line style, thickness and colour of new arrows. |
 | Data files | Field separator and decimal sign of text data files (`auto` recognises them). |
 | Updates | Whether APlot looks for a new version on GitHub once a week, at the start (see `Updates`). |
 
