@@ -35,7 +35,7 @@ It also answers a few questions on the command line:
 
 ## Version
 
-This is **APlot 1.9.5 (2026-11-30)**.  The number is written in one place
+This is **APlot 1.10.0 (2026-11-30)**.  The number is written in one place
 only, `APP_VERSION` near the top of `aplot.py` (with `APP_VERSION_DATE`
 beside it); the About window, `python3 aplot.py --version`, APlot.app on a
 Mac and every saved `.aplt` file (`application_version` in
@@ -207,9 +207,9 @@ Installing them:
   (once) - or in Terminal `xattr -dr com.apple.quarantine
   /Applications/APlot.app`.  "Read me first.txt" in the disk image says
   this, and the Quick Look extensions are in it as an optional `.zip`.
-* **.deb**: `sudo apt install ./aplot_1.9.5_amd64.deb` (a double click
+* **.deb**: `sudo apt install ./aplot_1.10.0_amd64.deb` (a double click
   opens it in the software installer too).  **.rpm**: `sudo dnf install
-  ./aplot-1.9.5-1.x86_64.rpm` (openSUSE: `sudo zypper install
+  ./aplot-1.10.0-1.x86_64.rpm` (openSUSE: `sudo zypper install
   --allow-unsigned-rpm ...`).  APlot is then in the applications menu,
   `aplot` starts it in a terminal, and the graph files have their icon and
   picture; it lives in `/usr/lib/aplot`, and even the thumbnailer runs on
@@ -273,8 +273,8 @@ updated with the newest `aplot.py` of the `main` branch, as always.
   the `.rpm` on Fedora and the `.msi` on Windows and tests each, and only
   then publishes the release with every package at once:
 
-        git tag -a v1.9.5 -m "APlot 1.9.5"
-        git push origin v1.9.5
+        git tag -a v1.10.0 -m "APlot 1.10.0"
+        git push origin v1.10.0
 
   (`Actions > Packages > Run workflow` builds and tests everything without
   a release; the packages are then downloads of that run.)  The releases
@@ -709,6 +709,7 @@ sheets together:
 | **Plot with previous tab** | second | Glues this sheet to the one before it, so that they are drawn in the same diagram (see `Sheets that are drawn together`).  Ticking it redraws nothing by itself: the next `Update` or `Plot` uses it.  It stands beside `Regression` on every sheet; on the first one there is nothing before it, so it cannot be ticked. |
 | **`#` (Exclude values)** | second, under `Add row` | Leaves the selected values **out of the diagrams and the analysis** - they stay in the sheet, written `#value` in grey italics.  Pressed again on them, it takes them back in.  See `Leaving values out (the # button)`. |
 | **Paint bucket** (split button) | second, beside `#` | **Colours the selected cells** - pale yellow to begin with; the arrow at its right chooses another pale colour or `No color`.  Pressed again on cells of its colour, it takes the colour away.  See `Colouring cells (the paint bucket)`. |
+| **Sort increasing / decreasing** (arrow down beside `1` over `9` / `9` over `1`) | second, beside the paint bucket | **Puts the rows in order** - increasing (`1 → 9`) or decreasing (`9 → 1`).  One cell selected: the whole sheet, by the X column; a block of several rows: only those rows, by the column of the block.  Whole rows move, so every X keeps its Y values.  See `Sorting the rows`. |
 
 #### Questions that can be switched off
 
@@ -1377,6 +1378,8 @@ Right-clicking inside the table opens a context menu:
 * On any **cell**: `Cut`, `Copy`, `Paste`, `Fill Down`, `Duplicate`,
   `Column Math...`, `Clear Cells`, `Exclude / Include Values (#)`,
   `Cell Color` (the colours of the paint bucket and `No color`),
+  `Sort Increasing (1 → 9)`, `Sort Decreasing (9 → 1)` (see
+  `Sorting the rows`),
   `Insert Row Above`, `Insert Row Below`, `Delete Row(s)`.
 * On any **column header**: `Calculate Column '<name>'...`, `Sort Ascending`,
   `Sort Descending`, `Fill Down`, `Insert Column Before...`,
@@ -1805,6 +1808,47 @@ row inserted above them, a column deleted beside them, the sheet sorted -
 and a deleted row or column takes its colours with it.  `Undo` takes a
 colouring back, and the `.aplt` file keeps the colours of every sheet.
 Copying cells copies their values, not their colours.
+
+### Sorting the rows
+
+The two buttons beside the paint bucket put the rows of the sheet in
+order: **Sort increasing** (an arrow pointing down beside `1` over `9`)
+and **Sort decreasing** (the arrow beside `9` over `1`).  Reading down the
+sheet, the values go as the digits on the button go.  The same two
+commands are in the right click menu of a cell (`Sort Increasing (1 → 9)`,
+`Sort Decreasing (9 → 1)`).
+
+What is sorted depends on what is selected:
+
+* **one cell** selected (wherever it is): the **whole sheet**, by the
+  **first (X) column** - the usual case: the measurements in the order of
+  X;
+* a **block of several rows**: **only those rows**, by the **column of
+  the block**; for a block over several columns, the column it was started
+  from.  The rows above and below it stay where they are;
+* **whole rows** (row numbers clicked): those rows, by the X column;
+* a **whole column** (its letter clicked): the whole sheet, by that
+  column.
+
+**Whole rows move**, never one cell alone, so every X keeps its Y values
+and their errors.  **Numbers come first** (smallest or largest first),
+then the **words** in alphabetical order (the same way round), and the
+rows whose cell is **empty stay at the bottom** both ways, in the order
+they were - the empty rows at the end of a sheet never come to the top.
+Equal values keep their order.
+
+The formulas, the values left out with `#` and the colours of the paint
+bucket move with their rows.  The **references of the formulas follow the
+values they read**: `=A3*2` in a row that moves from 3 to 5 becomes
+`=A5*2`, and a formula that reads a cell of another row goes on reading
+the same value wherever that row went.  A range (`=SUM(A1:A10)`) is left
+as it is - sorted inside, it still holds the same values.
+
+A sort is **one step** that `Undo` takes back.  When the rows are in that
+order already nothing changes, and the line under the sheet says so; it
+says what was sorted otherwise (`Sorted the sheet by 'x' (increasing)`).
+`Sort Ascending` and `Sort Descending` in the menu of a column heading sort
+the whole sheet by that column the same way.
 
 ### Column names
 

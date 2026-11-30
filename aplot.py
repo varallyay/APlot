@@ -128,7 +128,7 @@ BatchExportDialog        File > Batch export from template...
 
 Version
 -------
-1.9.5 (2026-11-30) - see `APP_VERSION` below and VERSION_HISTORY.md (the
+1.10.0 (2026-11-30) - see `APP_VERSION` below and VERSION_HISTORY.md (the
 same text as VERSION_HISTORY in this file).  Numbers follow Semantic Versioning: MAJOR.MINOR.PATCH.
 
 Developer
@@ -323,7 +323,7 @@ APP_NAME = "APlot"
 # Each release also gets a line in VERSION_HISTORY (and VERSION_HISTORY.md), the
 # date below, the same number in the description at the top of this file -
 # and, with git, a tag: `git tag -a v1.0.0 -m "APlot 1.0.0"`.
-APP_VERSION = "1.9.5"
+APP_VERSION = "1.10.0"
 APP_VERSION_DATE = "2026-11-30"
 __version__ = APP_VERSION
 # The Quick Look extensions of a Mac (the APlotQuickLook folder) have their
@@ -4284,6 +4284,44 @@ def _paint_bucket(draw, box, color=CELL_COLOR_DEFAULT):
          radius=0.03)
 
 
+# the digits of the two sort buttons, drawn as strokes in a 1 x 1 cell
+# (there is no font in an icon): plain shapes that stay readable at 24 px
+SORT_DIGITS = {
+    "1": ((0.18, 0.24), (0.58, 0.0), (0.58, 1.0)),
+    "9": ((0.86, 0.30), (0.62, 0.50), (0.30, 0.48), (0.10, 0.27),
+          (0.22, 0.04), (0.50, 0.0), (0.80, 0.07), (0.90, 0.32),
+          (0.84, 0.72), (0.58, 0.98), (0.14, 0.94)),
+}
+
+
+def _paint_sort(draw, box, digits="19"):
+    """An arrow pointing down beside two digits, one under the other:
+    reading down the sheet, the values go as the digits go - `1` over `9`
+    increasing, `9` over `1` decreasing (as `A` over `Z` in a sort button
+    of a spreadsheet; three digits do not fit in 24 pixels)."""
+    # the arrow: a shaft and a head, in the blue of what moves
+    _path(draw, box, [(0.22, 0.06), (0.22, 0.64)], ICON_STROKE, 0.10)
+    draw.polygon([(0.04 * box, 0.58 * box), (0.40 * box, 0.58 * box),
+                  (0.22 * box, 0.95 * box)], fill=ICON_STROKE)
+    # the digits, one under the other on a slip of paper (as the sheet of
+    # the other icons: readable on a light and on a dark toolbar alike)
+    _bar(draw, box, 0.46, 0.02, 0.98, 0.98, ICON_PAPER, ICON_EDGE, 0.026,
+         radius=0.07)
+    left, width, height, gap = 0.57, 0.31, 0.37, 0.10
+    for index, digit in enumerate(digits):
+        top = 0.08 + index * (height + gap)
+        _path(draw, box, [(left + x * width, top + y * height)
+                          for x, y in SORT_DIGITS[digit]], ICON_INK, 0.075)
+
+
+def _paint_sort_increasing(draw, box):
+    _paint_sort(draw, box, "19")
+
+
+def _paint_sort_decreasing(draw, box):
+    _paint_sort(draw, box, "91")
+
+
 def cell_color_icon(color=CELL_COLOR_DEFAULT, size=ICON_SIZE):
     """The icon of the paint bucket button, in the colour it would pour."""
     return _icon_photo(lambda draw, box: _paint_bucket(draw, box, color), size)
@@ -4306,7 +4344,9 @@ def color_swatch_icon(color, size=14):
 
 FILE_ICON_PAINTERS = {"open": _paint_open, "save": _paint_save,
                       "import": _paint_import, "settings": _paint_settings,
-                      "exclude": _paint_exclude, "bucket": _paint_bucket}
+                      "exclude": _paint_exclude, "bucket": _paint_bucket,
+                      "sort_increasing": _paint_sort_increasing,
+                      "sort_decreasing": _paint_sort_decreasing}
 
 
 # -- the tools of a diagram window, in the very same shades ----------------
@@ -9629,6 +9669,35 @@ def renumber_formula_columns(formula: str, at_col: int, delta: int) -> str:
             return "#REF!"
         return (f"{col_fixed}{col_to_letter(index + delta)}"
                 f"{row_fixed}{digits}")
+
+    return CELL_IN_FORMULA.sub(repl, formula)
+
+
+def remap_formula_rows(formula: str, moved: dict) -> str:
+    """Point the row references of a formula at the rows' new places after
+    the rows were put in another order (sorted).
+
+    `moved` maps a **1-based** old row to its new row; a row that is not in
+    it stayed where it was.  A single reference follows its value -
+    `=A3*2` in a row that moved from 3 to 5 becomes `=A5*2`, a reference
+    to another row goes on reading the same value wherever it went - the
+    fixed ones (`$A$3`) as well, as when rows are inserted.  A range
+    (`A1:A10`) is left as it is: it still holds the same values when the
+    rows were sorted inside it.
+    """
+    if not moved:
+        return formula
+
+    def repl(match):
+        start, end = match.span()
+        if formula[:start].rstrip().endswith(":") \
+                or formula[end:].lstrip().startswith(":"):
+            return match.group(0)            # one end of a range
+        col_fixed, letters, row_fixed, digits = match.groups()
+        row = moved.get(int(digits))
+        if row is None:
+            return match.group(0)
+        return f"{col_fixed}{letters}{row_fixed}{row}"
 
     return CELL_IN_FORMULA.sub(repl, formula)
 
@@ -15685,24 +15754,140 @@ class DataTable(ttk.Frame):
     def open_column_math(self):
         ColumnMathDialog(self.winfo_toplevel(), self)
 
-    def sort_column(self, col_idx, ascending=True):
-        if not len(self.df) or not (0 <= col_idx < len(self.df.columns)):
-            return
-        col_name = self.df.columns[col_idx]
-        try:
-            num_series = pd.to_numeric(self.df[col_name], errors='coerce')
-            if num_series.notna().sum() > len(self.df) * 0.5:
-                sorted_df = self.df.iloc[num_series.argsort(kind='stable') if ascending else (-num_series).argsort(kind='stable')]
-            else:
-                sorted_df = self.df.sort_values(by=col_name, ascending=ascending, kind='stable')
-        except Exception:
-            sorted_df = self.df.sort_values(by=col_name, ascending=ascending, kind='stable')
+    # -- sorting the rows ----------------------------------------------------
+    def _sort_key(self, row, column):
+        """(kind, value) of one cell for a sort: numbers come first, words
+        after them and empty cells last, whichever way the sort goes."""
+        number = self.cell_number(row, column)
+        if number is not None:
+            return 0, number
+        value = self.df.iat[row, column]
+        if self._blank(value):
+            return 2, ""
+        return 1, str(value).strip().casefold()
 
-        self.remap_row_formulas(list(sorted_df.index))
-        self.set_dataframe(sorted_df.reset_index(drop=True),
-                           check_all=False, keep_formulas=True)
-        self.recalculate_all()
+    def sort_order(self, column, ascending=True, rows=None):
+        """The rows in their sorted order: `order[i]` is the row that
+        becomes row `i`.  Only the rows of `rows` (all of them when it is
+        `None`) change places; numbers go up or down, words are sorted
+        alphabetically the same way after them, and the rows whose cell is
+        empty stay at the bottom in the order they were.  Equal values keep
+        their order too (a stable sort)."""
+        total = len(self.df)
+        order = list(range(total))
+        if not total or not (0 <= column < len(self.df.columns)):
+            return order
+        rows = list(range(total)) if rows is None else \
+            sorted({int(one) for one in rows if 0 <= int(one) < total})
+        keys = {row: self._sort_key(row, column) for row in rows}
+        groups = []
+        for kind in (0, 1):
+            group = [row for row in rows if keys[row][0] == kind]
+            group.sort(key=lambda row: keys[row][1], reverse=not ascending)
+            groups += group
+        groups += [row for row in rows if keys[row][0] == 2]
+        for place, row in zip(rows, groups):
+            order[place] = row
+        return order
+
+    def sort_rows(self, column, ascending=True, rows=None):
+        """Sort the rows (all of them, or those of `rows`) by one column.
+
+        Whole rows move, so every X stays with its Y values and errors;
+        their formulas, left out values and colours go with them, and the
+        references of every formula follow the values they read.  One step
+        that `Undo` takes back.  Returns "sorted", "unchanged" (already in
+        that order) or None (nothing to sort).
+        """
+        self._commit_edit()
+        total = len(self.df)
+        if total < 2 or not (0 <= column < len(self.df.columns)):
+            return None
+        order = self.sort_order(column, ascending, rows)
+        if order == list(range(total)):
+            return "unchanged"
+        moved = {old + 1: new + 1 for new, old in enumerate(order)
+                 if old != new}
+        self.remap_row_formulas(order)       # the formulas follow their rows
+        self.cell_formulas = {key: remap_formula_rows(str(formula), moved)
+                              for key, formula in self.cell_formulas.items()}
+        block, anchor, cursor = self.block, self.anchor, self.cursor
+        growing = getattr(self, "auto_columns", False)
+        # one step for Undo: the sheet is told once, with the formulas
+        # already calculated again
+        notify, self.on_change = self.on_change, None
+        try:
+            self.set_dataframe(self.df.iloc[order], check_all=False,
+                               keep_formulas=True)
+            self.auto_columns = growing
+            self.recalculate_all()
+        finally:
+            self.on_change = notify
+        if block is not None:
+            self.select_block(*block, anchor=anchor, cursor=cursor)
+        self._draw_excluded(force=True)
         self._changed()
+        return "sorted"
+
+    def sort_plan(self):
+        """What the two sort buttons work on: (rows, key column).
+
+        * The **rows** of the block when it has more than one, otherwise
+          every row of the sheet.
+        * The **column** of the block - the one it was started from when
+          it spans several - or the first (X) column when only one cell is
+          selected, or whole rows.
+        """
+        bounds = self.block_bounds()
+        if bounds is None:
+            return None
+        r0, c0, r1, c1 = bounds
+        columns = len(self.df.columns)
+        rows = list(range(r0, r1 + 1)) if r1 > r0 else None
+        if (r0 == r1 and c0 == c1) or (c0 == 0 and c1 == columns - 1):
+            column = 0
+        else:
+            start = self.anchor[1] if self.anchor else c0
+            column = start if c0 <= start <= c1 else c0
+        return rows, column
+
+    def sort_selection(self, ascending=True):
+        """The sort buttons: sort the selected rows - or the whole sheet -
+        by the selected column, or by X.  The note under the sheet says
+        what was done.  Returns what `sort_rows` returns."""
+        self._commit_edit()
+        plan = self.sort_plan()
+        if plan is None:
+            return None
+        rows, column = plan
+        return self._sort_and_tell(column, ascending, rows)
+
+    def sort_column(self, col_idx, ascending=True):
+        """`Sort` in the menu of a column heading: every row of the sheet,
+        by that column."""
+        return self._sort_and_tell(col_idx, ascending, None)
+
+    def _sort_and_tell(self, column, ascending, rows):
+        done = self.sort_rows(column, ascending, rows)
+        way = "increasing" if ascending else "decreasing"
+        name = str(self.df.columns[column]) \
+            if 0 <= column < len(self.df.columns) else ""
+        where = (f"rows {rows[0] + 1}-{rows[-1] + 1}" if rows
+                 else "the sheet")
+        if done == "sorted":
+            note = (f"Sorted {where} by '{name}' ({way}) - "
+                    "Undo takes it back")
+        elif done == "unchanged":
+            note = (f"Rows {rows[0] + 1}-{rows[-1] + 1} are" if rows
+                    else "The sheet is") + \
+                f" already in {way} order by '{name}'"
+        else:
+            note = "Nothing to sort"
+        try:
+            self.status_label.configure(text=note)
+        except (tk.TclError, AttributeError):
+            pass
+        return done
 
     def _show_context_menu(self, event):
         region = self.tree.identify_region(event.x, event.y)
@@ -15744,6 +15929,10 @@ class DataTable(ttk.Frame):
             else:
                 colors.add_command(label=name, command=command)
         menu.add_cascade(label="Cell Color", menu=colors)
+        menu.add_command(label="Sort Increasing (1 \u2192 9)",
+                         command=lambda: self.sort_selection(True))
+        menu.add_command(label="Sort Decreasing (9 \u2192 1)",
+                         command=lambda: self.sort_selection(False))
         menu.add_separator()
         menu.add_command(label="Insert Row Above",
                          command=lambda: self.insert_row(self.cursor[0]))
@@ -29346,7 +29535,7 @@ It also answers a few questions on the command line:
 
 ## Version
 
-This is **APlot 1.9.5 (2026-11-30)**.  The number is written in one place
+This is **APlot 1.10.0 (2026-11-30)**.  The number is written in one place
 only, `APP_VERSION` near the top of `aplot.py` (with `APP_VERSION_DATE`
 beside it); the About window, `python3 aplot.py --version`, APlot.app on a
 Mac and every saved `.aplt` file (`application_version` in
@@ -29518,9 +29707,9 @@ Installing them:
   (once) - or in Terminal `xattr -dr com.apple.quarantine
   /Applications/APlot.app`.  "Read me first.txt" in the disk image says
   this, and the Quick Look extensions are in it as an optional `.zip`.
-* **.deb**: `sudo apt install ./aplot_1.9.5_amd64.deb` (a double click
+* **.deb**: `sudo apt install ./aplot_1.10.0_amd64.deb` (a double click
   opens it in the software installer too).  **.rpm**: `sudo dnf install
-  ./aplot-1.9.5-1.x86_64.rpm` (openSUSE: `sudo zypper install
+  ./aplot-1.10.0-1.x86_64.rpm` (openSUSE: `sudo zypper install
   --allow-unsigned-rpm ...`).  APlot is then in the applications menu,
   `aplot` starts it in a terminal, and the graph files have their icon and
   picture; it lives in `/usr/lib/aplot`, and even the thumbnailer runs on
@@ -29584,8 +29773,8 @@ updated with the newest `aplot.py` of the `main` branch, as always.
   the `.rpm` on Fedora and the `.msi` on Windows and tests each, and only
   then publishes the release with every package at once:
 
-        git tag -a v1.9.5 -m "APlot 1.9.5"
-        git push origin v1.9.5
+        git tag -a v1.10.0 -m "APlot 1.10.0"
+        git push origin v1.10.0
 
   (`Actions > Packages > Run workflow` builds and tests everything without
   a release; the packages are then downloads of that run.)  The releases
@@ -30020,6 +30209,7 @@ sheets together:
 | **Plot with previous tab** | second | Glues this sheet to the one before it, so that they are drawn in the same diagram (see `Sheets that are drawn together`).  Ticking it redraws nothing by itself: the next `Update` or `Plot` uses it.  It stands beside `Regression` on every sheet; on the first one there is nothing before it, so it cannot be ticked. |
 | **`#` (Exclude values)** | second, under `Add row` | Leaves the selected values **out of the diagrams and the analysis** - they stay in the sheet, written `#value` in grey italics.  Pressed again on them, it takes them back in.  See `Leaving values out (the # button)`. |
 | **Paint bucket** (split button) | second, beside `#` | **Colours the selected cells** - pale yellow to begin with; the arrow at its right chooses another pale colour or `No color`.  Pressed again on cells of its colour, it takes the colour away.  See `Colouring cells (the paint bucket)`. |
+| **Sort increasing / decreasing** (arrow down beside `1` over `9` / `9` over `1`) | second, beside the paint bucket | **Puts the rows in order** - increasing (`1 → 9`) or decreasing (`9 → 1`).  One cell selected: the whole sheet, by the X column; a block of several rows: only those rows, by the column of the block.  Whole rows move, so every X keeps its Y values.  See `Sorting the rows`. |
 
 #### Questions that can be switched off
 
@@ -30688,6 +30878,8 @@ Right-clicking inside the table opens a context menu:
 * On any **cell**: `Cut`, `Copy`, `Paste`, `Fill Down`, `Duplicate`,
   `Column Math...`, `Clear Cells`, `Exclude / Include Values (#)`,
   `Cell Color` (the colours of the paint bucket and `No color`),
+  `Sort Increasing (1 → 9)`, `Sort Decreasing (9 → 1)` (see
+  `Sorting the rows`),
   `Insert Row Above`, `Insert Row Below`, `Delete Row(s)`.
 * On any **column header**: `Calculate Column '<name>'...`, `Sort Ascending`,
   `Sort Descending`, `Fill Down`, `Insert Column Before...`,
@@ -31116,6 +31308,47 @@ row inserted above them, a column deleted beside them, the sheet sorted -
 and a deleted row or column takes its colours with it.  `Undo` takes a
 colouring back, and the `.aplt` file keeps the colours of every sheet.
 Copying cells copies their values, not their colours.
+
+### Sorting the rows
+
+The two buttons beside the paint bucket put the rows of the sheet in
+order: **Sort increasing** (an arrow pointing down beside `1` over `9`)
+and **Sort decreasing** (the arrow beside `9` over `1`).  Reading down the
+sheet, the values go as the digits on the button go.  The same two
+commands are in the right click menu of a cell (`Sort Increasing (1 → 9)`,
+`Sort Decreasing (9 → 1)`).
+
+What is sorted depends on what is selected:
+
+* **one cell** selected (wherever it is): the **whole sheet**, by the
+  **first (X) column** - the usual case: the measurements in the order of
+  X;
+* a **block of several rows**: **only those rows**, by the **column of
+  the block**; for a block over several columns, the column it was started
+  from.  The rows above and below it stay where they are;
+* **whole rows** (row numbers clicked): those rows, by the X column;
+* a **whole column** (its letter clicked): the whole sheet, by that
+  column.
+
+**Whole rows move**, never one cell alone, so every X keeps its Y values
+and their errors.  **Numbers come first** (smallest or largest first),
+then the **words** in alphabetical order (the same way round), and the
+rows whose cell is **empty stay at the bottom** both ways, in the order
+they were - the empty rows at the end of a sheet never come to the top.
+Equal values keep their order.
+
+The formulas, the values left out with `#` and the colours of the paint
+bucket move with their rows.  The **references of the formulas follow the
+values they read**: `=A3*2` in a row that moves from 3 to 5 becomes
+`=A5*2`, and a formula that reads a cell of another row goes on reading
+the same value wherever that row went.  A range (`=SUM(A1:A10)`) is left
+as it is - sorted inside, it still holds the same values.
+
+A sort is **one step** that `Undo` takes back.  When the rows are in that
+order already nothing changes, and the line under the sheet says so; it
+says what was sorted otherwise (`Sorted the sheet by 'x' (increasing)`).
+`Sort Ascending` and `Sort Descending` in the menu of a column heading sort
+the whole sheet by that column the same way.
 
 ### Column names
 
@@ -33410,6 +33643,7 @@ The numbers follow Semantic Versioning, `MAJOR.MINOR.PATCH` - see
 
 | Version | Date | What changed |
 | --- | --- | --- |
+| 1.10.0 | 2026-11-30 | **Sorting the rows with two buttons**: beside the paint bucket, `Sort increasing` (an arrow down beside `1` over `9`) and `Sort decreasing` (`9` over `1`) put the rows in order - also in the right click menu of a cell.  One cell selected sorts the whole sheet by the X column; a block of several rows sorts only those rows, by the column of the block (whole rows: by X).  Whole rows move, so X keeps its Y values; numbers come first, then words, and empty cells stay at the bottom both ways.  Formulas, left out values and colours go with their rows, and the references of the formulas follow the values they read (`=A3*2` moved to row 5 becomes `=A5*2`).  One `Undo` step takes a sort back.  **`Sort Ascending / Descending` of a column heading fixed**: a column with many words or empty cells put the empty rows at the top, the formulas kept reading their old rows, and a sort took two `Undo` steps; it now sorts as the buttons do. |
 | 1.9.5 | 2026-11-30 | **The left Y scale on both sides of the plot area**: as the X column may tick `x_B` and `x_T`, a Y column may now tick `y_L` and `y_R` together - the curve is drawn against the left scale, and that scale is drawn on the right side as well (tick marks and numbers on both sides, the label on the left).  Each of the two boxes is a switch of its own now, as on the X column: ticking `y_R` no longer clears `y_L`, so a curve is moved to the right scale by ticking `y_R` and unticking `y_L`.  A curve with `y_R` alone keeps a scale of its own, and then the right side is that scale's.  `No frame` draws both vertical lines, a double click on the right numbers opens the `Left Y axis` page, and the exported matplotlib program, the `.aplt` file, `Undo` and sheets drawn together keep it.  **At most 50 ticks from an interval, and said so**: the limit of 1.9.4 is 50 major ticks instead of 1000 (an hour on a day, 25 ticks, still fits).  An interval beyond it is not used - the axis chooses its own ticks - and the line under the interval box turns red and says so while it is typed (`Interval 0.1 would give 241 ticks on this range - automatic ticks are used`); after `Apply` the message line of the diagram says it too. |
 | 1.9.4 | 2026-11-30 | **`Automatic range and ticks` takes the interval of the ticks back too**: an axis whose range was switched off, given a small `Major ticks interval` and switched back to automatic kept that interval - greyed out in the box, but still there - and it came back with the next range: over a much wider range of new data it asked for a tick at every step, which took long to draw and could not be read.  Switching the automatic range on now empties the interval box, so the ticks are automatic again as well.  Besides, an interval that would put more than 1000 ticks on a linear axis is not used at all (the axis chooses its own ticks instead), in the diagram and in the exported matplotlib program. |
 | 1.9.3 | 2026-11-30 | **Whole columns grown with Shift+arrow stay at the top**: a column selected by its letter and grown with `Shift+Right` (or `Shift+Left`) took the neighbouring column too, but the sheet jumped to its last row - it followed the end of the block, which is the bottom of the column.  Whole columns grown sideways now keep the rows on the screen, and whole rows grown with `Shift+Up` / `Shift+Down` keep the columns on the screen; an ordinary block still follows its end.  **Questions that can be switched off**: the question before deleting columns (`Delete 3 columns ... with their data?`) and the one before deleting rows have a `Don't ask me again` box - ticked, and answered `Yes`, that step is done at once from then on (`Undo` takes it back).  Each question is switched off on its own, and the new `Questions` page of the settings switches them on again.  Deleting a whole sheet still always asks, since `Undo` cannot bring a sheet back. |
@@ -34494,6 +34728,26 @@ class App:
         self.paint_btn.bind("<ButtonPress-1>", self._paint_button_pressed)
         self.paint_btn.tooltip = Tooltip(self.paint_btn, "")
         self._show_cell_color()
+        # ...and beside the bucket the two sort buttons: the selected rows
+        # (or the whole sheet) in increasing / decreasing order
+        self.sort_buttons = []
+        for name, words, ascending, tip in (
+                ("sort_increasing", "1\u21929", True,
+                 "Sort increasing (1 \u2192 9) by the selected column - "
+                 "or by X when one cell is selected; only the selected "
+                 "rows when several are"),
+                ("sort_decreasing", "9\u21921", False,
+                 "Sort decreasing (9 \u2192 1) by the selected column - "
+                 "or by X when one cell is selected; only the selected "
+                 "rows when several are")):
+            button = ttk.Button(second, text="", width=0, style=TOOLBAR_STYLE,
+                                command=lambda up=ascending:
+                                self.sort_sheet(up))
+            if self._set_tool_icon(button, name, words) is None:
+                self.as_tall_as_icons(button)
+            Tooltip(button, tip)
+            self.sort_buttons.append(button)
+        self.sort_increasing_btn, self.sort_decreasing_btn = self.sort_buttons
         for widget in (self.add_row_btn, self.plot_with_previous_cb,
                        self.regression_btn):
             widget.bind("<Configure>", lambda _e: self._place_exclude_button(),
@@ -34516,9 +34770,15 @@ class App:
                 x = max(x, beside.winfo_x() + beside.winfo_width() + 12)
             button.place(x=x, y=0, bordermode="outside")
             paint = getattr(self, "paint_btn", None)
+            at = x
             if paint is not None:     # the bucket right beside it
-                paint.place(x=x + button.winfo_reqwidth() + 6, y=0,
-                            bordermode="outside")
+                at += button.winfo_reqwidth() + 6
+                paint.place(x=at, y=0, bordermode="outside")
+                button = paint
+            for one in getattr(self, "sort_buttons", ()):   # then the sorts
+                at += button.winfo_reqwidth() + (12 if button is paint else 4)
+                one.place(x=at, y=0, bordermode="outside")
+                button = one
         except tk.TclError:
             return None
         return x
@@ -34604,6 +34864,15 @@ class App:
             except tk.TclError:
                 pass
         return done
+
+    def sort_sheet(self, ascending=True):
+        """The two sort buttons: the selected rows - or the whole sheet -
+        in increasing or decreasing order of the selected column (X when
+        one cell is selected).  The sheet says what it did under it."""
+        table = self.table
+        if table is None:
+            return None
+        return table.sort_selection(ascending)
 
     def toggle_exclusion(self):
         """The # button: the selected values of the sheet are left out of
