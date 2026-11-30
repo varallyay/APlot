@@ -35,7 +35,7 @@ It also answers a few questions on the command line:
 
 ## Version
 
-This is **APlot 1.9.1 (2026-11-29)**.  The number is written in one place
+This is **APlot 1.9.2 (2026-11-30)**.  The number is written in one place
 only, `APP_VERSION` near the top of `aplot.py` (with `APP_VERSION_DATE`
 beside it); the About window, `python3 aplot.py --version`, APlot.app on a
 Mac and every saved `.aplt` file (`application_version` in
@@ -207,9 +207,9 @@ Installing them:
   (once) - or in Terminal `xattr -dr com.apple.quarantine
   /Applications/APlot.app`.  "Read me first.txt" in the disk image says
   this, and the Quick Look extensions are in it as an optional `.zip`.
-* **.deb**: `sudo apt install ./aplot_1.9.1_amd64.deb` (a double click
+* **.deb**: `sudo apt install ./aplot_1.9.2_amd64.deb` (a double click
   opens it in the software installer too).  **.rpm**: `sudo dnf install
-  ./aplot-1.9.1-1.x86_64.rpm` (openSUSE: `sudo zypper install
+  ./aplot-1.9.2-1.x86_64.rpm` (openSUSE: `sudo zypper install
   --allow-unsigned-rpm ...`).  APlot is then in the applications menu,
   `aplot` starts it in a terminal, and the graph files have their icon and
   picture; it lives in `/usr/lib/aplot`, and even the thumbnailer runs on
@@ -273,8 +273,8 @@ updated with the newest `aplot.py` of the `main` branch, as always.
   the `.rpm` on Fedora and the `.msi` on Windows and tests each, and only
   then publishes the release with every package at once:
 
-        git tag -a v1.9.1 -m "APlot 1.9.1"
-        git push origin v1.9.1
+        git tag -a v1.9.2 -m "APlot 1.9.2"
+        git push origin v1.9.2
 
   (`Actions > Packages > Run workflow` builds and tests everything without
   a release; the packages are then downloads of that run.)  The releases
@@ -2750,6 +2750,25 @@ independently.
 * The boxes keep their position when the data is updated, when the curve
   style changes and when a column is renamed, and they are stored in
   `.aplt` files.
+* **Every box stays where it can be seen.**  The boxes APlot places
+  itself are stacked from the chosen corner by their real size; when
+  the next box would leave the plot area, a **new column** starts beside
+  the first one, towards the middle.  Many curves (48, say) give several
+  columns; when they do not fit side by side, the rows come closer
+  together - never so close that the words touch - and only when even
+  that is not enough do the last columns go on beyond the plot area,
+  still on the page.
+* A box **moved by hand** (dragged, pushed with the arrow keys, moved
+  with a group) is yours: it stays where it was put - beside or above
+  the plot area too - and the stack goes on past it instead of covering
+  it.  The boxes nobody moved **close up** when curves are taken away
+  (fewer columns ticked, then `Update`), and a new curve takes the next
+  free place.
+* A box that lies **wholly off the page** - where it could not be seen
+  or reached - is taken back into the stack as soon as the diagram is
+  opened or drawn again.  The `.aplt` file notes which boxes were moved
+  by hand; in a file of an older APlot a box standing exactly on the old
+  stack counts as never moved.
 * `Plot > Title and fonts...` sets one font size for every box, the corner
   where new boxes start, and can stack all boxes again with
   `Reset positions`.

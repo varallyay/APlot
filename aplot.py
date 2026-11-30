@@ -128,7 +128,7 @@ BatchExportDialog        File > Batch export from template...
 
 Version
 -------
-1.9.1 (2026-11-29) - see `APP_VERSION` below and VERSION_HISTORY.md (the
+1.9.2 (2026-11-30) - see `APP_VERSION` below and VERSION_HISTORY.md (the
 same text as VERSION_HISTORY in this file).  Numbers follow Semantic Versioning: MAJOR.MINOR.PATCH.
 
 Developer
@@ -323,8 +323,8 @@ APP_NAME = "APlot"
 # Each release also gets a line in VERSION_HISTORY (and VERSION_HISTORY.md), the
 # date below, the same number in the description at the top of this file -
 # and, with git, a tag: `git tag -a v1.0.0 -m "APlot 1.0.0"`.
-APP_VERSION = "1.9.1"
-APP_VERSION_DATE = "2026-11-29"
+APP_VERSION = "1.9.2"
+APP_VERSION_DATE = "2026-11-30"
 __version__ = APP_VERSION
 # The Quick Look extensions of a Mac (the APlotQuickLook folder) have their
 # own number: it is raised only when that folder changes, so an update of
@@ -561,6 +561,32 @@ LEGEND_ANCHORS = {
     "center": (0.50, 0.50, "center"),
 }
 LEGEND_STACK_STEP = 0.085
+# The legend boxes the program places itself are stacked by their real size,
+# this many pixels apart, from the chosen corner towards the far side of the
+# plot area; when the next box would pass it (this part of the plot area
+# before its edge), a new column starts beside the first one.
+LEGEND_GAP_PX = 2
+LEGEND_COLUMN_GAP_PX = 8
+LEGEND_MARGIN = 0.02
+
+
+def legend_on_grid(pos, loc):
+    """Does a legend box stand exactly where the stacking of APlot 1.9.1
+    and before put it (a corner, then LEGEND_STACK_STEP apart)?  Such a
+    box of an older file was never moved by hand."""
+    try:
+        px, py = float(pos[0]), float(pos[1])
+    except (TypeError, ValueError, IndexError):
+        return False
+    for x, y, anchor_loc in LEGEND_ANCHORS.values():
+        if anchor_loc != loc or abs(px - x) > 1e-6:
+            continue
+        direction = -1 if y >= 0.5 else 1
+        steps = (py - y) / (direction * LEGEND_STACK_STEP)
+        if steps > -1e-6 and abs(steps - round(steps)) < 1e-6:
+            return True
+    return False
+
 
 NOTE_KEY = "note:"          # prefix that marks a free text box while dragging
 
@@ -22717,6 +22743,8 @@ class PlotWindow(tk.Toplevel):
                 "surface_cfg": dict(self.surface_cfg.get(y_col, {})),
                 "pie_cfg": dict(self.pie_cfg.get(y_col, {})),
                 "legend_pos": [float(state["pos"][0]), float(state["pos"][1])],
+                # still where the program put it: it may be stacked again
+                "legend_auto": bool(self.legend_is_auto(state)),
                 "legend_loc": state["loc"], "legend_size": int(state["size"]),
                 "legend_color": safe_hex(state.get("color", "#000000"), "#000000"),
                 "legend_edge": state.get("edge", "#000000"),
@@ -22871,6 +22899,17 @@ class PlotWindow(tk.Toplevel):
                 "edge": entry.get("legend_edge", saved["edge"]),
                 "face": entry.get("legend_face", saved["face"]),
             }
+            # placed by the program, or by hand?  A file of 1.9.1 and
+            # before does not say: a box exactly on the old stack was
+            # never moved
+            placed = entry.get("legend_auto")
+            if placed is None:
+                placed = (not position) or legend_on_grid(
+                    position, self.legend_state[column]["loc"])
+            if placed:
+                self._mark_legend_auto(self.legend_state[column])
+            else:
+                self.legend_state[column].pop("auto", None)
             fill = entry.get("fill")
             if fill:
                 self.fill_state[column] = {
@@ -23019,6 +23058,9 @@ class PlotWindow(tk.Toplevel):
             self.restore_place(state.get("geometry"),
                                (state.get("view") or {}).get("center"))
         self.refresh_fills()
+        # the boxes as they were saved are the starting point: they are
+        # moved only when they have to be (see `layout_legends`)
+        self._legend_layout_key = None
         self.refresh_legend()
         self.apply_font_family()     # after everything has been drawn again
         # a graph written before every curve had a place of its own can
@@ -23228,7 +23270,8 @@ class PlotWindow(tk.Toplevel):
                 else safe_hex(plot_cfg.get("legend_edge_color"), "#000000"))
         face = ("none" if plot_cfg.get("legend_transparent") else
                 safe_hex(plot_cfg.get("legend_background"), "#ffffff"))
-        return {"pos": (x, y + index * LEGEND_STACK_STEP * direction),
+        pos = (x, y + index * LEGEND_STACK_STEP * direction)
+        return {"pos": pos, "auto": pos,      # placed by the program
                 "loc": loc, "size": int(self.fonts["legend"]),
                 "color": safe_hex(self.fonts["legend_color"], "#000000"),
                 "edge": edge, "face": face}
@@ -23237,8 +23280,175 @@ class PlotWindow(tk.Toplevel):
         """Stack the legend boxes again from the configured corner."""
         for index, y_col in enumerate(self.series):
             self.legend_state[y_col] = self.default_legend_state(index)
-        self.refresh_legend()
+        self.refresh_legend(relayout=True)
         self.draw()
+
+    # -- the legend boxes the program places itself --------------------------
+    @staticmethod
+    def legend_is_auto(state):
+        """Is this box still where the program put it?  Any move - a drag,
+        an arrow key, a group moved together - changes its place, and from
+        then on it is the user's and stays where it was put."""
+        auto, pos = (state or {}).get("auto"), (state or {}).get("pos")
+        try:
+            return (auto is not None and pos is not None
+                    and abs(float(auto[0]) - float(pos[0])) < 1e-9
+                    and abs(float(auto[1]) - float(pos[1])) < 1e-9)
+        except (TypeError, ValueError, IndexError):
+            return False
+
+    @staticmethod
+    def _mark_legend_auto(state):
+        state["auto"] = (float(state["pos"][0]), float(state["pos"][1]))
+
+    def layout_legends(self, force=False, fresh=False):
+        """Place the legend boxes that are the program's to place.
+
+        A box nobody moved is stacked from the chosen corner by its real
+        size; a column that would leave the plot area goes on in a new
+        column beside it, towards the middle, so that every box stays in
+        the plot area however many curves there are.  A box moved by hand
+        stays, and a slot it covers is skipped.  A box that lies wholly
+        off the page (unreachable) is taken back into the stack.
+
+        The boxes are laid out again only when it is needed: a new box
+        (`fresh`), one gone or grown since the last time, one outside the
+        plot area, one brought back from off the page - or `force`
+        (`Reset positions`).  Otherwise a box keeps its place, so an
+        opened graph looks as it was saved.  Returns the number placed.
+        """
+        if not self.legends:
+            self._legend_layout_key = ()
+            return 0
+        renderer = self._renderer()
+        if renderer is None:
+            return 0
+        boxes = {}
+        for column, legend in self.legends.items():
+            try:
+                boxes[column] = legend.get_window_extent(renderer)
+            except (RuntimeError, ValueError, AttributeError, TypeError):
+                continue
+        page = self.fig.bbox
+        rescued = False
+        for column, box in boxes.items():
+            state = self.legend_state.get(column)
+            if state is not None and not self.legend_is_auto(state) \
+                    and not box.overlaps(page):
+                self._mark_legend_auto(state)       # lost: back in the stack
+                rescued = True
+        auto = [column for column in self.legends if column in boxes
+                and self.legend_is_auto(self.legend_state.get(column))]
+        key = tuple((str(column), int(round(boxes[column].width)),
+                     int(round(boxes[column].height))) for column in auto)
+        transform = self.ax.transAxes
+        corner_a = transform.transform((0.0, 0.0))
+        corner_b = transform.transform((1.0, 1.0))
+        area = Bbox([[min(corner_a[0], corner_b[0]), min(corner_a[1], corner_b[1])],
+                     [max(corner_a[0], corner_b[0]), max(corner_a[1], corner_b[1])]])
+        outside = any(boxes[column].x0 < area.x0 - 1
+                      or boxes[column].x1 > area.x1 + 1
+                      or boxes[column].y0 < area.y0 - 1
+                      or boxes[column].y1 > area.y1 + 1 for column in auto)
+        previous = getattr(self, "_legend_layout_key", None)
+        self._legend_layout_key = key
+        changed = previous is not None and previous != key
+        if not auto or not (force or fresh or rescued or outside or changed):
+            return 0
+
+        x0, y0, loc = LEGEND_ANCHORS.get(self.legend_loc, LEGEND_ANCHORS["best"])
+        down = y0 >= 0.5
+        leftwards = x0 >= 0.5
+        # every box hangs from the corner the same way (another corner
+        # chosen since: the box is measured again, hanging the new way)
+        for column in auto:
+            state, legend = self.legend_state[column], self.legends[column]
+            if state.get("loc") != loc:
+                state["loc"] = loc
+                try:
+                    legend.set_loc(loc)
+                except AttributeError:          # an older matplotlib
+                    legend._loc = Legend.codes[loc]
+                try:
+                    boxes[column] = legend.get_window_extent(renderer)
+                except (RuntimeError, ValueError, AttributeError, TypeError):
+                    pass
+        start = transform.transform((x0, y0))
+        limit = transform.transform(
+            (x0, LEGEND_MARGIN if down else 1.0 - LEGEND_MARGIN))[1]
+        far = transform.transform(
+            (LEGEND_MARGIN if leftwards else 1.0 - LEGEND_MARGIN, y0))[0]
+        manual = [box for column, box in boxes.items() if column not in auto]
+        # how tall the words of each box are: rows may come that close
+        # (the empty rim of the boxes overlapping), but never closer
+        words = {}
+        for column in auto:
+            try:
+                parts = [one.get_window_extent(renderer)
+                         for one in self.legends[column].get_texts()]
+                words[column] = Bbox.union(parts).height if parts else 0.0
+            except (RuntimeError, ValueError, AttributeError, TypeError):
+                words[column] = boxes[column].height
+
+        def stack(tightness):
+            """The places of the boxes, rows `tightness` of a box apart
+            (0: as close as the words allow), and whether every column
+            stays in the plot area."""
+            places, edge, cursor = [], float(start[0]), float(start[1])
+            widest, first = 0.0, True
+            for column in auto:
+                width, height = boxes[column].width, boxes[column].height
+                advance = max(height * tightness, words[column] * 1.08)
+                for _attempt in range(4 * len(boxes) + 8):
+                    top = cursor if down else cursor + height
+                    bottom = cursor - height if down else cursor
+                    passes = bottom < limit if down else top > limit
+                    if passes and not first:        # a new column beside it
+                        step = widest + LEGEND_COLUMN_GAP_PX
+                        edge += -step if leftwards else step
+                        cursor, widest, first = float(start[1]), 0.0, True
+                        continue
+                    left = edge - width if leftwards else edge
+                    slot = Bbox([[left, bottom], [left + width, top]])
+                    taken = next((box for box in manual
+                                  if box.overlaps(slot)), None)
+                    if taken is None:
+                        break
+                    # a box the user put here: go on past it
+                    cursor = (min(cursor, taken.y0) - LEGEND_GAP_PX if down
+                              else max(cursor, taken.y1) + LEGEND_GAP_PX)
+                    first = False
+                places.append((column, left, bottom, top, width))
+                widest = max(widest, width)
+                first = False
+                cursor += -(advance + LEGEND_GAP_PX) if down \
+                    else advance + LEGEND_GAP_PX
+            fits = all((left >= far - 1) if leftwards else
+                       (left + width <= far + 1)
+                       for _c, left, _b, _t, width in places)
+            return places, fits
+
+        # rows a whole box apart; closer when the columns would not fit
+        # side by side - and when even the closest rows do not fit, the
+        # last columns go on beyond the plot area, on the page
+        for tightness in (1.0, 0.85, 0.7, 0.55, 0.0):
+            places, fits = stack(tightness)
+            if fits:
+                break
+        inverse = transform.inverted()
+        for column, left, bottom, _top, _width in places:
+            # the point the box hangs from moves as far as the box has to:
+            # the gap matplotlib leaves between them stays what it is
+            state = self.legend_state[column]
+            now = transform.transform(state["pos"])
+            box = boxes[column]
+            ax_x, ax_y = inverse.transform((now[0] + left - box.x0,
+                                            now[1] + bottom - box.y0))
+            state["pos"] = (float(ax_x), float(ax_y))
+            self._mark_legend_auto(state)
+            self.legends[column].set_bbox_to_anchor(state["pos"],
+                                                    transform=transform)
+        return len(auto)
 
     def legend_handle(self, column, line):
         """What is drawn in front of the legend text of one curve.
@@ -23312,8 +23522,9 @@ class PlotWindow(tk.Toplevel):
         return wedges, [str(one) for one
                         in self.pie_slice_names(column, len(wedges))]
 
-    def refresh_legend(self):
-        """One legend box per curve, each at its own (movable) position."""
+    def refresh_legend(self, relayout=False):
+        """One legend box per curve, each at its own (movable) position;
+        the boxes nobody moved are stacked by `layout_legends`."""
         for legend in self.legends.values():
             legend.remove()
         self.legends.clear()
@@ -23322,6 +23533,7 @@ class PlotWindow(tk.Toplevel):
         if not self.legend_visible:
             return
         index = 0
+        fresh = False
         for y_col, line in self.series.items():
             label = line.get_label()
             if not label or label.startswith("_") or not line.get_visible():
@@ -23335,6 +23547,7 @@ class PlotWindow(tk.Toplevel):
             if state is None:
                 state = self.default_legend_state(index)
                 self.legend_state[y_col] = state
+                fresh = True
             handles, texts = self.legend_entries(y_col, line)
             legend = Legend(self.ax, handles, texts, loc=state["loc"],
                             bbox_to_anchor=state["pos"],
@@ -23361,6 +23574,7 @@ class PlotWindow(tk.Toplevel):
             legend.set_clip_on(False)
             self.legends[y_col] = legend
             index += 1
+        self.layout_legends(force=relayout, fresh=fresh)
         if self.selection is not None and self.selection[0] == "legend":
             if self.selection[1] not in self.legends:
                 self.select_object(None, None)
@@ -28915,7 +29129,7 @@ It also answers a few questions on the command line:
 
 ## Version
 
-This is **APlot 1.9.1 (2026-11-29)**.  The number is written in one place
+This is **APlot 1.9.2 (2026-11-30)**.  The number is written in one place
 only, `APP_VERSION` near the top of `aplot.py` (with `APP_VERSION_DATE`
 beside it); the About window, `python3 aplot.py --version`, APlot.app on a
 Mac and every saved `.aplt` file (`application_version` in
@@ -29087,9 +29301,9 @@ Installing them:
   (once) - or in Terminal `xattr -dr com.apple.quarantine
   /Applications/APlot.app`.  "Read me first.txt" in the disk image says
   this, and the Quick Look extensions are in it as an optional `.zip`.
-* **.deb**: `sudo apt install ./aplot_1.9.1_amd64.deb` (a double click
+* **.deb**: `sudo apt install ./aplot_1.9.2_amd64.deb` (a double click
   opens it in the software installer too).  **.rpm**: `sudo dnf install
-  ./aplot-1.9.1-1.x86_64.rpm` (openSUSE: `sudo zypper install
+  ./aplot-1.9.2-1.x86_64.rpm` (openSUSE: `sudo zypper install
   --allow-unsigned-rpm ...`).  APlot is then in the applications menu,
   `aplot` starts it in a terminal, and the graph files have their icon and
   picture; it lives in `/usr/lib/aplot`, and even the thumbnailer runs on
@@ -29153,8 +29367,8 @@ updated with the newest `aplot.py` of the `main` branch, as always.
   the `.rpm` on Fedora and the `.msi` on Windows and tests each, and only
   then publishes the release with every package at once:
 
-        git tag -a v1.9.1 -m "APlot 1.9.1"
-        git push origin v1.9.1
+        git tag -a v1.9.2 -m "APlot 1.9.2"
+        git push origin v1.9.2
 
   (`Actions > Packages > Run workflow` builds and tests everything without
   a release; the packages are then downloads of that run.)  The releases
@@ -31630,6 +31844,25 @@ independently.
 * The boxes keep their position when the data is updated, when the curve
   style changes and when a column is renamed, and they are stored in
   `.aplt` files.
+* **Every box stays where it can be seen.**  The boxes APlot places
+  itself are stacked from the chosen corner by their real size; when
+  the next box would leave the plot area, a **new column** starts beside
+  the first one, towards the middle.  Many curves (48, say) give several
+  columns; when they do not fit side by side, the rows come closer
+  together - never so close that the words touch - and only when even
+  that is not enough do the last columns go on beyond the plot area,
+  still on the page.
+* A box **moved by hand** (dragged, pushed with the arrow keys, moved
+  with a group) is yours: it stays where it was put - beside or above
+  the plot area too - and the stack goes on past it instead of covering
+  it.  The boxes nobody moved **close up** when curves are taken away
+  (fewer columns ticked, then `Update`), and a new curve takes the next
+  free place.
+* A box that lies **wholly off the page** - where it could not be seen
+  or reached - is taken back into the stack as soon as the diagram is
+  opened or drawn again.  The `.aplt` file notes which boxes were moved
+  by hand; in a file of an older APlot a box standing exactly on the old
+  stack counts as never moved.
 * `Plot > Title and fonts...` sets one font size for every box, the corner
   where new boxes start, and can stack all boxes again with
   `Reset positions`.
@@ -32919,6 +33152,7 @@ The numbers follow Semantic Versioning, `MAJOR.MINOR.PATCH` - see
 
 | Version | Date | What changed |
 | --- | --- | --- |
+| 1.9.2 | 2026-11-30 | **No legend box is lost any more**: the boxes were stacked from the corner a fixed step apart whatever their number, so a diagram of 48 curves put most of them below the plot area and many beyond the page, where they could neither be seen nor reached - and after the unwanted columns were unticked, the boxes of the curves that stayed kept those places.  Now **the boxes are stacked by their real size and wrap into columns**: when the next box would leave the plot area, a new column starts beside the first one, towards the middle; when the columns do not fit side by side the rows come closer (never so close that the words touch), and only then do the last columns go on beyond the plot area, still on the page.  **A box moved by hand stays where it was put** (beside the plot area too), and the stack goes on past it.  **The boxes nobody moved close up** when curves are taken away (`Update` with fewer columns ticked), and a new curve takes the next free place.  **A box wholly off the page is brought back** into the stack when the diagram is opened or drawn again.  `Reset positions` stacks every box the new way.  The `.aplt` file notes which boxes were moved by hand (`legend_auto`); in a file of an older APlot a box exactly on the old stack counts as never moved, and a graph opens as it was saved unless one of its boxes has to move. |
 | 1.9.1 | 2026-11-29 | **Arrows with a head at both ends**: `Heads at` in the arrow properties (a double click on an arrow) turns an arrow into a double arrow - `Both ends` gives its tail the same head as its tip, in the same size - and `Tip only` back; until now this took two arrows laid on each other.  `Both ends` in the menu of the arrow tool draws the new arrows that way (the icon shows a head at each end), and the choice is kept in the settings (`Arrows` > `Arrow heads at`).  On a very short arrow each head takes at most half of its length.  The exported matplotlib program draws both heads, and the `.aplt` file keeps the head of the tail apart (`tail_head`), so a different head at each end can come later without a new file format; a file of an older APlot opens with one head per arrow.  **Stars among the drawings**: the drawing tool lists a `4-pointed star`, a `5-pointed star` and a `6-pointed star` after the ellipse.  A star stands with a point straight up and fills the box it is drawn in, so the control points sit on its points; it has a line, a fill and a rotation like the other drawings, and is in the exported program and the `.aplt` file too (an older APlot does not know the stars and draws such a drawing as a rectangle). |
 | 1.9.0 | 2026-11-29 | **Cells coloured with a paint bucket**: the new bucket button beside the `#` button (and `Cell Color` in the right click menu of a cell) colours the selected cells - empty ones too - in pale yellow; the arrow at its right chooses one of eight pale colours (yellow, orange, red, pink, purple, blue, green, grey) or `No color`, and the icon shows the colour it pours.  Pressed again on cells of its colour, the bucket takes the colour away.  The colours are a mark for the eye only - the diagrams, the regression and the formulas do not see them; they move with their rows and columns, `Undo` takes them back, and the `.aplt` file keeps them (an older APlot opens such a file without them).  **`Delete column` deletes every selected column**: it deleted only the column of the cursor, however many columns were selected; now it deletes all the columns the selection touches at once (one question, one `Undo` step), as `Delete row` does with rows - their formulas, left out values and colours go with them, and a formula reading one of them gets `#REF!`.  One column always stays.  The right click menu of a heading inside a selection of columns offers `Delete N Selected Columns`, and the tooltips say `Delete the selected column(s)` / `row(s)`. |
 | 1.8.1 | 2026-11-28 | **Formulas in small letters**: `=if(c8<0.5,0,1)` gave `#ERROR!`, because `if`, `and`, `or` and `not` are words of Python itself - every function now works in small letters as well as in capitals, `;` may separate the arguments (`=IF(C8<0.5;0;1)`) and a single `=` compares (`=IF(A1=1,10,20)`).  `AND`, `OR`, `XOR` and `NOT` work at last (they were in the manual but gave `#NAME?`), as do `AVG` and `INT`, and `and` / `or` may stand between two conditions.  `SUM`, `MIN`, `MAX`, `AVERAGE`, `COUNT`, `MEDIAN` and `STDEV` take single cells and several ranges (`=MIN(A1,B2)`, `=SUM(A1:A5,C1)` gave `#VALUE!`); `IF` works out only the value it gives back (`=IF(A1=0,0,1/A1)` is 0, not `#DIV/0!`); `MEDIAN` of an even number of values is the middle of the two middle ones; `ROUND` takes a 5 away from zero, as Excel does.  **A whole row left out keeps its formula numbers**: with every cell of a row left out by the `#` button, a formula cell of that row (`=cos(A12/10)`) read its left out neighbour and showed `##N/A`; a left out formula cell now shows its own number, `#0.5403`, exactly as when it is left out alone.  **The X scale below and above the plot area**: the X column may tick both `x_B` and `x_T` - tick marks and numbers are drawn on both sides (the label below), `No frame` draws both lines, and the exported matplotlib program and the `.aplt` file keep it; at least one of the two stays ticked. |
@@ -37637,6 +37871,7 @@ class Diagram:
                     continue
                 curve["legend_pos"] = [x, y + direction * index * step]
                 curve["legend_loc"] = loc
+                curve["legend_auto"] = False    # placed by the script
                 index += 1
         return self
 
