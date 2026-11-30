@@ -128,7 +128,7 @@ BatchExportDialog        File > Batch export from template...
 
 Version
 -------
-1.9.2 (2026-11-30) - see `APP_VERSION` below and VERSION_HISTORY.md (the
+1.9.3 (2026-11-30) - see `APP_VERSION` below and VERSION_HISTORY.md (the
 same text as VERSION_HISTORY in this file).  Numbers follow Semantic Versioning: MAJOR.MINOR.PATCH.
 
 Developer
@@ -323,7 +323,7 @@ APP_NAME = "APlot"
 # Each release also gets a line in VERSION_HISTORY (and VERSION_HISTORY.md), the
 # date below, the same number in the description at the top of this file -
 # and, with git, a tag: `git tag -a v1.0.0 -m "APlot 1.0.0"`.
-APP_VERSION = "1.9.2"
+APP_VERSION = "1.9.3"
 APP_VERSION_DATE = "2026-11-30"
 __version__ = APP_VERSION
 # The Quick Look extensions of a Mac (the APlotQuickLook folder) have their
@@ -1604,6 +1604,11 @@ DEFAULTS = {
     "updates": {
         "auto_check": True,          # look on GitHub once a week, at start
     },
+    # the questions before a step that Undo can take back: each can be
+    # switched off in its own window ("Don't ask me again") and on here
+    "confirm": {
+        "delete_rows": True, "delete_columns": True,
+    },
     # not shown: what the looking for new versions remembers
     "update_state": {
         "last_check": 0.0,           # when (seconds since 1970)
@@ -1794,6 +1799,10 @@ SETTINGS_SPEC = [
     ]),
     ("updates", "Updates", [
         ("auto_check", "Look for a new version once a week", "bool"),
+    ]),
+    ("confirm", "Questions", [
+        ("delete_rows", "Ask before deleting rows", "bool"),
+        ("delete_columns", "Ask before deleting columns", "bool"),
     ]),
 ]
 
@@ -3347,6 +3356,78 @@ class PairedFields:
         for box in boxes:
             for column, width in widest.items():
                 box.grid_columnconfigure(column, minsize=width + 4)
+
+
+# the question window of Tk itself, as the program found it: when something
+# else stands in its place (a script answers every question "no", a test
+# answers them itself), the questions go there instead of to a window
+_TK_ASKYESNO = messagebox.askyesno
+
+
+def ask_yes_no_again(parent, title, message):
+    """A Yes / No question with a "Don't ask me again" box under it.
+
+    Returns (answer, again): `again` is False when the box was ticked.
+    Return is Yes, Escape and closing the window are No.  A replaced
+    `messagebox.askyesno` (see `_TK_ASKYESNO`) answers instead, and then
+    the question is always asked again."""
+    if messagebox.askyesno is not _TK_ASKYESNO:
+        return bool(messagebox.askyesno(title, message, parent=parent)), True
+    window = tk.Toplevel(parent)
+    window.withdraw()
+    window.title(title)
+    window.resizable(False, False)
+    try:
+        window.transient(parent.winfo_toplevel())
+    except (tk.TclError, AttributeError):
+        pass
+    result = {"answer": False}
+    skip = tk.BooleanVar(master=window, value=False)
+    body = ttk.Frame(window, padding=(18, 16, 18, 12))
+    body.pack(fill="both", expand=True)
+    ttk.Label(body, text=message, justify="left",
+              wraplength=420).pack(anchor="w")
+    ttk.Checkbutton(body, text="Don't ask me again (Settings > Questions "
+                    "asks again)", variable=skip).pack(anchor="w",
+                                                       pady=(12, 0))
+    bar = ttk.Frame(body)
+    bar.pack(fill="x", pady=(14, 0))
+
+    def close(answer):
+        result["answer"] = answer
+        try:
+            window.grab_release()
+        except tk.TclError:
+            pass
+        window.destroy()
+
+    no = ttk.Button(bar, text="No", command=lambda: close(False))
+    yes = ttk.Button(bar, text="Yes", default="active",
+                     command=lambda: close(True))
+    no.pack(side="right")
+    yes.pack(side="right", padx=(0, 6))
+    window.bind("<Return>", lambda _e: close(True))
+    window.bind("<KP_Enter>", lambda _e: close(True))
+    window.bind("<Escape>", lambda _e: close(False))
+    window.protocol("WM_DELETE_WINDOW", lambda: close(False))
+    window.update_idletasks()
+    try:                                  # over the middle of its window
+        owner = parent.winfo_toplevel()
+        x = owner.winfo_rootx() + (owner.winfo_width()
+                                   - window.winfo_reqwidth()) // 2
+        y = owner.winfo_rooty() + (owner.winfo_height()
+                                   - window.winfo_reqheight()) // 3
+        window.geometry(f"+{max(0, x)}+{max(0, y)}")
+    except (tk.TclError, AttributeError):
+        pass
+    window.deiconify()
+    try:
+        window.grab_set()
+    except tk.TclError:
+        pass
+    yes.focus_set()
+    window.wait_window()
+    return result["answer"], not skip.get()
 
 
 class Tooltip:
@@ -12287,11 +12368,25 @@ class DataTable(ttk.Frame):
         if not rows or not columns:
             return False
         self.block_bounds()
+        # whole columns grown sideways stay whole columns - and the sheet
+        # stays at the rows on the screen: following the end of the block
+        # would jump to the last row (the same for whole rows grown up or
+        # down, which would jump to the last column)
+        whole_columns = d_row == 0 and self.covers_whole_columns()
+        whole_rows = d_col == 0 and self.covers_whole_rows()
         row, col = self.cursor
         row = max(0, min(rows - 1, row + d_row))
         col = max(0, min(columns - 1, col + d_col))
         self.extend_block_to(row, col)
-        self.see_cell(row, col)
+        if whole_columns:
+            self.see_column(col)
+        elif whole_rows:
+            try:
+                self.tree.see(str(int(row)))
+            except (tk.TclError, ValueError):
+                pass
+        else:
+            self.see_cell(row, col)
         self._refresh_outline()
         return True
 
@@ -29129,7 +29224,7 @@ It also answers a few questions on the command line:
 
 ## Version
 
-This is **APlot 1.9.2 (2026-11-30)**.  The number is written in one place
+This is **APlot 1.9.3 (2026-11-30)**.  The number is written in one place
 only, `APP_VERSION` near the top of `aplot.py` (with `APP_VERSION_DATE`
 beside it); the About window, `python3 aplot.py --version`, APlot.app on a
 Mac and every saved `.aplt` file (`application_version` in
@@ -29301,9 +29396,9 @@ Installing them:
   (once) - or in Terminal `xattr -dr com.apple.quarantine
   /Applications/APlot.app`.  "Read me first.txt" in the disk image says
   this, and the Quick Look extensions are in it as an optional `.zip`.
-* **.deb**: `sudo apt install ./aplot_1.9.2_amd64.deb` (a double click
+* **.deb**: `sudo apt install ./aplot_1.9.3_amd64.deb` (a double click
   opens it in the software installer too).  **.rpm**: `sudo dnf install
-  ./aplot-1.9.2-1.x86_64.rpm` (openSUSE: `sudo zypper install
+  ./aplot-1.9.3-1.x86_64.rpm` (openSUSE: `sudo zypper install
   --allow-unsigned-rpm ...`).  APlot is then in the applications menu,
   `aplot` starts it in a terminal, and the graph files have their icon and
   picture; it lives in `/usr/lib/aplot`, and even the thumbnailer runs on
@@ -29367,8 +29462,8 @@ updated with the newest `aplot.py` of the `main` branch, as always.
   the `.rpm` on Fedora and the `.msi` on Windows and tests each, and only
   then publishes the release with every package at once:
 
-        git tag -a v1.9.2 -m "APlot 1.9.2"
-        git push origin v1.9.2
+        git tag -a v1.9.3 -m "APlot 1.9.3"
+        git push origin v1.9.3
 
   (`Actions > Packages > Run workflow` builds and tests everything without
   a release; the packages are then downloads of that run.)  The releases
@@ -29795,14 +29890,26 @@ sheets together:
 | Save graph (disc icon) | first | Writes the whole graph - the sheets and the diagrams - into the `.aplt` file.  `Cmd/Ctrl+S`. |
 | (the Plot icon) | first | A picture of the style that will be drawn - it changes with the style chosen from the arrow. |
 | Add row (icon, split button) | first | Inserts an empty row **around the selected cell** and starts editing it. The arrow chooses the place: above, below, or at the end of the sheet. |
-| Delete row (icon) | first | Deletes every row the highlighted block touches (more than one after a confirmation). |
+| Delete row (icon) | first | Deletes every row the highlighted block touches (more than one after a question - see `Questions that can be switched off`). |
 | Add column (icon, split button) | first | Asks for a name and inserts an empty column **around the selected cell**. The arrow chooses: before, after, or at the right end of the sheet. |
-| Delete column (icon) | first | Deletes **every column the highlighted block touches** - one cell selected, its column; a block over three columns, all three - after a confirmation, in one step that `Undo` takes back.  One column always stays. |
+| Delete column (icon) | first | Deletes **every column the highlighted block touches** - one cell selected, its column; a block over three columns, all three - after a question (see `Questions that can be switched off`), in one step that `Undo` takes back.  One column always stays. |
 | Gear (Settings) | first | Opens the settings editor (see section 5). |
 | **Regression** | second | Fits a curve to the columns of this sheet - see section 1.2.  `Ctrl/Cmd+R`, or `Plot > Regression...`. |
 | **Plot with previous tab** | second | Glues this sheet to the one before it, so that they are drawn in the same diagram (see `Sheets that are drawn together`).  Ticking it redraws nothing by itself: the next `Update` or `Plot` uses it.  It stands beside `Regression` on every sheet; on the first one there is nothing before it, so it cannot be ticked. |
 | **`#` (Exclude values)** | second, under `Add row` | Leaves the selected values **out of the diagrams and the analysis** - they stay in the sheet, written `#value` in grey italics.  Pressed again on them, it takes them back in.  See `Leaving values out (the # button)`. |
 | **Paint bucket** (split button) | second, beside `#` | **Colours the selected cells** - pale yellow to begin with; the arrow at its right chooses another pale colour or `No color`.  Pressed again on cells of its colour, it takes the colour away.  See `Colouring cells (the paint bucket)`. |
+
+#### Questions that can be switched off
+
+Deleting more than one row and deleting columns ask first (`Delete 3
+columns ('A', 'B', 'C') with their data?`).
+Each of these steps can be taken back with `Undo`, so the question can be
+switched off: tick **`Don't ask me again`** under it and press `Yes` -
+from then on that step is done at once, without the window.  Each
+question is switched off on its own (switching off the one for columns
+leaves the one for rows), and `Settings > Questions` switches them on
+again.  Deleting a whole sheet (a tab) always asks, because `Undo` cannot
+bring a sheet back.
 
 Clearing, copying and pasting cells are done with the keys (`Delete`,
 `Ctrl/Cmd+C`, `Ctrl/Cmd+V`, `Ctrl/Cmd+X`) or with the `Edit` menu, which
@@ -30339,7 +30446,11 @@ way, so a whole line of the table is always one click away:
   sheet **follows the end of it in both directions**: down into the rows
   and sideways into the columns that were not on the screen, and back
   again.  A plain arrow key does the same for the cell the cursor moves
-  to.
+  to.  **Whole columns** (a letter clicked) grown with `Shift+Left` /
+  `Shift+Right` stay whole columns and the sheet **stays at the rows on
+  the screen** - it does not jump to the last row, the end of the block;
+  whole rows grown with `Shift+Up` / `Shift+Down` keep the columns on the
+  screen the same way.
 * **Right clicking** a letter opens the menu of that column -
   `Calculate Column...`, `Sort`, `Insert Column Before / After...`,
   `Rename...`, `Delete Column` - the same menu as a right click on the
@@ -33065,6 +33176,7 @@ less room than a title.
 | Arrows | The head type the arrow tool starts with, whether new arrows have heads at both ends (`Arrow heads at`), the head size in pixels, and the line style, thickness and colour of new arrows. |
 | Data files | Field separator and decimal sign of text data files (`auto` recognises them). |
 | Updates | Whether APlot looks for a new version on GitHub once a week, at the start (see `Updates`). |
+| Questions | Whether APlot asks before deleting rows and before deleting columns - each can be switched off in its own question window too (see `Questions that can be switched off`). |
 
 Window sizes and plot defaults are used by windows opened after saving;
 diagrams that are already open keep their settings.
@@ -33152,6 +33264,7 @@ The numbers follow Semantic Versioning, `MAJOR.MINOR.PATCH` - see
 
 | Version | Date | What changed |
 | --- | --- | --- |
+| 1.9.3 | 2026-11-30 | **Whole columns grown with Shift+arrow stay at the top**: a column selected by its letter and grown with `Shift+Right` (or `Shift+Left`) took the neighbouring column too, but the sheet jumped to its last row - it followed the end of the block, which is the bottom of the column.  Whole columns grown sideways now keep the rows on the screen, and whole rows grown with `Shift+Up` / `Shift+Down` keep the columns on the screen; an ordinary block still follows its end.  **Questions that can be switched off**: the question before deleting columns (`Delete 3 columns ... with their data?`) and the one before deleting rows have a `Don't ask me again` box - ticked, and answered `Yes`, that step is done at once from then on (`Undo` takes it back).  Each question is switched off on its own, and the new `Questions` page of the settings switches them on again.  Deleting a whole sheet still always asks, since `Undo` cannot bring a sheet back. |
 | 1.9.2 | 2026-11-30 | **No legend box is lost any more**: the boxes were stacked from the corner a fixed step apart whatever their number, so a diagram of 48 curves put most of them below the plot area and many beyond the page, where they could neither be seen nor reached - and after the unwanted columns were unticked, the boxes of the curves that stayed kept those places.  Now **the boxes are stacked by their real size and wrap into columns**: when the next box would leave the plot area, a new column starts beside the first one, towards the middle; when the columns do not fit side by side the rows come closer (never so close that the words touch), and only then do the last columns go on beyond the plot area, still on the page.  **A box moved by hand stays where it was put** (beside the plot area too), and the stack goes on past it.  **The boxes nobody moved close up** when curves are taken away (`Update` with fewer columns ticked), and a new curve takes the next free place.  **A box wholly off the page is brought back** into the stack when the diagram is opened or drawn again.  `Reset positions` stacks every box the new way.  The `.aplt` file notes which boxes were moved by hand (`legend_auto`); in a file of an older APlot a box exactly on the old stack counts as never moved, and a graph opens as it was saved unless one of its boxes has to move. |
 | 1.9.1 | 2026-11-29 | **Arrows with a head at both ends**: `Heads at` in the arrow properties (a double click on an arrow) turns an arrow into a double arrow - `Both ends` gives its tail the same head as its tip, in the same size - and `Tip only` back; until now this took two arrows laid on each other.  `Both ends` in the menu of the arrow tool draws the new arrows that way (the icon shows a head at each end), and the choice is kept in the settings (`Arrows` > `Arrow heads at`).  On a very short arrow each head takes at most half of its length.  The exported matplotlib program draws both heads, and the `.aplt` file keeps the head of the tail apart (`tail_head`), so a different head at each end can come later without a new file format; a file of an older APlot opens with one head per arrow.  **Stars among the drawings**: the drawing tool lists a `4-pointed star`, a `5-pointed star` and a `6-pointed star` after the ellipse.  A star stands with a point straight up and fills the box it is drawn in, so the control points sit on its points; it has a line, a fill and a rotation like the other drawings, and is in the exported program and the `.aplt` file too (an older APlot does not know the stars and draws such a drawing as a rectangle). |
 | 1.9.0 | 2026-11-29 | **Cells coloured with a paint bucket**: the new bucket button beside the `#` button (and `Cell Color` in the right click menu of a cell) colours the selected cells - empty ones too - in pale yellow; the arrow at its right chooses one of eight pale colours (yellow, orange, red, pink, purple, blue, green, grey) or `No color`, and the icon shows the colour it pours.  Pressed again on cells of its colour, the bucket takes the colour away.  The colours are a mark for the eye only - the diagrams, the regression and the formulas do not see them; they move with their rows and columns, `Undo` takes them back, and the `.aplt` file keeps them (an older APlot opens such a file without them).  **`Delete column` deletes every selected column**: it deleted only the column of the cursor, however many columns were selected; now it deletes all the columns the selection touches at once (one question, one `Undo` step), as `Delete row` does with rows - their formulas, left out values and colours go with them, and a formula reading one of them gets `#REF!`.  One column always stays.  The right click menu of a heading inside a selection of columns offers `Delete N Selected Columns`, and the tooltips say `Delete the selected column(s)` / `row(s)`. |
@@ -35981,15 +36094,34 @@ class App:
             at = row + 1
         return self.table.insert_row(at)
 
+    def confirm(self, key, title, message):
+        """Ask before a step that Undo can take back - unless the user
+        switched this question off ("Don't ask me again", or `Settings >
+        Questions`): then the answer is Yes at once."""
+        try:
+            wanted = bool(self.settings.get("confirm", key))
+        except KeyError:
+            wanted = True
+        if not wanted:
+            return True
+        answer, again = ask_yes_no_again(self.root, title, message)
+        if answer and not again:
+            self.settings.set("confirm", key, False)
+            try:
+                self.settings.save()
+            except OSError:
+                pass
+        return answer
+
     def delete_row(self):
         """Delete every row the highlighted block touches."""
         rows = self.table.selected_rows()
         if not rows:
             messagebox.showinfo("Information", "Select a cell or a block first.")
             return
-        if len(rows) > 1 and not messagebox.askyesno(
-                "Delete rows", f"Delete {len(rows)} rows with their data?",
-                parent=self.root):
+        if len(rows) > 1 and not self.confirm(
+                "delete_rows", "Delete rows",
+                f"Delete {len(rows)} rows with their data?"):
             return
         self.table.delete_selected_rows()
 
@@ -36128,7 +36260,7 @@ class App:
                 listed += ", ..."
             question = ("Delete columns", f"Delete {len(names)} columns "
                         f"({listed}) with their data?")
-        if not messagebox.askyesno(*question, parent=self.root):
+        if not self.confirm("delete_columns", *question):
             return False
         return self.table.remove_columns(names)
 
