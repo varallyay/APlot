@@ -30204,12 +30204,12 @@ sheets together:
 | Delete row (icon) | first | Deletes every row the highlighted block touches (more than one after a question - see `Questions that can be switched off`). |
 | Add column (icon, split button) | first | Asks for a name and inserts an empty column **around the selected cell**. The arrow chooses: before, after, or at the right end of the sheet. |
 | Delete column (icon) | first | Deletes **every column the highlighted block touches** - one cell selected, its column; a block over three columns, all three - after a question (see `Questions that can be switched off`), in one step that `Undo` takes back.  One column always stays. |
+| **Sort increasing / decreasing** (arrow down beside `1` over `9` / `9` over `1`) | first, after `Delete column` | **Puts the rows in order** - increasing (`1 → 9`) or decreasing (`9 → 1`).  One cell selected: the whole sheet, by the X column; a block of several rows: only those rows, by the column of the block.  Whole rows move, so every X keeps its Y values.  See `Sorting the rows`. |
 | Gear (Settings) | first | Opens the settings editor (see section 5). |
 | **Regression** | second | Fits a curve to the columns of this sheet - see section 1.2.  `Ctrl/Cmd+R`, or `Plot > Regression...`. |
 | **Plot with previous tab** | second | Glues this sheet to the one before it, so that they are drawn in the same diagram (see `Sheets that are drawn together`).  Ticking it redraws nothing by itself: the next `Update` or `Plot` uses it.  It stands beside `Regression` on every sheet; on the first one there is nothing before it, so it cannot be ticked. |
-| **`#` (Exclude values)** | second, under `Add row` | Leaves the selected values **out of the diagrams and the analysis** - they stay in the sheet, written `#value` in grey italics.  Pressed again on them, it takes them back in.  See `Leaving values out (the # button)`. |
-| **Paint bucket** (split button) | second, beside `#` | **Colours the selected cells** - pale yellow to begin with; the arrow at its right chooses another pale colour or `No color`.  Pressed again on cells of its colour, it takes the colour away.  See `Colouring cells (the paint bucket)`. |
-| **Sort increasing / decreasing** (arrow down beside `1` over `9` / `9` over `1`) | second, beside the paint bucket | **Puts the rows in order** - increasing (`1 → 9`) or decreasing (`9 → 1`).  One cell selected: the whole sheet, by the X column; a block of several rows: only those rows, by the column of the block.  Whole rows move, so every X keeps its Y values.  See `Sorting the rows`. |
+| **Paint bucket** (split button) | second, under `Add row` | **Colours the selected cells** - pale yellow to begin with; the arrow at its right chooses another pale colour or `No color`.  Pressed again on cells of its colour, it takes the colour away.  See `Colouring cells (the paint bucket)`. |
+| **`#` (Exclude values)** | second, beside the paint bucket | Leaves the selected values **out of the diagrams and the analysis** - they stay in the sheet, written `#value` in grey italics.  Pressed again on them, it takes them back in.  See `Leaving values out (the # button)`. |
 
 #### Questions that can be switched off
 
@@ -31250,8 +31250,8 @@ bottom.
 
 A value that should not count - an outlier, a reading that went wrong - does
 not have to be deleted.  Select it (or a block of cells) and press the **`#`
-button**, the one under `Add row` (or `Exclude / Include Values (#)` in the
-right click menu of a cell):
+button**, the one right of the paint bucket (or `Exclude / Include
+Values (#)` in the right click menu of a cell):
 
 * the value **stays in the sheet**, written as **`#value` in grey
   italics** - `#100.0` - so it is plain to see which values are left out,
@@ -31286,8 +31286,8 @@ itself.
 Cells can be coloured to make them easy to find again - the values that
 matter, the rows of one measurement, a column to check.  Select the cells
 (a block, whole rows or columns) and press the **paint bucket**, the button
-beside the `#` button (or choose `Cell Color` in the right click menu of a
-cell):
+under `Add row`, left of the `#` button (or choose `Cell Color` in the
+right click menu of a cell):
 
 * the cells are painted **pale yellow** - empty cells too - and the values
   stay as they were, in dark letters on the colour;
@@ -31311,8 +31311,8 @@ Copying cells copies their values, not their colours.
 
 ### Sorting the rows
 
-The two buttons beside the paint bucket put the rows of the sheet in
-order: **Sort increasing** (an arrow pointing down beside `1` over `9`)
+The two buttons after the column tools, in the first row of the toolbar,
+put the rows of the sheet in order: **Sort increasing** (an arrow pointing down beside `1` over `9`)
 and **Sort decreasing** (the arrow beside `9` over `1`).  Reading down the
 sheet, the values go as the digits on the button go.  The same two
 commands are in the right click menu of a cell (`Sort Increasing (1 → 9)`,
@@ -33643,7 +33643,7 @@ The numbers follow Semantic Versioning, `MAJOR.MINOR.PATCH` - see
 
 | Version | Date | What changed |
 | --- | --- | --- |
-| 1.10.0 | 2026-11-30 | **Sorting the rows with two buttons**: beside the paint bucket, `Sort increasing` (an arrow down beside `1` over `9`) and `Sort decreasing` (`9` over `1`) put the rows in order - also in the right click menu of a cell.  One cell selected sorts the whole sheet by the X column; a block of several rows sorts only those rows, by the column of the block (whole rows: by X).  Whole rows move, so X keeps its Y values; numbers come first, then words, and empty cells stay at the bottom both ways.  Formulas, left out values and colours go with their rows, and the references of the formulas follow the values they read (`=A3*2` moved to row 5 becomes `=A5*2`).  One `Undo` step takes a sort back.  **`Sort Ascending / Descending` of a column heading fixed**: a column with many words or empty cells put the empty rows at the top, the formulas kept reading their old rows, and a sort took two `Undo` steps; it now sorts as the buttons do. |
+| 1.10.0 | 2026-11-30 | **Sorting the rows with two buttons**: in the first row of the toolbar, after the column tools, `Sort increasing` (an arrow down beside `1` over `9`) and `Sort decreasing` (`9` over `1`) put the rows in order - also in the right click menu of a cell.  One cell selected sorts the whole sheet by the X column; a block of several rows sorts only those rows, by the column of the block (whole rows: by X).  Whole rows move, so X keeps its Y values; numbers come first, then words, and empty cells stay at the bottom both ways.  Formulas, left out values and colours go with their rows, and the references of the formulas follow the values they read (`=A3*2` moved to row 5 becomes `=A5*2`).  One `Undo` step takes a sort back.  **`Sort Ascending / Descending` of a column heading fixed**: a column with many words or empty cells put the empty rows at the top, the formulas kept reading their old rows, and a sort took two `Undo` steps; it now sorts as the buttons do.  **The paint bucket and the `#` button changed places**: the bucket stands under `Add row`, the `#` button right of it. |
 | 1.9.5 | 2026-11-30 | **The left Y scale on both sides of the plot area**: as the X column may tick `x_B` and `x_T`, a Y column may now tick `y_L` and `y_R` together - the curve is drawn against the left scale, and that scale is drawn on the right side as well (tick marks and numbers on both sides, the label on the left).  Each of the two boxes is a switch of its own now, as on the X column: ticking `y_R` no longer clears `y_L`, so a curve is moved to the right scale by ticking `y_R` and unticking `y_L`.  A curve with `y_R` alone keeps a scale of its own, and then the right side is that scale's.  `No frame` draws both vertical lines, a double click on the right numbers opens the `Left Y axis` page, and the exported matplotlib program, the `.aplt` file, `Undo` and sheets drawn together keep it.  **At most 50 ticks from an interval, and said so**: the limit of 1.9.4 is 50 major ticks instead of 1000 (an hour on a day, 25 ticks, still fits).  An interval beyond it is not used - the axis chooses its own ticks - and the line under the interval box turns red and says so while it is typed (`Interval 0.1 would give 241 ticks on this range - automatic ticks are used`); after `Apply` the message line of the diagram says it too. |
 | 1.9.4 | 2026-11-30 | **`Automatic range and ticks` takes the interval of the ticks back too**: an axis whose range was switched off, given a small `Major ticks interval` and switched back to automatic kept that interval - greyed out in the box, but still there - and it came back with the next range: over a much wider range of new data it asked for a tick at every step, which took long to draw and could not be read.  Switching the automatic range on now empties the interval box, so the ticks are automatic again as well.  Besides, an interval that would put more than 1000 ticks on a linear axis is not used at all (the axis chooses its own ticks instead), in the diagram and in the exported matplotlib program. |
 | 1.9.3 | 2026-11-30 | **Whole columns grown with Shift+arrow stay at the top**: a column selected by its letter and grown with `Shift+Right` (or `Shift+Left`) took the neighbouring column too, but the sheet jumped to its last row - it followed the end of the block, which is the bottom of the column.  Whole columns grown sideways now keep the rows on the screen, and whole rows grown with `Shift+Up` / `Shift+Down` keep the columns on the screen; an ordinary block still follows its end.  **Questions that can be switched off**: the question before deleting columns (`Delete 3 columns ... with their data?`) and the one before deleting rows have a `Don't ask me again` box - ticked, and answered `Yes`, that step is done at once from then on (`Undo` takes it back).  Each question is switched off on its own, and the new `Questions` page of the settings switches them on again.  Deleting a whole sheet still always asks, since `Undo` cannot bring a sheet back. |
@@ -34676,6 +34676,28 @@ class App:
         self.delete_column_btn = TableToolButton(
             bar, kind="column", action="delete", command=self.delete_column)
         self.delete_column_btn.pack(side="left", padx=(6, 0))
+        # ...and after the column tools the two sort buttons: the selected
+        # rows (or the whole sheet) in increasing / decreasing order
+        self.sort_buttons = []
+        for name, words, ascending, tip in (
+                ("sort_increasing", "1\u21929", True,
+                 "Sort increasing (1 \u2192 9) by the selected column - "
+                 "or by X when one cell is selected; only the selected "
+                 "rows when several are"),
+                ("sort_decreasing", "9\u21921", False,
+                 "Sort decreasing (9 \u2192 1) by the selected column - "
+                 "or by X when one cell is selected; only the selected "
+                 "rows when several are")):
+            button = ttk.Button(bar, text="", width=0, style=TOOLBAR_STYLE,
+                                command=lambda up=ascending:
+                                self.sort_sheet(up))
+            if self._set_tool_icon(button, name, words) is None:
+                self.as_tall_as_icons(button)
+            Tooltip(button, tip)
+            button.pack(side="left",
+                        padx=(10 if not self.sort_buttons else 6, 0))
+            self.sort_buttons.append(button)
+        self.sort_increasing_btn, self.sort_decreasing_btn = self.sort_buttons
         
         # the settings: a gear, as narrow as the other icon buttons
         btn_settings = ttk.Button(bar, text="", width=0, style=TOOLBAR_STYLE,
@@ -34708,8 +34730,8 @@ class App:
         Tooltip(self.plot_with_previous_cb,
                 "Draw this sheet and the one before it in the same diagram")
 
-        # the # button: right under the add-row button, among the tools of
-        # the sheet - it leaves the selected values out of the diagrams and
+        # the # button: among the tools of the sheet, right of the paint
+        # bucket - it leaves the selected values out of the diagrams and
         # the analysis, and takes them back in
         self.exclude_btn = ttk.Button(second, text="", width=0,
                                       style=TOOLBAR_STYLE,
@@ -34719,8 +34741,9 @@ class App:
         Tooltip(self.exclude_btn,
                 "Exclude selected values (not plotted, not analyzed) - "
                 "press again to include them")
-        # ...and beside it the paint bucket: it colours the selected cells,
-        # its arrow chooses the colour (pale yellow to begin with)
+        # ...and the paint bucket, right under the add-row button: it
+        # colours the selected cells, its arrow chooses the colour (pale
+        # yellow to begin with)
         self.cell_color = CELL_COLOR_DEFAULT
         self.paint_btn = ttk.Button(second, text="", width=0,
                                     style=TOOLBAR_STYLE,
@@ -34728,26 +34751,6 @@ class App:
         self.paint_btn.bind("<ButtonPress-1>", self._paint_button_pressed)
         self.paint_btn.tooltip = Tooltip(self.paint_btn, "")
         self._show_cell_color()
-        # ...and beside the bucket the two sort buttons: the selected rows
-        # (or the whole sheet) in increasing / decreasing order
-        self.sort_buttons = []
-        for name, words, ascending, tip in (
-                ("sort_increasing", "1\u21929", True,
-                 "Sort increasing (1 \u2192 9) by the selected column - "
-                 "or by X when one cell is selected; only the selected "
-                 "rows when several are"),
-                ("sort_decreasing", "9\u21921", False,
-                 "Sort decreasing (9 \u2192 1) by the selected column - "
-                 "or by X when one cell is selected; only the selected "
-                 "rows when several are")):
-            button = ttk.Button(second, text="", width=0, style=TOOLBAR_STYLE,
-                                command=lambda up=ascending:
-                                self.sort_sheet(up))
-            if self._set_tool_icon(button, name, words) is None:
-                self.as_tall_as_icons(button)
-            Tooltip(button, tip)
-            self.sort_buttons.append(button)
-        self.sort_increasing_btn, self.sort_decreasing_btn = self.sort_buttons
         for widget in (self.add_row_btn, self.plot_with_previous_cb,
                        self.regression_btn):
             widget.bind("<Configure>", lambda _e: self._place_exclude_button(),
@@ -34756,10 +34759,12 @@ class App:
         self._follow_active_tab()
 
     def _place_exclude_button(self):
-        """The # button stands under the add-row button, never over the
-        check button beside it."""
+        """The paint bucket stands under the add-row button (never over the
+        check button beside it), and the # button right beside it.
+        Returns where the bucket stands."""
+        paint = getattr(self, "paint_btn", None)
         button = getattr(self, "exclude_btn", None)
-        if button is None:
+        if paint is None or button is None:
             return None
         try:
             # measured on the screen: the two bars need not begin alike
@@ -34768,17 +34773,9 @@ class App:
             beside = self.plot_with_previous_cb
             if beside.winfo_ismapped():
                 x = max(x, beside.winfo_x() + beside.winfo_width() + 12)
-            button.place(x=x, y=0, bordermode="outside")
-            paint = getattr(self, "paint_btn", None)
-            at = x
-            if paint is not None:     # the bucket right beside it
-                at += button.winfo_reqwidth() + 6
-                paint.place(x=at, y=0, bordermode="outside")
-                button = paint
-            for one in getattr(self, "sort_buttons", ()):   # then the sorts
-                at += button.winfo_reqwidth() + (12 if button is paint else 4)
-                one.place(x=at, y=0, bordermode="outside")
-                button = one
+            paint.place(x=x, y=0, bordermode="outside")
+            button.place(x=x + paint.winfo_reqwidth() + 6, y=0,
+                         bordermode="outside")
         except tk.TclError:
             return None
         return x

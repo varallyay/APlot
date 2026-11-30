@@ -704,12 +704,12 @@ sheets together:
 | Delete row (icon) | first | Deletes every row the highlighted block touches (more than one after a question - see `Questions that can be switched off`). |
 | Add column (icon, split button) | first | Asks for a name and inserts an empty column **around the selected cell**. The arrow chooses: before, after, or at the right end of the sheet. |
 | Delete column (icon) | first | Deletes **every column the highlighted block touches** - one cell selected, its column; a block over three columns, all three - after a question (see `Questions that can be switched off`), in one step that `Undo` takes back.  One column always stays. |
+| **Sort increasing / decreasing** (arrow down beside `1` over `9` / `9` over `1`) | first, after `Delete column` | **Puts the rows in order** - increasing (`1 → 9`) or decreasing (`9 → 1`).  One cell selected: the whole sheet, by the X column; a block of several rows: only those rows, by the column of the block.  Whole rows move, so every X keeps its Y values.  See `Sorting the rows`. |
 | Gear (Settings) | first | Opens the settings editor (see section 5). |
 | **Regression** | second | Fits a curve to the columns of this sheet - see section 1.2.  `Ctrl/Cmd+R`, or `Plot > Regression...`. |
 | **Plot with previous tab** | second | Glues this sheet to the one before it, so that they are drawn in the same diagram (see `Sheets that are drawn together`).  Ticking it redraws nothing by itself: the next `Update` or `Plot` uses it.  It stands beside `Regression` on every sheet; on the first one there is nothing before it, so it cannot be ticked. |
-| **`#` (Exclude values)** | second, under `Add row` | Leaves the selected values **out of the diagrams and the analysis** - they stay in the sheet, written `#value` in grey italics.  Pressed again on them, it takes them back in.  See `Leaving values out (the # button)`. |
-| **Paint bucket** (split button) | second, beside `#` | **Colours the selected cells** - pale yellow to begin with; the arrow at its right chooses another pale colour or `No color`.  Pressed again on cells of its colour, it takes the colour away.  See `Colouring cells (the paint bucket)`. |
-| **Sort increasing / decreasing** (arrow down beside `1` over `9` / `9` over `1`) | second, beside the paint bucket | **Puts the rows in order** - increasing (`1 → 9`) or decreasing (`9 → 1`).  One cell selected: the whole sheet, by the X column; a block of several rows: only those rows, by the column of the block.  Whole rows move, so every X keeps its Y values.  See `Sorting the rows`. |
+| **Paint bucket** (split button) | second, under `Add row` | **Colours the selected cells** - pale yellow to begin with; the arrow at its right chooses another pale colour or `No color`.  Pressed again on cells of its colour, it takes the colour away.  See `Colouring cells (the paint bucket)`. |
+| **`#` (Exclude values)** | second, beside the paint bucket | Leaves the selected values **out of the diagrams and the analysis** - they stay in the sheet, written `#value` in grey italics.  Pressed again on them, it takes them back in.  See `Leaving values out (the # button)`. |
 
 #### Questions that can be switched off
 
@@ -1750,8 +1750,8 @@ bottom.
 
 A value that should not count - an outlier, a reading that went wrong - does
 not have to be deleted.  Select it (or a block of cells) and press the **`#`
-button**, the one under `Add row` (or `Exclude / Include Values (#)` in the
-right click menu of a cell):
+button**, the one right of the paint bucket (or `Exclude / Include
+Values (#)` in the right click menu of a cell):
 
 * the value **stays in the sheet**, written as **`#value` in grey
   italics** - `#100.0` - so it is plain to see which values are left out,
@@ -1786,8 +1786,8 @@ itself.
 Cells can be coloured to make them easy to find again - the values that
 matter, the rows of one measurement, a column to check.  Select the cells
 (a block, whole rows or columns) and press the **paint bucket**, the button
-beside the `#` button (or choose `Cell Color` in the right click menu of a
-cell):
+under `Add row`, left of the `#` button (or choose `Cell Color` in the
+right click menu of a cell):
 
 * the cells are painted **pale yellow** - empty cells too - and the values
   stay as they were, in dark letters on the colour;
@@ -1811,8 +1811,8 @@ Copying cells copies their values, not their colours.
 
 ### Sorting the rows
 
-The two buttons beside the paint bucket put the rows of the sheet in
-order: **Sort increasing** (an arrow pointing down beside `1` over `9`)
+The two buttons after the column tools, in the first row of the toolbar,
+put the rows of the sheet in order: **Sort increasing** (an arrow pointing down beside `1` over `9`)
 and **Sort decreasing** (the arrow beside `9` over `1`).  Reading down the
 sheet, the values go as the digits on the button go.  The same two
 commands are in the right click menu of a cell (`Sort Increasing (1 → 9)`,
