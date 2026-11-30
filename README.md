@@ -35,7 +35,7 @@ It also answers a few questions on the command line:
 
 ## Version
 
-This is **APlot 1.9.3 (2026-11-30)**.  The number is written in one place
+This is **APlot 1.9.4 (2026-11-30)**.  The number is written in one place
 only, `APP_VERSION` near the top of `aplot.py` (with `APP_VERSION_DATE`
 beside it); the About window, `python3 aplot.py --version`, APlot.app on a
 Mac and every saved `.aplt` file (`application_version` in
@@ -207,9 +207,9 @@ Installing them:
   (once) - or in Terminal `xattr -dr com.apple.quarantine
   /Applications/APlot.app`.  "Read me first.txt" in the disk image says
   this, and the Quick Look extensions are in it as an optional `.zip`.
-* **.deb**: `sudo apt install ./aplot_1.9.3_amd64.deb` (a double click
+* **.deb**: `sudo apt install ./aplot_1.9.4_amd64.deb` (a double click
   opens it in the software installer too).  **.rpm**: `sudo dnf install
-  ./aplot-1.9.3-1.x86_64.rpm` (openSUSE: `sudo zypper install
+  ./aplot-1.9.4-1.x86_64.rpm` (openSUSE: `sudo zypper install
   --allow-unsigned-rpm ...`).  APlot is then in the applications menu,
   `aplot` starts it in a terminal, and the graph files have their icon and
   picture; it lives in `/usr/lib/aplot`, and even the thumbnailer runs on
@@ -273,8 +273,8 @@ updated with the newest `aplot.py` of the `main` branch, as always.
   the `.rpm` on Fedora and the `.msi` on Windows and tests each, and only
   then publishes the release with every package at once:
 
-        git tag -a v1.9.3 -m "APlot 1.9.3"
-        git push origin v1.9.3
+        git tag -a v1.9.4 -m "APlot 1.9.4"
+        git push origin v1.9.4
 
   (`Actions > Packages > Run workflow` builds and tests everything without
   a release; the packages are then downloads of that run.)  The releases
@@ -3455,7 +3455,13 @@ place on the page.
   in them again until you switch it back on.  **Switching it back on**
   puts the range the data gives into them straight away, so the numbers
   standing there are the ones the axis is about to take; the axis itself
-  changes when `Apply` or `OK` is pressed.  After every `Apply` the boxes
+  changes when `Apply` or `OK` is pressed.  It **empties `Major ticks
+  interval`** as well: the ticks are automatic again, too.  An interval
+  typed for the range of then would otherwise come back with the next
+  range - and a small one over a much wider range of new data would ask
+  for a tick at every step.  For the same reason an interval that would
+  put **more than 1000 ticks** on a linear axis is never used: the axis
+  chooses its own ticks instead (in the exported program as well).  After every `Apply` the boxes
   are read from the axes once more, so what they show is what was really
   taken - a range that had to be tidied (a logarithmic axis, say) shows
   as it ended up, not as it was asked for.

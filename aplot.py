@@ -128,7 +128,7 @@ BatchExportDialog        File > Batch export from template...
 
 Version
 -------
-1.9.3 (2026-11-30) - see `APP_VERSION` below and VERSION_HISTORY.md (the
+1.9.4 (2026-11-30) - see `APP_VERSION` below and VERSION_HISTORY.md (the
 same text as VERSION_HISTORY in this file).  Numbers follow Semantic Versioning: MAJOR.MINOR.PATCH.
 
 Developer
@@ -323,7 +323,7 @@ APP_NAME = "APlot"
 # Each release also gets a line in VERSION_HISTORY (and VERSION_HISTORY.md), the
 # date below, the same number in the description at the top of this file -
 # and, with git, a tag: `git tag -a v1.0.0 -m "APlot 1.0.0"`.
-APP_VERSION = "1.9.3"
+APP_VERSION = "1.9.4"
 APP_VERSION_DATE = "2026-11-30"
 __version__ = APP_VERSION
 # The Quick Look extensions of a Mac (the APlotQuickLook folder) have their
@@ -561,6 +561,10 @@ LEGEND_ANCHORS = {
     "center": (0.50, 0.50, "center"),
 }
 LEGEND_STACK_STEP = 0.085
+# an interval of the major ticks that would put more ticks than this on a
+# linear axis is not used (the axis chooses its own): thousands of ticks
+# cannot be read and take long to draw
+MAX_MAJOR_TICKS = 1000
 # The legend boxes the program places itself are stacked by their real size,
 # this many pixels apart, from the chosen corner towards the far side of the
 # plot area; when the next box would pass it (this part of the plot area
@@ -8709,7 +8713,8 @@ class AxisTab(DiagramMirror, PairedFields, ttk.Frame):
         self._wide(ttk.Separator(box, orient="horizontal"), 2, pady=(8, 6))
         self._wide(ttk.Checkbutton(box, text="Automatic range and ticks",
                                    variable=self.auto_var,
-                                   command=self._toggle_auto), 3, pady=(0, 2))
+                                   command=lambda: self._toggle_auto(user=True)),
+                   3, pady=(0, 2))
         # the first and the last number stand exactly at the two ends
         self._wide(ttk.Checkbutton(box, text="Begin and end on a major tick",
                                    variable=self.ends_var), 4, pady=(0, 4))
@@ -8757,11 +8762,19 @@ class AxisTab(DiagramMirror, PairedFields, ttk.Frame):
                                      textvariable=self.gwidth_var))
 
     # -- behaviour ---------------------------------------------------------
-    def _toggle_auto(self):
+    def _toggle_auto(self, user=False):
         automatic = bool(self.auto_var.get())
         state = "disabled" if automatic else "normal"
         for widget in (self.min_entry, self.max_entry, self.step_entry):
             widget.configure(state=state)
+        if automatic and user:
+            # "Automatic range and ticks": the interval of the ticks is the
+            # axis's again too.  An interval typed for the range of then,
+            # left standing, would come back with the next range - and a
+            # small one over a much wider range of new data asks for a
+            # tick at every step
+            self.step_var.set("")
+            self._kept_steps = {"linear": "", "log": "1"}
         # the two numbers follow the switch at once: turning the automatic
         # range on shows the range the data gives, turning it off starts
         # from the range that is on the screen.  Leaving the numbers of a
@@ -17796,6 +17809,20 @@ class PlotWindow(tk.Toplevel):
             return False
         return True
 
+    @staticmethod
+    def step_fits(step, low, high):
+        """Can a linear axis from `low` to `high` carry a major tick every
+        `step`?  Not more than MAX_MAJOR_TICKS of them: thousands of ticks
+        cannot be read and take long to draw."""
+        try:
+            step, low, high = float(step), float(low), float(high)
+        except (TypeError, ValueError):
+            return False
+        if not (step > 0 and math.isfinite(step)
+                and math.isfinite(low) and math.isfinite(high)):
+            return False
+        return abs(high - low) / step + 1 <= MAX_MAJOR_TICKS
+
     def major_locator(self, which, log_base=None):
         """The locator of the major ticks: ends on ticks, or matplotlib's."""
         ends = self.ends_on_ticks(which)
@@ -21940,7 +21967,8 @@ class PlotWindow(tk.Toplevel):
                                % (name, axis_name,
                                   lit(float(LOG_BASES.get(scale, 10.0)))))
             else:
-                if not axis_cfg.get("auto", True) and step:
+                if not axis_cfg.get("auto", True) and step \
+                        and self.step_fits(step, low, high):
                     out.append("%s.%saxis.set_major_locator(MultipleLocator(%s))"
                                % (name, axis_name, lit(float(step))))
                 elif self.ends_on_ticks(which):
@@ -27877,13 +27905,15 @@ class PlotWindow(tk.Toplevel):
                 log_base = self.log_major_base(LOG_BASES.get(scale, 10.0),
                                                step, (low, high))
                 axis.set_major_locator(self.major_locator(which, log_base))
-            elif step and step > 0:
+            elif step and step > 0 and self.step_fits(step, low, high):
                 count = int(round((high - low) / step)) + 1
-                if 1 < count <= 1000:
+                if count > 1:
                     axis.set_major_locator(FixedLocator(low + step * np.arange(count)))
                 else:
                     axis.set_major_locator(MultipleLocator(step))
             else:
+                # no interval - or one that would cover the axis with ticks
+                # (more than MAX_MAJOR_TICKS): the axis chooses its own
                 axis.set_major_locator(self.major_locator(which))
 
         minor = max(0, int(cfg.get("minor", 0)))
@@ -29224,7 +29254,7 @@ It also answers a few questions on the command line:
 
 ## Version
 
-This is **APlot 1.9.3 (2026-11-30)**.  The number is written in one place
+This is **APlot 1.9.4 (2026-11-30)**.  The number is written in one place
 only, `APP_VERSION` near the top of `aplot.py` (with `APP_VERSION_DATE`
 beside it); the About window, `python3 aplot.py --version`, APlot.app on a
 Mac and every saved `.aplt` file (`application_version` in
@@ -29396,9 +29426,9 @@ Installing them:
   (once) - or in Terminal `xattr -dr com.apple.quarantine
   /Applications/APlot.app`.  "Read me first.txt" in the disk image says
   this, and the Quick Look extensions are in it as an optional `.zip`.
-* **.deb**: `sudo apt install ./aplot_1.9.3_amd64.deb` (a double click
+* **.deb**: `sudo apt install ./aplot_1.9.4_amd64.deb` (a double click
   opens it in the software installer too).  **.rpm**: `sudo dnf install
-  ./aplot-1.9.3-1.x86_64.rpm` (openSUSE: `sudo zypper install
+  ./aplot-1.9.4-1.x86_64.rpm` (openSUSE: `sudo zypper install
   --allow-unsigned-rpm ...`).  APlot is then in the applications menu,
   `aplot` starts it in a terminal, and the graph files have their icon and
   picture; it lives in `/usr/lib/aplot`, and even the thumbnailer runs on
@@ -29462,8 +29492,8 @@ updated with the newest `aplot.py` of the `main` branch, as always.
   the `.rpm` on Fedora and the `.msi` on Windows and tests each, and only
   then publishes the release with every package at once:
 
-        git tag -a v1.9.3 -m "APlot 1.9.3"
-        git push origin v1.9.3
+        git tag -a v1.9.4 -m "APlot 1.9.4"
+        git push origin v1.9.4
 
   (`Actions > Packages > Run workflow` builds and tests everything without
   a release; the packages are then downloads of that run.)  The releases
@@ -32644,7 +32674,13 @@ place on the page.
   in them again until you switch it back on.  **Switching it back on**
   puts the range the data gives into them straight away, so the numbers
   standing there are the ones the axis is about to take; the axis itself
-  changes when `Apply` or `OK` is pressed.  After every `Apply` the boxes
+  changes when `Apply` or `OK` is pressed.  It **empties `Major ticks
+  interval`** as well: the ticks are automatic again, too.  An interval
+  typed for the range of then would otherwise come back with the next
+  range - and a small one over a much wider range of new data would ask
+  for a tick at every step.  For the same reason an interval that would
+  put **more than 1000 ticks** on a linear axis is never used: the axis
+  chooses its own ticks instead (in the exported program as well).  After every `Apply` the boxes
   are read from the axes once more, so what they show is what was really
   taken - a range that had to be tidied (a logarithmic axis, say) shows
   as it ended up, not as it was asked for.
@@ -33264,6 +33300,7 @@ The numbers follow Semantic Versioning, `MAJOR.MINOR.PATCH` - see
 
 | Version | Date | What changed |
 | --- | --- | --- |
+| 1.9.4 | 2026-11-30 | **`Automatic range and ticks` takes the interval of the ticks back too**: an axis whose range was switched off, given a small `Major ticks interval` and switched back to automatic kept that interval - greyed out in the box, but still there - and it came back with the next range: over a much wider range of new data it asked for a tick at every step, which took long to draw and could not be read.  Switching the automatic range on now empties the interval box, so the ticks are automatic again as well.  Besides, an interval that would put more than 1000 ticks on a linear axis is not used at all (the axis chooses its own ticks instead), in the diagram and in the exported matplotlib program. |
 | 1.9.3 | 2026-11-30 | **Whole columns grown with Shift+arrow stay at the top**: a column selected by its letter and grown with `Shift+Right` (or `Shift+Left`) took the neighbouring column too, but the sheet jumped to its last row - it followed the end of the block, which is the bottom of the column.  Whole columns grown sideways now keep the rows on the screen, and whole rows grown with `Shift+Up` / `Shift+Down` keep the columns on the screen; an ordinary block still follows its end.  **Questions that can be switched off**: the question before deleting columns (`Delete 3 columns ... with their data?`) and the one before deleting rows have a `Don't ask me again` box - ticked, and answered `Yes`, that step is done at once from then on (`Undo` takes it back).  Each question is switched off on its own, and the new `Questions` page of the settings switches them on again.  Deleting a whole sheet still always asks, since `Undo` cannot bring a sheet back. |
 | 1.9.2 | 2026-11-30 | **No legend box is lost any more**: the boxes were stacked from the corner a fixed step apart whatever their number, so a diagram of 48 curves put most of them below the plot area and many beyond the page, where they could neither be seen nor reached - and after the unwanted columns were unticked, the boxes of the curves that stayed kept those places.  Now **the boxes are stacked by their real size and wrap into columns**: when the next box would leave the plot area, a new column starts beside the first one, towards the middle; when the columns do not fit side by side the rows come closer (never so close that the words touch), and only then do the last columns go on beyond the plot area, still on the page.  **A box moved by hand stays where it was put** (beside the plot area too), and the stack goes on past it.  **The boxes nobody moved close up** when curves are taken away (`Update` with fewer columns ticked), and a new curve takes the next free place.  **A box wholly off the page is brought back** into the stack when the diagram is opened or drawn again.  `Reset positions` stacks every box the new way.  The `.aplt` file notes which boxes were moved by hand (`legend_auto`); in a file of an older APlot a box exactly on the old stack counts as never moved, and a graph opens as it was saved unless one of its boxes has to move. |
 | 1.9.1 | 2026-11-29 | **Arrows with a head at both ends**: `Heads at` in the arrow properties (a double click on an arrow) turns an arrow into a double arrow - `Both ends` gives its tail the same head as its tip, in the same size - and `Tip only` back; until now this took two arrows laid on each other.  `Both ends` in the menu of the arrow tool draws the new arrows that way (the icon shows a head at each end), and the choice is kept in the settings (`Arrows` > `Arrow heads at`).  On a very short arrow each head takes at most half of its length.  The exported matplotlib program draws both heads, and the `.aplt` file keeps the head of the tail apart (`tail_head`), so a different head at each end can come later without a new file format; a file of an older APlot opens with one head per arrow.  **Stars among the drawings**: the drawing tool lists a `4-pointed star`, a `5-pointed star` and a `6-pointed star` after the ellipse.  A star stands with a point straight up and fills the box it is drawn in, so the control points sit on its points; it has a line, a fill and a rotation like the other drawings, and is in the exported program and the `.aplt` file too (an older APlot does not know the stars and draws such a drawing as a rectangle). |
