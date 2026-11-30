@@ -35,7 +35,7 @@ It also answers a few questions on the command line:
 
 ## Version
 
-This is **APlot 1.9.4 (2026-11-30)**.  The number is written in one place
+This is **APlot 1.9.5 (2026-11-30)**.  The number is written in one place
 only, `APP_VERSION` near the top of `aplot.py` (with `APP_VERSION_DATE`
 beside it); the About window, `python3 aplot.py --version`, APlot.app on a
 Mac and every saved `.aplt` file (`application_version` in
@@ -207,9 +207,9 @@ Installing them:
   (once) - or in Terminal `xattr -dr com.apple.quarantine
   /Applications/APlot.app`.  "Read me first.txt" in the disk image says
   this, and the Quick Look extensions are in it as an optional `.zip`.
-* **.deb**: `sudo apt install ./aplot_1.9.4_amd64.deb` (a double click
+* **.deb**: `sudo apt install ./aplot_1.9.5_amd64.deb` (a double click
   opens it in the software installer too).  **.rpm**: `sudo dnf install
-  ./aplot-1.9.4-1.x86_64.rpm` (openSUSE: `sudo zypper install
+  ./aplot-1.9.5-1.x86_64.rpm` (openSUSE: `sudo zypper install
   --allow-unsigned-rpm ...`).  APlot is then in the applications menu,
   `aplot` starts it in a terminal, and the graph files have their icon and
   picture; it lives in `/usr/lib/aplot`, and even the thumbnailer runs on
@@ -273,8 +273,8 @@ updated with the newest `aplot.py` of the `main` branch, as always.
   the `.rpm` on Fedora and the `.msi` on Windows and tests each, and only
   then publishes the release with every package at once:
 
-        git tag -a v1.9.4 -m "APlot 1.9.4"
-        git push origin v1.9.4
+        git tag -a v1.9.5 -m "APlot 1.9.5"
+        git push origin v1.9.5
 
   (`Actions > Packages > Run workflow` builds and tests everything without
   a release; the packages are then downloads of that run.)  The releases
@@ -1532,8 +1532,14 @@ The width follows the column when it is renamed, is copied with
 
 The rules are simple:
 
-* **one axis per Y column.**  Ticking one of the two boxes clears the other
-  one, so a curve is never drawn against both Y axes at once.
+* **each box is a switch of its own.**  A Y column with `y_L` ticked is
+  drawn against the left scale, with `y_R` alone against the right scale.
+  With **both** ticked the curve is drawn against the **left** scale, and
+  that scale is drawn on the **right side as well** - tick marks and
+  numbers on both sides, the axis label on the left - the way both X boxes
+  draw the X scale below and above.  A curve whose only box is `y_R` has a
+  scale of its own, and then the right side is that scale's: the left
+  scale is repeated there only while no curve is on the right scale.
 * the **first column** always feeds at least one of the two X axes: `x_B` is
   ticked when the data arrives, and ticking `x_T` instead moves the whole X
   scale - its numbers and its label - **above** the plot area.  With
@@ -1553,9 +1559,9 @@ The rules are simple:
   volts - readable in one diagram.
 * `Plot` opens a diagram of the ticked columns, and `Update plot` follows
   every change: a column that was unticked disappears, one that is ticked
-  again comes back, and moving a tick from `y_L` to `y_R` **moves that curve
-  to the other scale** while it keeps its colour, its line style and its
-  legend box.
+  again comes back, and moving the tick from `y_L` to `y_R` (tick `y_R`,
+  then untick `y_L`) **moves that curve to the other scale** while it keeps
+  its colour, its line style and its legend box.
 * with nothing ticked the program says so instead of drawing an empty
   diagram - as long as there really is a filled column that was switched
   off.  **One single filled column** needs no tick of its own: it is drawn
@@ -2138,6 +2144,12 @@ plotted, and against which axis`) give the diagram two more axes:
   scale is drawn on both sides - tick marks and numbers below and above,
   the label below - and `No frame` draws both lines; a double click above
   or below the plot area opens the `X axis` page.
+* the same holds for the **left Y scale**: with `y_L` and `y_R` **both**
+  ticked on a Y column, the left scale is drawn on the left and on the
+  right - numbers and tick marks on both sides, the label on the left -
+  `No frame` draws both lines, and a double click on the right numbers
+  opens the `Left Y axis` page.  A curve on the right scale (`y_R` alone)
+  keeps the right side for that scale.
 
 Everything else works exactly as on the two original axes:
 
@@ -2324,6 +2336,7 @@ single step of `Edit > Undo`, sizes included.
 | `x_B` + `y_R` | the bottom and the right line; the left and the top stay away |
 | `x_B` + `y_L` + `y_R` | the bottom line and **both** vertical lines |
 | `x_B` + `x_T` + `y_L` | **both** horizontal lines and the left one |
+| `x_B` + `y_L` and `y_R` on one column | the bottom line and **both** vertical lines, the left scale on both |
 
 An axis that carries no curve is not only left without a frame line: its
 **numbers, tick marks and label disappear** as well, so a diagram whose
@@ -3460,8 +3473,13 @@ place on the page.
   typed for the range of then would otherwise come back with the next
   range - and a small one over a much wider range of new data would ask
   for a tick at every step.  For the same reason an interval that would
-  put **more than 1000 ticks** on a linear axis is never used: the axis
-  chooses its own ticks instead (in the exported program as well).  After every `Apply` the boxes
+  put **more than 50 ticks** on a linear axis is never used: the axis
+  chooses its own ticks instead (in the exported program as well), and
+  you are told - the line under the interval box turns red and says it
+  while you type (`Interval 0.1 would give 241 ticks on this range -
+  automatic ticks are used`), and after `Apply` the message line of the
+  diagram says it too.  50 leaves room for intervals such as an hour on
+  a day (25 ticks) or 5 nm over 100 nm (21 ticks).  After every `Apply` the boxes
   are read from the axes once more, so what they show is what was really
   taken - a range that had to be tidied (a logarithmic axis, say) shows
   as it ended up, not as it was asked for.

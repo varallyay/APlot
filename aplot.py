@@ -128,7 +128,7 @@ BatchExportDialog        File > Batch export from template...
 
 Version
 -------
-1.9.4 (2026-11-30) - see `APP_VERSION` below and VERSION_HISTORY.md (the
+1.9.5 (2026-11-30) - see `APP_VERSION` below and VERSION_HISTORY.md (the
 same text as VERSION_HISTORY in this file).  Numbers follow Semantic Versioning: MAJOR.MINOR.PATCH.
 
 Developer
@@ -323,7 +323,7 @@ APP_NAME = "APlot"
 # Each release also gets a line in VERSION_HISTORY (and VERSION_HISTORY.md), the
 # date below, the same number in the description at the top of this file -
 # and, with git, a tag: `git tag -a v1.0.0 -m "APlot 1.0.0"`.
-APP_VERSION = "1.9.4"
+APP_VERSION = "1.9.5"
 APP_VERSION_DATE = "2026-11-30"
 __version__ = APP_VERSION
 # The Quick Look extensions of a Mac (the APlotQuickLook folder) have their
@@ -562,9 +562,29 @@ LEGEND_ANCHORS = {
 }
 LEGEND_STACK_STEP = 0.085
 # an interval of the major ticks that would put more ticks than this on a
-# linear axis is not used (the axis chooses its own): thousands of ticks
-# cannot be read and take long to draw
-MAX_MAJOR_TICKS = 1000
+# linear axis is not used (the axis chooses its own, and the axes window
+# and the message line say so): more cannot be read, and a small interval
+# over a wide range would take long to draw
+MAX_MAJOR_TICKS = 50
+
+
+def step_tick_count(step, low, high):
+    """How many major ticks an interval puts on a linear axis from `low`
+    to `high`, or None when the numbers say nothing."""
+    try:
+        step, low, high = float(step), float(low), float(high)
+    except (TypeError, ValueError):
+        return None
+    if not (step > 0 and math.isfinite(step)
+            and math.isfinite(low) and math.isfinite(high)):
+        return None
+    return int(math.floor(abs(high - low) / step + 1e-9)) + 1
+
+
+def too_many_ticks_note(step, count):
+    """What the axes window and the message line say about such a step."""
+    return (f"Interval {float(step):g} would give {count} ticks on this "
+            f"range - automatic ticks are used (at most {MAX_MAJOR_TICKS})")
 # The legend boxes the program places itself are stacked by their real size,
 # this many pixels apart, from the chosen corner towards the far side of the
 # plot area; when the next box would pass it (this part of the plot area
@@ -703,6 +723,7 @@ GAP_MARK = "<GAP>"
 EXCLUDED_MARK = "<EXCLUDED>"
 EXCLUDED_PREFIX = "#"
 EXCLUDED_INK = "#7d848e"     # the grey of a value left out
+WARNING_INK = "#b3261e"      # a note that something was not done as asked
 # The paint bucket colours cells of a sheet: a mark for the eye only - the
 # diagrams and the analysis never look at it.  Pale shades, so the numbers
 # stay easy to read; the blue is kept away from the blue of the selection.
@@ -889,7 +910,10 @@ AXIS_TAGS = {
 # the X column may tick both of its boxes: the same X scale is then drawn
 # below and above the plot area ("BT")
 X_SIDES = {"B": "bottom", "T": "top", "BT": "both"}
-Y_SIDES = {"L": "left", "R": "right"}
+# a Y column may tick both of its boxes too ("LR"): the curve is drawn
+# against the left scale, and that scale is drawn on the right side as
+# well - as long as no curve has the right side for a scale of its own
+Y_SIDES = {"L": "left", "R": "right", "LR": "left"}
 # the shades every drawn icon of the program is painted with
 ICON_SIZE = 24             # how big a toolbar icon is drawn, in pixels
 ICON_SCALE = 4             # ... and how much bigger it is painted first
@@ -8644,12 +8668,35 @@ class AxisTab(DiagramMirror, PairedFields, ttk.Frame):
         self._show_step_note()
         return True
 
-    def _show_step_note(self):
-        """The line under the interval box: what the number counts."""
+    def _show_step_note(self, *_args):
+        """The line under the interval box: what the number counts on a
+        logarithmic axis - and, on a linear one, when the interval typed
+        would put more than MAX_MAJOR_TICKS ticks on the range (it is not
+        used then: the axis chooses its own)."""
         scale = self.scale_code()
-        self.step_note_var.set("" if scale == "linear"
-                               else f"powers of {LOG_BASE_NAMES.get(scale, '10')}")
-        return self.step_note_var.get()
+        note, warn = "", False
+        if scale != "linear":
+            note = f"powers of {LOG_BASE_NAMES.get(scale, '10')}"
+        else:
+            try:
+                manual = not bool(self.auto_var.get())
+                step = to_float(self.step_var.get(), None)
+                low = to_float(self.min_var.get(), None)
+                high = to_float(self.max_var.get(), None)
+            except (tk.TclError, AttributeError):
+                manual = False
+            if manual and step:
+                count = step_tick_count(step, low, high)
+                if count is not None and count > MAX_MAJOR_TICKS:
+                    note, warn = too_many_ticks_note(step, count), True
+        self.step_note_var.set(note)
+        label = getattr(self, "step_note", None)
+        if label is not None:
+            try:
+                label.configure(foreground=WARNING_INK if warn else "")
+            except tk.TclError:
+                pass
+        return note
 
     # -- construction ------------------------------------------------------
     def _section(self, title, variable, **pack):
@@ -8734,9 +8781,14 @@ class AxisTab(DiagramMirror, PairedFields, ttk.Frame):
                         textvariable=self.minor_var))
         # what that number counts: nothing on a linear axis, powers on a
         # logarithmic one - which is the one thing a reader cannot guess
-        self.step_note = ttk.Label(box, textvariable=self.step_note_var)
+        self.step_note = ttk.Label(box, textvariable=self.step_note_var,
+                                   wraplength=360, justify="left")
         self.step_note.grid(row=7, column=1, columnspan=3, sticky="w",
                             pady=(0, 2))
+        # the note follows the numbers as they are typed
+        for variable in (self.step_var, self.min_var, self.max_var,
+                         self.auto_var):
+            variable.trace_add("write", self._show_step_note)
         self._wide(ttk.Separator(box, orient="horizontal"), 8, pady=(8, 6))
         self.axis_color = ColorSwatch(box, self._axis_color)
         ToolDialog.field(box, 9, "Axis colour:", self.axis_color)
@@ -9178,6 +9230,12 @@ class AxesDialog(ToolDialog):
         self.plot.apply_frame(frame, redraw=False)
         self.frame_tab._show_values()
         self.plot.draw()
+        # an interval that was not used: the message line says why
+        notes = [self.plot.step_warning(which) for which in self.tabs]
+        notes = [f"{AXIS_NAMES.get(which, which.upper())}: {note}"
+                 for which, note in zip(self.tabs, notes) if note]
+        if notes:                       # long enough to be read
+            self.plot.flash("   ".join(notes), ms=9000)
         # an automatic axis has just worked its range out again, and a
         # range given by hand may have been tidied: the boxes show what
         # the axes took, never what they were asked for - and every other
@@ -11201,7 +11259,7 @@ class RegressionDialog(ToolDialog):
         for index, name in enumerate(names):
             if not worth_fitting(name):
                 continue
-            if table is not None and table.column_axis(name) in ("L", "R"):
+            if table is not None and table.column_axis(name) in Y_SIDES:
                 chosen.append(index)
         if not chosen:
             chosen = [index for index, name in enumerate(names)
@@ -11837,20 +11895,17 @@ class DataTable(ttk.Frame):
             return "#f0f0f0"
 
     def _axis_clicked(self, name, code):
-        """One axis per Y column: ticking one check button clears the other.
-        The X column may have both (the X scale below and above the plot
-        area), but never neither."""
+        """Each check button is a switch of its own.  Both boxes of a column
+        draw its scale on both sides: the X scale below and above the plot
+        area, a Y curve's left scale on the left and on the right.  A Y
+        column may have neither (it is not plotted); the X column never."""
         variables = self.axis_vars.get(str(name)) or {}
         variable = variables.get(code)
         if variable is None:
             return
         x_column = self._is_x_column(name)
-        if variable.get():                      # it was just switched on
-            if not x_column:
-                for other, one in variables.items():
-                    if other != code:
-                        one.set(False)
-        elif x_column and not any(one.get() for one in variables.values()):
+        if not variable.get() and x_column \
+                and not any(one.get() for one in variables.values()):
             variable.set(True)         # the data has to have an X axis
             return                     # nothing changed: no replot needed
         self._changed()
@@ -11915,8 +11970,8 @@ class DataTable(ttk.Frame):
                 int(self.tree.column(columns[index], "width")), 0)
 
     def column_axis(self, name):
-        """"B"/"T" (or "BT", both) for the X column, "L"/"R" for a Y column,
-        None if unused."""
+        """"B"/"T" (or "BT", both) for the X column, "L"/"R" (or "LR",
+        both) for a Y column, None if unused."""
         ticked = ""
         for code, variable in (self.axis_vars.get(str(name)) or {}).items():
             try:
@@ -11926,9 +11981,7 @@ class DataTable(ttk.Frame):
                 return None
         if not ticked:
             return None
-        if self._is_x_column(name):
-            return ticked
-        return ticked[0]
+        return ticked
 
     def set_column_axis(self, name, code):
         """Tick one of the two check buttons of a column (None: neither)."""
@@ -11938,8 +11991,6 @@ class DataTable(ttk.Frame):
         wanted = set(str(code)) if code else set()
         if code is not None and (not wanted or not wanted <= set(variables)):
             return False
-        if len(wanted) > 1 and not self._is_x_column(name):
-            return False                   # a Y column has one axis only
         for one, variable in variables.items():
             variable.set(one in wanted)
         if code is None and self._is_x_column(name):
@@ -11966,15 +12017,17 @@ class DataTable(ttk.Frame):
         """Which axis every plotted column belongs to."""
         names = [str(name) for name in self.df.columns]
         if not names:
-            return {"x": None, "x_side": "bottom", "y": {}}
+            return {"x": None, "x_side": "bottom", "y": {}, "y_both": False}
         x_name = names[0]
         x_side = X_SIDES.get(self.column_axis(x_name) or "B", "bottom")
-        sides = {}
+        sides, both = {}, False
         for name in names[1:]:
             code = self.column_axis(name)
             if code in Y_SIDES:
                 sides[name] = Y_SIDES[code]
-        return {"x": x_name, "x_side": x_side, "y": sides}
+                both = both or code == "LR"
+        # a Y column with both boxes: the left scale on both sides
+        return {"x": x_name, "x_side": x_side, "y": sides, "y_both": both}
 
     def plot_dataframe(self, least=1, excluded=np.nan):
         """The data of the ticked columns only.
@@ -15937,6 +15990,8 @@ class PlotWindow(tk.Toplevel):
         # bottom or the top X axis, every curve the left or the right Y axis
         self.layout = self._clean_layout(df, layout)
         self.x_side = self.layout["x_side"]
+        # the left Y scale drawn on the right side too (see `y_mirrored`)
+        self.y_both = self.layout["y_both"]
         self.series_axis: dict = {}     # Y column name -> "left" / "right"
         self._color_index = 0           # one colour per curve, on both axes
         self.ax2 = None                 # the right hand Y axis, when it is used
@@ -17234,7 +17289,8 @@ class PlotWindow(tk.Toplevel):
                         else "left")
                  for name in columns[1:]}
         return {"x": columns[0] if columns else None,
-                "x_side": side, "y": sides}
+                "x_side": side, "y": sides,
+                "y_both": bool(given.get("y_both", False))}
 
     def plot_axes(self):
         """Every axes that can carry curves: the main one and the twin."""
@@ -17563,7 +17619,17 @@ class PlotWindow(tk.Toplevel):
             sides.append("left")
         if right and self.axis_direction("y2") != "off":
             sides.append("right")
+        elif self.y_mirrored():
+            sides.append("right")          # the left scale, once more
         return sides
+
+    def y_mirrored(self):
+        """Is the left Y scale drawn on the right side as well?  Both boxes
+        of a Y column ask for it; a curve on the right scale has the right
+        side for itself, and a left axis switched off has nothing to show."""
+        if not getattr(self, "y_both", False) or self.only_pies():
+            return False
+        return self.left_axis_shown() and not self.right_axis_active()
 
     def left_axis_shown(self):
         """True while the left Y axis carries a scale worth drawing."""
@@ -17613,12 +17679,15 @@ class PlotWindow(tk.Toplevel):
                             labeltop=(top or twin_x) and x_tick_labels,
                             labelbottom=(not top) and x_tick_labels)
         # with a closed frame the opposite side keeps its tick marks, but not
-        # when the right hand Y axis has a scale of its own
+        # when the right hand Y axis has a scale of its own; both y boxes
+        # ticked: the left scale on the right side, numbers and all
+        mirror = self.y_mirrored()
         self.ax.yaxis.set_visible(left)
         self.ax.tick_params(axis="y", which="both",
                             left=(left or both) and y_ticks,
-                            right=(both and not right) and y_ticks,
-                            labelleft=left and y_tick_labels, labelright=False)
+                            right=((both and not right) or mirror) and y_ticks,
+                            labelleft=left and y_tick_labels,
+                            labelright=mirror and y_tick_labels)
         if self.ax2 is not None:
             self.ax2.set_visible(right)
             self.ax2.yaxis.set_ticks_position("right")
@@ -17812,16 +17881,28 @@ class PlotWindow(tk.Toplevel):
     @staticmethod
     def step_fits(step, low, high):
         """Can a linear axis from `low` to `high` carry a major tick every
-        `step`?  Not more than MAX_MAJOR_TICKS of them: thousands of ticks
-        cannot be read and take long to draw."""
+        `step`?  Not more than MAX_MAJOR_TICKS of them: more cannot be
+        read, and a small step over a wide range takes long to draw."""
+        count = step_tick_count(step, low, high)
+        return count is not None and count <= MAX_MAJOR_TICKS
+
+    def step_warning(self, which):
+        """The note about an interval this axis does not use (too many
+        ticks for its range), or "" when the interval is used."""
+        cfg = self.axis_cfg.get(which) or {}
+        step = cfg.get("step")
+        if cfg.get("auto", True) or not step:
+            return ""
         try:
-            step, low, high = float(step), float(low), float(high)
-        except (TypeError, ValueError):
-            return False
-        if not (step > 0 and math.isfinite(step)
-                and math.isfinite(low) and math.isfinite(high)):
-            return False
-        return abs(high - low) / step + 1 <= MAX_MAJOR_TICKS
+            if self.axis_scale(which) != "linear":
+                return ""              # a step of powers: never too many
+            low, high = self.current_limits(which)
+        except (AttributeError, KeyError, TypeError, ValueError):
+            return ""
+        count = step_tick_count(step, low, high)
+        if count is None or count <= MAX_MAJOR_TICKS:
+            return ""
+        return too_many_ticks_note(step, count)
 
     def major_locator(self, which, log_base=None):
         """The locator of the major ticks: ends on ticks, or matplotlib's."""
@@ -20222,7 +20303,7 @@ class PlotWindow(tk.Toplevel):
                 if name == "z":
                     step = cfg.get("step")
                     if step and not cfg.get("auto", True) \
-                            and abs(high - low) / float(step) <= 60:
+                            and self.step_fits(step, low, high):
                         axis.set_major_locator(MultipleLocator(float(step)))
                     elif not isinstance(axis.get_major_locator(),
                                         SpaceTickLocator):
@@ -21588,6 +21669,7 @@ class PlotWindow(tk.Toplevel):
         if layout is not None:
             self.layout = self._clean_layout(df, layout)
             self.x_side = self.layout["x_side"]
+            self.y_both = self.layout["y_both"]
         sides = self.layout.get("y", {})
         curves, partner, lower = self.curve_columns(columns)
         self.error_partner = dict(partner)
@@ -21916,12 +21998,14 @@ class PlotWindow(tk.Toplevel):
                               (top or twin_x) and tick_labels_on,
                               (not top) and tick_labels_on))
             elif which == "y":
+                mirror = self.y_mirrored()
                 out.append("ax.yaxis.set_visible(%s)" % left)
                 out.append("ax.tick_params(axis='y', which='both', left=%s, "
-                           "right=%s, labelleft=%s, labelright=False)"
+                           "right=%s, labelleft=%s, labelright=%s)"
                            % ((left or both) and ticks_on,
-                              (both and not right) and ticks_on,
-                              left and tick_labels_on))
+                              ((both and not right) or mirror) and ticks_on,
+                              left and tick_labels_on,
+                              mirror and tick_labels_on))
             else:
                 out.append("ax2.yaxis.set_ticks_position('right')")
                 out.append("ax2.yaxis.set_label_position('right')")
@@ -22937,6 +23021,7 @@ class PlotWindow(tk.Toplevel):
             "axes": axes,
             "series": series,
             "x_side": self.x_side,
+            "y_both": bool(getattr(self, "y_both", False)),
             # the view of a surface in space
             "view3d": {key: (list(value) if isinstance(value, list) else value)
                        for key, value in self.view3d.items()},
@@ -22982,6 +23067,9 @@ class PlotWindow(tk.Toplevel):
         if side in ("bottom", "top", "both"):
             self.x_side = side
             self.layout["x_side"] = side
+        if "y_both" in state:
+            self.y_both = bool(state.get("y_both"))
+            self.layout["y_both"] = self.y_both
 
         pairs = state.get("error_partner")
         if isinstance(pairs, dict):      # which column holds which error
@@ -26330,11 +26418,11 @@ class PlotWindow(tk.Toplevel):
                 self.select_object(*selection)
             self.canvas.draw_idle()
 
-    def flash(self, message):
+    def flash(self, message, ms=2500):
         """A short note in the message area of the toolbar."""
         try:
             self.toolbar.set_message(message)
-            self.after(2500, lambda: self.toolbar.set_message(""))
+            self.after(int(ms), lambda: self.toolbar.set_message(""))
         except (tk.TclError, AttributeError):
             pass
 
@@ -28424,6 +28512,8 @@ class PlotWindow(tk.Toplevel):
             return "y"
         if abs(x - box.x1) <= tolerance and self.right_axis_active():
             return "y2"
+        if abs(x - box.x1) <= tolerance and self.y_mirrored():
+            return "y"                     # the left scale, on the right
         return None
 
     def frame_side_at(self, x, y):
@@ -28912,6 +29002,8 @@ class PlotWindow(tk.Toplevel):
                 return "y"
             if self.right_axis_active() and box.x1 < event.x <= box.x1 + 90:
                 return "y2"
+            if self.y_mirrored() and box.x1 < event.x <= box.x1 + 90:
+                return "y"                 # the left numbers, on the right
         return None
 
     # -- dialogs -----------------------------------------------------------
@@ -29254,7 +29346,7 @@ It also answers a few questions on the command line:
 
 ## Version
 
-This is **APlot 1.9.4 (2026-11-30)**.  The number is written in one place
+This is **APlot 1.9.5 (2026-11-30)**.  The number is written in one place
 only, `APP_VERSION` near the top of `aplot.py` (with `APP_VERSION_DATE`
 beside it); the About window, `python3 aplot.py --version`, APlot.app on a
 Mac and every saved `.aplt` file (`application_version` in
@@ -29426,9 +29518,9 @@ Installing them:
   (once) - or in Terminal `xattr -dr com.apple.quarantine
   /Applications/APlot.app`.  "Read me first.txt" in the disk image says
   this, and the Quick Look extensions are in it as an optional `.zip`.
-* **.deb**: `sudo apt install ./aplot_1.9.4_amd64.deb` (a double click
+* **.deb**: `sudo apt install ./aplot_1.9.5_amd64.deb` (a double click
   opens it in the software installer too).  **.rpm**: `sudo dnf install
-  ./aplot-1.9.4-1.x86_64.rpm` (openSUSE: `sudo zypper install
+  ./aplot-1.9.5-1.x86_64.rpm` (openSUSE: `sudo zypper install
   --allow-unsigned-rpm ...`).  APlot is then in the applications menu,
   `aplot` starts it in a terminal, and the graph files have their icon and
   picture; it lives in `/usr/lib/aplot`, and even the thumbnailer runs on
@@ -29492,8 +29584,8 @@ updated with the newest `aplot.py` of the `main` branch, as always.
   the `.rpm` on Fedora and the `.msi` on Windows and tests each, and only
   then publishes the release with every package at once:
 
-        git tag -a v1.9.4 -m "APlot 1.9.4"
-        git push origin v1.9.4
+        git tag -a v1.9.5 -m "APlot 1.9.5"
+        git push origin v1.9.5
 
   (`Actions > Packages > Run workflow` builds and tests everything without
   a release; the packages are then downloads of that run.)  The releases
@@ -30751,8 +30843,14 @@ The width follows the column when it is renamed, is copied with
 
 The rules are simple:
 
-* **one axis per Y column.**  Ticking one of the two boxes clears the other
-  one, so a curve is never drawn against both Y axes at once.
+* **each box is a switch of its own.**  A Y column with `y_L` ticked is
+  drawn against the left scale, with `y_R` alone against the right scale.
+  With **both** ticked the curve is drawn against the **left** scale, and
+  that scale is drawn on the **right side as well** - tick marks and
+  numbers on both sides, the axis label on the left - the way both X boxes
+  draw the X scale below and above.  A curve whose only box is `y_R` has a
+  scale of its own, and then the right side is that scale's: the left
+  scale is repeated there only while no curve is on the right scale.
 * the **first column** always feeds at least one of the two X axes: `x_B` is
   ticked when the data arrives, and ticking `x_T` instead moves the whole X
   scale - its numbers and its label - **above** the plot area.  With
@@ -30772,9 +30870,9 @@ The rules are simple:
   volts - readable in one diagram.
 * `Plot` opens a diagram of the ticked columns, and `Update plot` follows
   every change: a column that was unticked disappears, one that is ticked
-  again comes back, and moving a tick from `y_L` to `y_R` **moves that curve
-  to the other scale** while it keeps its colour, its line style and its
-  legend box.
+  again comes back, and moving the tick from `y_L` to `y_R` (tick `y_R`,
+  then untick `y_L`) **moves that curve to the other scale** while it keeps
+  its colour, its line style and its legend box.
 * with nothing ticked the program says so instead of drawing an empty
   diagram - as long as there really is a filled column that was switched
   off.  **One single filled column** needs no tick of its own: it is drawn
@@ -31357,6 +31455,12 @@ plotted, and against which axis`) give the diagram two more axes:
   scale is drawn on both sides - tick marks and numbers below and above,
   the label below - and `No frame` draws both lines; a double click above
   or below the plot area opens the `X axis` page.
+* the same holds for the **left Y scale**: with `y_L` and `y_R` **both**
+  ticked on a Y column, the left scale is drawn on the left and on the
+  right - numbers and tick marks on both sides, the label on the left -
+  `No frame` draws both lines, and a double click on the right numbers
+  opens the `Left Y axis` page.  A curve on the right scale (`y_R` alone)
+  keeps the right side for that scale.
 
 Everything else works exactly as on the two original axes:
 
@@ -31543,6 +31647,7 @@ single step of `Edit > Undo`, sizes included.
 | `x_B` + `y_R` | the bottom and the right line; the left and the top stay away |
 | `x_B` + `y_L` + `y_R` | the bottom line and **both** vertical lines |
 | `x_B` + `x_T` + `y_L` | **both** horizontal lines and the left one |
+| `x_B` + `y_L` and `y_R` on one column | the bottom line and **both** vertical lines, the left scale on both |
 
 An axis that carries no curve is not only left without a frame line: its
 **numbers, tick marks and label disappear** as well, so a diagram whose
@@ -32679,8 +32784,13 @@ place on the page.
   typed for the range of then would otherwise come back with the next
   range - and a small one over a much wider range of new data would ask
   for a tick at every step.  For the same reason an interval that would
-  put **more than 1000 ticks** on a linear axis is never used: the axis
-  chooses its own ticks instead (in the exported program as well).  After every `Apply` the boxes
+  put **more than 50 ticks** on a linear axis is never used: the axis
+  chooses its own ticks instead (in the exported program as well), and
+  you are told - the line under the interval box turns red and says it
+  while you type (`Interval 0.1 would give 241 ticks on this range -
+  automatic ticks are used`), and after `Apply` the message line of the
+  diagram says it too.  50 leaves room for intervals such as an hour on
+  a day (25 ticks) or 5 nm over 100 nm (21 ticks).  After every `Apply` the boxes
   are read from the axes once more, so what they show is what was really
   taken - a range that had to be tidied (a logarithmic axis, say) shows
   as it ended up, not as it was asked for.
@@ -33300,6 +33410,7 @@ The numbers follow Semantic Versioning, `MAJOR.MINOR.PATCH` - see
 
 | Version | Date | What changed |
 | --- | --- | --- |
+| 1.9.5 | 2026-11-30 | **The left Y scale on both sides of the plot area**: as the X column may tick `x_B` and `x_T`, a Y column may now tick `y_L` and `y_R` together - the curve is drawn against the left scale, and that scale is drawn on the right side as well (tick marks and numbers on both sides, the label on the left).  Each of the two boxes is a switch of its own now, as on the X column: ticking `y_R` no longer clears `y_L`, so a curve is moved to the right scale by ticking `y_R` and unticking `y_L`.  A curve with `y_R` alone keeps a scale of its own, and then the right side is that scale's.  `No frame` draws both vertical lines, a double click on the right numbers opens the `Left Y axis` page, and the exported matplotlib program, the `.aplt` file, `Undo` and sheets drawn together keep it.  **At most 50 ticks from an interval, and said so**: the limit of 1.9.4 is 50 major ticks instead of 1000 (an hour on a day, 25 ticks, still fits).  An interval beyond it is not used - the axis chooses its own ticks - and the line under the interval box turns red and says so while it is typed (`Interval 0.1 would give 241 ticks on this range - automatic ticks are used`); after `Apply` the message line of the diagram says it too. |
 | 1.9.4 | 2026-11-30 | **`Automatic range and ticks` takes the interval of the ticks back too**: an axis whose range was switched off, given a small `Major ticks interval` and switched back to automatic kept that interval - greyed out in the box, but still there - and it came back with the next range: over a much wider range of new data it asked for a tick at every step, which took long to draw and could not be read.  Switching the automatic range on now empties the interval box, so the ticks are automatic again as well.  Besides, an interval that would put more than 1000 ticks on a linear axis is not used at all (the axis chooses its own ticks instead), in the diagram and in the exported matplotlib program. |
 | 1.9.3 | 2026-11-30 | **Whole columns grown with Shift+arrow stay at the top**: a column selected by its letter and grown with `Shift+Right` (or `Shift+Left`) took the neighbouring column too, but the sheet jumped to its last row - it followed the end of the block, which is the bottom of the column.  Whole columns grown sideways now keep the rows on the screen, and whole rows grown with `Shift+Up` / `Shift+Down` keep the columns on the screen; an ordinary block still follows its end.  **Questions that can be switched off**: the question before deleting columns (`Delete 3 columns ... with their data?`) and the one before deleting rows have a `Don't ask me again` box - ticked, and answered `Yes`, that step is done at once from then on (`Undo` takes it back).  Each question is switched off on its own, and the new `Questions` page of the settings switches them on again.  Deleting a whole sheet still always asks, since `Undo` cannot bring a sheet back. |
 | 1.9.2 | 2026-11-30 | **No legend box is lost any more**: the boxes were stacked from the corner a fixed step apart whatever their number, so a diagram of 48 curves put most of them below the plot area and many beyond the page, where they could neither be seen nor reached - and after the unwanted columns were unticked, the boxes of the curves that stayed kept those places.  Now **the boxes are stacked by their real size and wrap into columns**: when the next box would leave the plot area, a new column starts beside the first one, towards the middle; when the columns do not fit side by side the rows come closer (never so close that the words touch), and only then do the last columns go on beyond the plot area, still on the page.  **A box moved by hand stays where it was put** (beside the plot area too), and the stack goes on past it.  **The boxes nobody moved close up** when curves are taken away (`Update` with fewer columns ticked), and a new curve takes the next free place.  **A box wholly off the page is brought back** into the stack when the diagram is opened or drawn again.  `Reset positions` stacks every box the new way.  The `.aplt` file notes which boxes were moved by hand (`legend_auto`); in a file of an older APlot a box exactly on the old stack counts as never moved, and a graph opens as it was saved unless one of its boxes has to move. |
@@ -36575,11 +36686,13 @@ class App:
         if not parts:
             return self.tables[idx].plot_layout()
         head = self.tables[parts[0][0]].plot_layout()
-        merged = {"x": base_x, "x_side": head.get("x_side", "bottom"), "y": {}}
+        merged = {"x": base_x, "x_side": head.get("x_side", "bottom"), "y": {},
+                  "y_both": False}
         for number, _own_x, names in parts:
-            sides = (self.tables[number].plot_layout() or {}).get("y", {})
-            for column, side in sides.items():
+            own = self.tables[number].plot_layout() or {}
+            for column, side in own.get("y", {}).items():
                 merged["y"][names.get(column, column)] = side
+            merged["y_both"] = merged["y_both"] or bool(own.get("y_both"))
         return merged
 
     def open_windows(self):
