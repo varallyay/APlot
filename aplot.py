@@ -161,6 +161,7 @@ import zipfile
 from pathlib import Path
 
 try:                       # the Tk of Python: every window of the program
+    import _tkinter
     import tkinter as tk
     from tkinter import ttk, filedialog, colorchooser, messagebox, simpledialog
     from tkinter import font as tkfont
@@ -11323,17 +11324,39 @@ class ScrollArea(ttk.Frame):
         return "break"
 
     def see(self, widget):
-        """Scroll until `widget` (inside `inner`) is in view."""
+        """Scroll until `widget` (inside `inner`) is in view.
+
+        The canvas scrolls by whole steps (`yscrollincrement`, one row) and
+        Tk rounds every place to the nearest step, so a place between two
+        steps is rounded here: up when the widget is below the view, down
+        when it is above (otherwise up to half a step of it stayed out of
+        sight).  Rounded up, the view may reach past the end of the list,
+        as far as the wheel scrolls it too.
+        """
         try:
             self.update_idletasks()
             top = widget.winfo_rooty() - self.inner.winfo_rooty()
             bottom = top + widget.winfo_height()
             height = max(1, self.inner.winfo_reqheight())
+            shown = self.canvas.winfo_height()
+            if shown <= 1:                          # not on the screen yet
+                shown = min(height, self.most)
+            try:
+                step = max(0, int(float(self.canvas.cget("yscrollincrement"))))
+            except (tk.TclError, ValueError):
+                step = 0
             first, last = (float(one) for one in self.canvas.yview())
             if top < first * height:
-                self.canvas.yview_moveto(top / height)
+                place = max(0, top)
+                if step:
+                    place -= place % step
             elif bottom > last * height:
-                self.canvas.yview_moveto(max(0.0, (bottom - self.most) / height))
+                place = max(0, bottom - shown)
+                if step and place % step:
+                    place += step - place % step
+            else:
+                return
+            self.canvas.yview_moveto(place / height)
         except (tk.TclError, ValueError):
             pass
 
@@ -19284,7 +19307,12 @@ class PlotWindow(tk.Toplevel):
         The bar can be dragged to another place and resized by its control
         points (see `set_color_bar_box`): its box is kept with the settings
         of the curve, so it is saved with the diagram.
+
+        A scale that cannot be drawn - `Lowest Z` equal to `Highest Z`,
+        typed so a moment before - gives no bar (matplotlib fails with an
+        IndexError there), and its empty axes are taken away again.
         """
+        cax = None
         try:
             box = self.color_bar_box(column)
             flat = self.color_bar_flat(box)
@@ -19308,7 +19336,13 @@ class PlotWindow(tk.Toplevel):
             self.hist2d_bars[column] = bar
             self.apply_bar_label_offset(column)
             return bar
-        except (ValueError, TypeError, AttributeError):
+        except (ValueError, TypeError, AttributeError, IndexError,
+                ZeroDivisionError):
+            if cax is not None:
+                try:
+                    cax.remove()
+                except (ValueError, AttributeError, KeyError):
+                    pass
             return None
 
     @staticmethod
@@ -29907,6 +29941,8 @@ class PlotWindow(tk.Toplevel):
 # --------------------------------------------------------------------------
 
 DOCUMENTATION = """\
+<img src="icon.png" width="96" alt="APlot graphing with a broadened spectra icon.">
+
 # APlot - Data Visualizer
 
 APlot is a small desktop program for typing or loading tabular data and
@@ -38366,10 +38402,24 @@ class _ScriptSession:
         except tk.TclError:
             return False
 
+    SETTLE_EVENTS = 2000         # events handled at most in one round
+
     def settle(self, times=4):
-        """Let the program finish what it does after a pause (layout)."""
+        """Let the program finish what it does after a pause (layout).
+
+        What `update()` does, but with a limit: on macOS (Tk 8.6) a script
+        that had a pyplot figure in a Tk window - made and closed before
+        `Graph` - left Tk drawing its views again at every idle moment, and
+        `update()`, which returns only when nothing is left to do, never
+        returned.  Here the pending events are handled one by one, as many
+        as there are, up to SETTLE_EVENTS a round.
+        """
+        flags = _tkinter.ALL_EVENTS | _tkinter.DONT_WAIT
         for _ in range(times):
-            self.root.update()
+            for _event in range(self.SETTLE_EVENTS):
+                if not self.root.tk.dooneevent(flags):
+                    break
+            self.root.update_idletasks()
 
     def settings(self, choice):
         """"defaults" (the built-in settings), "user" (the settings of the
