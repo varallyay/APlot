@@ -128,7 +128,7 @@ BatchExportDialog        File > Batch export from template...
 
 Version
 -------
-1.10.0 (2026-11-30) - see `APP_VERSION` below and VERSION_HISTORY.md (the
+1.10.1 (2026-12-08) - see `APP_VERSION` below and VERSION_HISTORY.md (the
 same text as VERSION_HISTORY in this file).  Numbers follow Semantic Versioning: MAJOR.MINOR.PATCH.
 
 Developer
@@ -250,12 +250,19 @@ except Exception:
     pass
 
 import matplotlib
-matplotlib.use("TkAgg")
+# No `matplotlib.use("TkAgg")` here: APlot never draws through pyplot - its
+# diagrams are Figures on FigureCanvasTkAgg, imported below - so the backend
+# is only chosen when APlot runs as the program (`main`).  Chosen on import
+# it overrode the backend of a script that uses `aplot.Graph`: a script that
+# asked for "Agg" drew its pyplot figures in Tk windows of their own after
+# all, and the hidden Tk session of `Graph` started after one of those had
+# been made and destroyed never finished starting (the script hung).
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolbar2Tk
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.backends.backend_pdf import PdfPages
 from matplotlib.backend_bases import MouseEvent
 from matplotlib.cm import ScalarMappable
+from matplotlib.collections import QuadMesh
 from matplotlib.colors import (LightSource, LogNorm, Normalize, to_hex,
                                to_rgba)
 from matplotlib.figure import Figure
@@ -313,6 +320,14 @@ SPACE_LOG_NATIVE = MPL_VERSION >= MPL_SPACE_AXES
 SPACE_LABELS_MEASURED = MPL_VERSION >= MPL_SPACE_AXES
 
 APP_NAME = "APlot"
+# The class of every APlot window (WM_CLASS on Linux).  GNOME, KDE and the
+# other desktops find the menu entry of a running program by it - `aplot`
+# (in lower case) is aplot.desktop, and `StartupWMClass=` says it again -
+# so the dock shows APlot's own icon instead of a gear.  Tk's default
+# class, "Tk", belongs to no menu entry.  Tk writes the class with one
+# capital only ("APlot" would become "Aplot" anyway), and the desktops
+# compare `StartupWMClass=` letter for letter, so it is written so here.
+APP_WM_CLASS = "Aplot"
 # The version of the program - the ONE place where it is written.  The
 # About window, `--version`, APlot.app and every saved .aplt file read it
 # from here.  Semantic Versioning (https://semver.org), MAJOR.MINOR.PATCH:
@@ -323,8 +338,8 @@ APP_NAME = "APlot"
 # Each release also gets a line in VERSION_HISTORY (and VERSION_HISTORY.md), the
 # date below, the same number in the description at the top of this file -
 # and, with git, a tag: `git tag -a v1.0.0 -m "APlot 1.0.0"`.
-APP_VERSION = "1.10.0"
-APP_VERSION_DATE = "2026-11-30"
+APP_VERSION = "1.10.1"
+APP_VERSION_DATE = "2026-12-08"
 __version__ = APP_VERSION
 # The Quick Look extensions of a Mac (the APlotQuickLook folder) have their
 # own number: it is raised only when that folder changes, so an update of
@@ -971,6 +986,11 @@ LOG_FLOOR = 1e-12           # a logarithmic axis never reaches zero
 # out by itself unless it is told a number, and thinning is exactly what
 # `Major ticks interval` is there to decide.
 LOG_TICK_LIMIT = 400
+# how often the automatic range may grow to take in the markers on its ends
+MARKER_ROOM_TURNS = 3
+# a logarithmic colour bar writes every power of ten, with its minor ticks,
+# up to this many decades (matplotlib thins them out by the bar's height)
+LOG_BAR_DECADES = 10
 # the free border left around the graph when it is saved or copied, in
 # inches.  Both ways out of the program cut the page down to what is drawn
 # on it - the graph, its labels and whatever was put beside them - and
@@ -2428,6 +2448,7 @@ Exec={command} %f
 Icon={icon}
 Terminal=false
 StartupNotify=true
+StartupWMClass={wm_class}
 Categories=Science;DataVisualization;
 MimeType={mime};
 """
@@ -2792,6 +2813,34 @@ def _run_quietly(command):
     return done.returncode == 0
 
 
+def add_desktop_wm_class(entry=None):
+    """Tell a menu entry written by an older APlot the class of its windows.
+
+    Earlier the windows were of the class "Tk" and aplot.desktop had no
+    `StartupWMClass=`, so GNOME's dock showed a gear for the running APlot.
+    The line is added to the user's own entry (a package's entry is put
+    right by the next package).  True when the file was changed.
+    """
+    entry = Path(entry) if entry else linux_desktop_paths()["desktop"]
+    try:
+        text = entry.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return False
+    if "StartupWMClass=" in text or "[Desktop Entry]" not in text:
+        return False
+    lines = text.splitlines(keepends=True)
+    at = next((n + 1 for n, line in enumerate(lines)
+               if line.startswith("StartupNotify=")),
+              next(n + 1 for n, line in enumerate(lines)
+                   if line.strip() == "[Desktop Entry]"))
+    lines.insert(at, f"StartupWMClass={APP_WM_CLASS}\n")
+    try:
+        entry.write_text("".join(lines), encoding="utf-8")
+    except OSError:
+        return False
+    return True
+
+
 def install_linux_desktop(system=False, prefix=None, program=None,
                           python=None, refresh=True, destdir=None,
                           package=None):
@@ -2859,6 +2908,7 @@ def install_linux_desktop(system=False, prefix=None, program=None,
         mime=PROJECT_MIMETYPE))
     write("desktop", DESKTOP_ENTRY.format(
         name=APP_NAME, icon=DESKTOP_ID, mime=PROJECT_MIMETYPE,
+        wm_class=APP_WM_CLASS,
         command=f"{desktop_quote(python)} {desktop_quote(program)}"))
     write("preview", PREVIEW_SCRIPT, mode=0o755)
     preview = desktop_quote(paths["preview"])
@@ -3390,6 +3440,69 @@ class PairedFields:
 # else stands in its place (a script answers every question "no", a test
 # answers them itself), the questions go there instead of to a window
 _TK_ASKYESNO = messagebox.askyesno
+
+
+_TK_SHOWINFO = messagebox.showinfo    # replaced in the tests: then it is used
+ABOUT_ICON_SIZE = 96                   # the icon in the About window
+
+
+def show_about_window(parent, title, message, icon_size=ABOUT_ICON_SIZE):
+    """The About window with the icon of APlot beside the text.
+
+    What `messagebox.showinfo` is on a Mac, where the system's message box
+    shows the program's icon by itself.  Returns False when the window
+    could not be made (then the plain message box is the answer).
+    """
+    photo = app_icon_photo(icon_size)
+    try:
+        window = tk.Toplevel(parent)
+    except tk.TclError:
+        return False
+    window.withdraw()
+    window.title(title)
+    window.resizable(False, False)
+    try:
+        window.transient(parent.winfo_toplevel())
+    except (tk.TclError, AttributeError):
+        pass
+    body = ttk.Frame(window, padding=(18, 16, 18, 12))
+    body.pack(fill="both", expand=True)
+    if photo is not None:
+        ttk.Label(body, image=photo).grid(row=0, column=0, sticky="n",
+                                          padx=(0, 16))
+    ttk.Label(body, text=message, justify="left",
+              wraplength=460).grid(row=0, column=1, sticky="nw")
+
+    def close(_event=None):
+        try:
+            window.grab_release()
+        except tk.TclError:
+            pass
+        window.destroy()
+
+    ok = ttk.Button(body, text="OK", default="active", command=close)
+    ok.grid(row=1, column=0, columnspan=2, sticky="e", pady=(14, 0))
+    for key in ("<Return>", "<KP_Enter>", "<Escape>"):
+        window.bind(key, close)
+    window.protocol("WM_DELETE_WINDOW", close)
+    window.update_idletasks()
+    try:                                  # over the middle of its window
+        owner = parent.winfo_toplevel()
+        x = owner.winfo_rootx() + (owner.winfo_width()
+                                   - window.winfo_reqwidth()) // 2
+        y = owner.winfo_rooty() + (owner.winfo_height()
+                                   - window.winfo_reqheight()) // 3
+        window.geometry(f"+{max(0, x)}+{max(0, y)}")
+    except (tk.TclError, AttributeError):
+        pass
+    window.deiconify()
+    try:
+        window.grab_set()
+    except tk.TclError:
+        pass
+    ok.focus_set()
+    window.wait_window()
+    return True
 
 
 def ask_yes_no_again(parent, title, message):
@@ -6927,8 +7040,8 @@ class ColorBarDialog(DiagramMirror, ToolDialog):
     `source()` tells what the diagram says now - a dictionary with the two
     ends of the colour scale as texts (`low`, `high`), the range of the
     data (`auto`), the logarithmic switch (`log`, None where there is
-    none) and the `label` - or None once the bar is gone.
-    `on_apply(low, high, log, label)` takes what the fields say.
+    none), the `label` and its `color` - or None once the bar is gone.
+    `on_apply(low, high, log, label, color)` takes what the fields say.
     """
 
     def __init__(self, master, source, on_apply, on_curve=None,
@@ -6968,6 +7081,11 @@ class ColorBarDialog(DiagramMirror, ToolDialog):
         text.pack(fill="x", pady=(10, 0))
         self.field(text, 0, "Label:",
                    ttk.Entry(text, textvariable=self.label_var, width=28))
+        # the colour of the label: applied the moment it is chosen
+        self.label_color = ColorSwatch(
+            text, safe_hex(now.get("color"), "#000000"),
+            command=lambda _c: self.apply())
+        self.field(text, 1, "Label colour:", self.label_color)
         ttk.Label(self.body, foreground="#666", justify="left",
                   text="The whole colour scale is laid over this range.\n"
                        "The label is dragged on the diagram, on its own.").pack(
@@ -7002,7 +7120,9 @@ class ColorBarDialog(DiagramMirror, ToolDialog):
             pass
         fields = {"low": (self.low_var, str(now.get("low", ""))),
                   "high": (self.high_var, str(now.get("high", ""))),
-                  "label": (self.label_var, str(now.get("label", "")))}
+                  "label": (self.label_var, str(now.get("label", ""))),
+                  "color": (SwatchField(self.label_color),
+                            safe_hex(now.get("color"), "#000000"))}
         if self.has_log and now.get("log") is not None:
             fields["log"] = (self.log_var, bool(now["log"]))
         return fields
@@ -7011,7 +7131,7 @@ class ColorBarDialog(DiagramMirror, ToolDialog):
         self.mirror()           # catch up with the diagram first
         self.on_apply(self.low_var.get(), self.high_var.get(),
                       bool(self.log_var.get()) if self.has_log else None,
-                      self.label_var.get().strip())
+                      self.label_var.get().strip(), self.label_color.color)
         self.mirror(force=True)  # the fields show what the diagram took
 
     def whole_range(self):
@@ -7203,6 +7323,12 @@ class SeriesStyleDialog(DiagramMirror, PairedFields, ToolDialog):
             if isinstance(holder, dict) and holder.get(key) not in (None, "none"):
                 fields[name] = (SwatchField(swatch), safe_hex(holder[key], None))
 
+        # the label of a colour bar may be coloured in its own window too
+        surface = (getattr(plot, "surface_cfg", None) or {}).get(column)
+        if isinstance(surface, dict):
+            fields["bar_label_color"] = (
+                SwatchField(self.sf_bar_label_color),
+                safe_hex(surface.get("bar_label_color"), "#000000"))
         error = (getattr(plot, "error_cfg", None) or {}).get(column)
         numbers(error, {"capsize": ("err_capsize", self.err_capsize_var),
                         "capthick": ("err_capthick", self.err_capthick_var),
@@ -7752,8 +7878,9 @@ class SeriesStyleDialog(DiagramMirror, PairedFields, ToolDialog):
                    "Highest Z:",
                    ttk.Entry(box, width=SPIN_WIDTH + 3,
                              textvariable=self.sf_vmax_var))
-        self.sf_vmin_var.trace_add("write", self._apply)
-        self.sf_vmax_var.trace_add("write", self._apply)
+        # a number is drawn when the typing pauses, not at every digit
+        self.sf_vmin_var.trace_add("write", self._label_written)
+        self.sf_vmax_var.trace_add("write", self._label_written)
         self._wide(ttk.Label(box, foreground="#666",
                              text="The range of the colours: an empty field "
                                   "follows the data."),
@@ -7777,13 +7904,19 @@ class SeriesStyleDialog(DiagramMirror, PairedFields, ToolDialog):
         self.field(box, 7, "Colour bar label:",
                    ttk.Entry(box, width=24,
                              textvariable=self.sf_bar_label_var))
-        self.sf_bar_label_var.trace_add("write", self._apply)
+        # applied when the typing pauses: every key would draw the whole
+        # surface again
+        self.sf_bar_label_var.trace_add("write", self._label_written)
+        self.sf_bar_label_color = ColorSwatch(
+            box, safe_hex(cfg.get("bar_label_color"), "#000000"),
+            command=lambda _c: self._apply())
+        self.field(box, 8, "Label colour:", self.sf_bar_label_color)
 
         self.sf_swap_var = tk.BooleanVar(value=bool(cfg.get("swap")))
         self._wide(ttk.Checkbutton(box, text="Exchange the X and Y axes "
                                              "(turn the picture)",
                                    variable=self.sf_swap_var,
-                                   command=self._apply), 8, pady=(4, 0))
+                                   command=self._apply), 9, pady=(4, 0))
 
     def _build_pcolor_box(self):
         """Colour surface: how the cells are painted."""
@@ -8309,16 +8442,46 @@ class SeriesStyleDialog(DiagramMirror, PairedFields, ToolDialog):
         self.err_color.set_color(color)
         self._apply()
 
+    LABEL_DELAY = 200                # ms of quiet before the text is drawn
+
     def _label_written(self, *_args):
-        """A key in the legend text: applied at once, like every field."""
+        """A key in the legend text (or another typed field of a big
+        surface: its colour bar label, its lowest and highest Z): applied
+        as soon as the typing pauses.
+
+        Every change draws the diagram again - with a big colour surface
+        that takes a good part of a second - and drawn after every key the
+        field itself lagged far behind what was typed.
+        """
+        if self._loading:
+            return
+        self._cancel_label_job()
+        try:
+            self._label_job = self.after(self.LABEL_DELAY, self._label_typed)
+        except tk.TclError:
+            self._label_typed()
+
+    def _label_typed(self):
+        self._label_job = None
         self._writing_label = True
         try:
             self._apply()
         finally:
             self._writing_label = False
 
+    def _cancel_label_job(self):
+        job, self._label_job = getattr(self, "_label_job", None), None
+        if job is not None:
+            try:
+                self.after_cancel(job)
+            except tk.TclError:
+                pass
+        return job is not None
+
     def _label_left(self, _event=None):
         """The legend text was left empty: the column name takes its place."""
+        if self._cancel_label_job():   # what was typed last is drawn now
+            self._label_typed()
         if not self.label_var.get().strip():
             self._apply()
 
@@ -8450,6 +8613,7 @@ class SeriesStyleDialog(DiagramMirror, PairedFields, ToolDialog):
                 "alpha": to_float(self.sf_alpha_var.get(), 1.0),
                 "colorbar": bool(self.sf_bar_var.get()),
                 "bar_label": self.sf_bar_label_var.get().strip(),
+                "bar_label_color": self.sf_bar_label_color.color,
                 "vmin": self._limit_value(self.sf_vmin_var.get()),
                 "vmax": self._limit_value(self.sf_vmax_var.get()),
                 "log": bool(self.sf_log_var.get()),
@@ -16098,6 +16262,33 @@ def scale_style_document(document, factor):
     return document
 
 
+def mesh_hit(mesh, event):
+    """Is the pointer on a QuadMesh?  (hit, details), as `contains` answers.
+
+    matplotlib tests the point against every cell of the mesh, one path
+    each: a measured 512 x 512 grid (an SHG d-scan trace) took a third of
+    a second per test - and a test is made at every move of the pointer
+    and several times for one double click.  The cells of a mesh lie side
+    by side without gaps, so the box of its corners gives the same answer.
+    It also serves as the picker of the mesh (same signature).
+    """
+    if event is None or event.x is None or event.y is None:
+        return False, {}
+    try:
+        box = getattr(mesh, "_aplot_box", None)
+        if box is None:
+            coords = np.asarray(mesh.get_coordinates(), dtype=float)
+            coords = coords.reshape(-1, 2)
+            box = (np.nanmin(coords[:, 0]), np.nanmax(coords[:, 0]),
+                   np.nanmin(coords[:, 1]), np.nanmax(coords[:, 1]))
+            mesh._aplot_box = box     # a new surface is a new mesh
+        x, y = mesh.get_transform().inverted().transform((event.x, event.y))
+    except (ValueError, TypeError, AttributeError):
+        return False, {}
+    hit = bool(box[0] <= x <= box[1] and box[2] <= y <= box[3])
+    return hit, {}
+
+
 class PlotWindow(tk.Toplevel):
     """Figure window: all plot related interaction lives here."""
 
@@ -17996,10 +18187,91 @@ class PlotWindow(tk.Toplevel):
             # axes in matplotlib's "tight" mode, in which the range is
             # never rounded out to the ticks at its two ends
             ax.autoscale_view(tight=False, scalex=scalex, scaley=scaley)
+            # a marker on the very end of the range would be cut in half
+            # by the frame: the range grows (to the next tick) around it
+            for _turn in range(MARKER_ROOM_TURNS):
+                if not self.make_marker_room(ax, scalex, scaley):
+                    break
+                ax.autoscale_view(tight=False, scalex=scalex, scaley=scaley)
         finally:
             for fill in hidden:
                 fill.set_visible(True)
         return None
+
+    def make_marker_room(self, ax, scalex=True, scaley=True):
+        """Let the data limits of `ax` take in the markers of its curves.
+
+        The automatic range is worked out from the points alone - and
+        rounded out to the ticks it often ends exactly on the first or the
+        last point, whose marker the frame then cuts in half (in quarters in
+        a corner).  The outer edge of every marker that would stick out of
+        the plot area is added to the data limits, so that the next
+        rounding takes it in: the range then ends on the next tick.  The
+        markers are measured on the screen, as they are drawn; the result
+        is True when the limits grew, and the range has to be rounded out
+        again (the new one is wider, so a marker needs less of it).
+        """
+        if not (scalex or scaley):
+            return False
+        try:
+            box = ax.get_window_extent()
+            to_screen = ax.transData
+            to_data = to_screen.inverted()
+            dpi = float(self.fig.dpi)
+        except (AttributeError, ValueError):
+            return False
+        if box.width <= 1 or box.height <= 1:
+            return False
+        grow = []
+        for line in self.series.values():
+            if line is None or line.axes is not ax or not line.get_visible():
+                continue
+            if str(line.get_marker()).strip().lower() in ("none", ""):
+                continue
+            radius = (float(line.get_markersize())
+                      + float(line.get_markeredgewidth())) / 2.0 * dpi / 72.0
+            if not radius > 0:
+                continue
+            try:
+                xy = np.column_stack([np.asarray(one, dtype=float)
+                                      for one in line.get_data()])
+                xy = xy[np.isfinite(xy).all(axis=1)]
+                if not len(xy):
+                    continue
+                screen = to_screen.transform(xy)
+            except (TypeError, ValueError):
+                continue
+            ok = np.isfinite(screen).all(axis=1)
+            screen = screen[ok]
+            if not len(screen):
+                continue
+            # the edges of the outermost markers, where they reach beyond
+            # the frame (half a pixel is not counted: anti-aliasing)
+            for axis, wanted in ((0, scalex), (1, scaley)):
+                if not wanted:
+                    continue
+                low, high = (box.x0, box.x1) if axis == 0 else (box.y0, box.y1)
+                for index, edge, outside in (
+                        (np.argmin(screen[:, axis]), -radius,
+                         lambda v: v < low - 0.5),
+                        (np.argmax(screen[:, axis]), radius,
+                         lambda v: v > high + 0.5)):
+                    point = screen[index].copy()
+                    point[axis] += edge
+                    if outside(point[axis]):
+                        grow.append(point)
+        if not grow:
+            return False
+        try:
+            points = to_data.transform(np.asarray(grow, dtype=float))
+        except (TypeError, ValueError):
+            return False
+        points = points[np.isfinite(points).all(axis=1)]
+        if not len(points):
+            return False
+        before = ax.dataLim.get_points().copy()
+        ax.update_datalim(points, updatex=bool(scalex), updatey=bool(scaley))
+        return not np.allclose(before, ax.dataLim.get_points())
 
     def default_y_label(self, plot_cfg=None):
         """The text the Y axis carries until it is given one by hand.
@@ -18995,7 +19267,7 @@ class PlotWindow(tk.Toplevel):
         except (ValueError, TypeError):
             return None
         mesh.aplot_series = str(column)
-        mesh.set_picker(True)
+        mesh.set_picker(mesh_hit)            # not a test of every cell
         mesh.set_label("_nolegend_")
         self.hist2d_meshes[column] = mesh
         if cfg.get("colorbar"):
@@ -19022,6 +19294,7 @@ class PlotWindow(tk.Toplevel):
                 mesh, cax=cax,
                 orientation="horizontal" if flat else "vertical")
             bar.outline.set_linewidth(float(self.frame_cfg.get("width", 1.0)))
+            self._log_bar_ticks(bar, mesh) or self._step_bar_ticks(bar, mesh)
             size = int(self.axis_cfg["y"].get("tick_size", 12))
             cax.tick_params(labelsize=size)
             if label:
@@ -19037,6 +19310,53 @@ class PlotWindow(tk.Toplevel):
             return bar
         except (ValueError, TypeError, AttributeError):
             return None
+
+    @staticmethod
+    def log_bar_locators(low, high):
+        """(major, minor) locators of a logarithmic colour bar, or None.
+
+        matplotlib thins the decades out by the height of the bar: one
+        decade more - 1e-5 typed as the lowest value instead of the 2e-5
+        of the data - and every other power was written and the minor
+        ticks went away altogether.  Up to LOG_BAR_DECADES decades every
+        power is a major tick and the eight values between are minor ones.
+        """
+        try:
+            decades = math.log10(float(high) / float(low))
+        except (ValueError, ZeroDivisionError, TypeError, OverflowError):
+            return None
+        if not (math.isfinite(decades) and 0 < decades <= LOG_BAR_DECADES):
+            return None
+        return (LogLocator(base=10.0, subs=(1.0,), numticks=LOG_TICK_LIMIT),
+                LogLocator(base=10.0, subs=np.arange(1.0, 10.0),
+                           numticks=LOG_TICK_LIMIT))
+
+    def _log_bar_ticks(self, bar, mesh):
+        """Every decade and its minor ticks on a logarithmic colour bar."""
+        if not isinstance(bar.norm, LogNorm) or bar.boundaries is not None \
+                or hasattr(mesh, "levels"):
+            return False                # contours: ticks at their levels
+        locators = self.log_bar_locators(bar.norm.vmin, bar.norm.vmax)
+        if locators is None:
+            return False
+        bar.locator, bar.minorlocator = locators
+        bar.aplot_log_ticks = True     # the matplotlib program does the same
+        return True
+
+    @staticmethod
+    def _step_bar_ticks(bar, mesh):
+        """A linear colour bar rounded out to its ticks keeps that step.
+
+        matplotlib would choose the distance of the ticks again over the
+        rounded range - -4000 ... 24000 got ticks every 10000 - and the
+        ends would lie between them once more."""
+        step = getattr(mesh, "aplot_bar_step", None)
+        if not step or isinstance(bar.norm, LogNorm) \
+                or bar.boundaries is not None or hasattr(mesh, "levels"):
+            return False
+        bar.locator = MultipleLocator(float(step))
+        bar.aplot_step = float(step)   # the matplotlib program does the same
+        return True
 
     # -- the colour bar as an object: moved, resized, its label written ----
     def color_bar_cfg(self, column, create=False):
@@ -19175,6 +19495,23 @@ class PlotWindow(tk.Toplevel):
         except (TypeError, ValueError, AttributeError):
             return None
 
+    def color_auto_range(self, column):
+        """(lowest, highest) the colour bar of a surface stands on: an end
+        typed in as it was typed, an end that follows the data rounded out
+        to the next major tick of the bar.  None for a 2D histogram (its
+        counts are its own) or without data."""
+        if self.series_style.get(column, self.plot_style) == "hist2d":
+            return None
+        try:
+            z_arr = self.surface_points(column)[2]
+            if len(z_arr) == 0:
+                return None
+            low, high, _manual, _step = self.surface_range(
+                self.color_bar_cfg(column), z_arr)
+            return float(low), float(high)
+        except (TypeError, ValueError, AttributeError):
+            return None
+
     def set_color_range(self, column, low=None, high=None, log=None):
         """Give the colour scale of one curve other ends.
 
@@ -19227,18 +19564,23 @@ class PlotWindow(tk.Toplevel):
             cfg = self.color_bar_cfg(column)
             auto = self.color_data_range(column)
             typed = self.typed_range(cfg)
+            # an end that follows the data shows where the bar stands: on
+            # the major tick beyond the data
+            shown = self.color_auto_range(column) or auto
             ends = [self.range_text(typed[end]) if typed[end] is not None
-                    else (self.range_text(auto[end]) if auto else "")
+                    else (self.range_text(shown[end]) if shown else "")
                     for end in (0, 1)]
             return {"low": ends[0], "high": ends[1], "auto": auto,
                     "log": bool(cfg.get("log")) if surface else None,
-                    "label": str(cfg.get("bar_label") or "")}
+                    "label": str(cfg.get("bar_label") or ""),
+                    "color": self.bar_label_style(column)[1]}
 
-        def apply(low, high, log, label):
+        def apply(low, high, log, label, color=None):
             if column not in self.hist2d_bars:
                 return
             cfg = self.color_bar_cfg(column)
-            auto = self.color_data_range(column)
+            auto = self.color_auto_range(column) or \
+                self.color_data_range(column)
 
             def end(text, own, key):
                 # an end that still shows what the data gives was not
@@ -19256,6 +19598,9 @@ class PlotWindow(tk.Toplevel):
                                      end(high, 1, "vmax"), log)
                 if str(label).strip() != str(cfg.get("bar_label") or ""):
                     self.set_bar_label(column, label)
+                if color is not None and safe_hex(color, "#000000") != \
+                        self.bar_label_style(column)[1]:
+                    self.set_bar_label(column, color=color)
             self.draw()
 
         def curve():
@@ -19459,6 +19804,9 @@ class PlotWindow(tk.Toplevel):
             if field is not None and dialog.winfo_exists() \
                     and field.get().strip() != bar.aplot_label:
                 field.set(bar.aplot_label)
+            swatch = getattr(dialog, "sf_bar_label_color", None)
+            if swatch is not None and dialog.winfo_exists():
+                swatch.set_color(self.bar_label_style(column)[1])
         except tk.TclError:
             pass
         return True
@@ -19587,7 +19935,10 @@ class PlotWindow(tk.Toplevel):
 
     @staticmethod
     def surface_range(cfg, z_arr):
-        """The two ends of the colour scale: (low, high, typed by hand)."""
+        """The two ends of the colour scale: (low, high, typed by hand,
+        step).  `step` is the distance of the major ticks of a linear
+        colour bar whose automatic end was rounded out to one of them, so
+        that the bar draws its ticks on those very ends; None otherwise."""
         def typed(key):
             try:
                 value = float(cfg.get(key))
@@ -19600,17 +19951,45 @@ class PlotWindow(tk.Toplevel):
             low = low if (low is not None and low > 0) else None
             high = high if (high is not None and high > 0) else None
         manual = low is not None or high is not None
+        own_low, own_high = low is None, high is None   # follow the data
         low = float(np.min(z_arr)) if low is None else low
         high = float(np.max(z_arr)) if high is None else high
         if high < low:
             low, high = high, low
+            own_low, own_high = own_high, own_low
         if high == low:                 # a flat surface still needs a scale
             if cfg.get("log"):
                 low, high = low / 10.0, high * 10.0
             else:
                 step = abs(low) * 0.5 or 0.5
                 low, high = low - step, high + step
-        return low, high, manual
+        # an end that follows the data begins (or ends) on a major tick of
+        # the colour bar, as the automatic range of an axis does: on a
+        # power of ten, or on the round number below (above) the data
+        step = None
+        try:
+            if cfg.get("log"):
+                if own_low and low > 0:
+                    low = 10.0 ** math.floor(math.log10(low) + 1e-9)
+                if own_high and high > 0:
+                    high = 10.0 ** math.ceil(math.log10(high) - 1e-9)
+            elif own_low or own_high:
+                # round steps only (1, 2, 2.5, 5): never ticks every 4000
+                ticks = np.asarray(
+                    MaxNLocator(6, steps=[1, 2, 2.5, 5, 10]).tick_values(
+                        low, high), dtype=float)
+                ticks = np.array([float(f"{one:.12g}") for one in ticks])
+                if own_low:
+                    low = float(ticks[ticks <= low + 1e-12 * abs(low)][-1])
+                if own_high:
+                    high = float(ticks[ticks >= high - 1e-12 * abs(high)][0])
+                step = float(f"{ticks[1] - ticks[0]:.12g}")
+        except (ValueError, TypeError, IndexError, OverflowError):
+            step = None
+        if high <= low:
+            high = low * 10.0 if cfg.get("log") else low + 1.0
+            step = None
+        return low, high, manual, step
 
     @staticmethod
     def surface_levels(cfg, low, high, manual, filled):
@@ -19674,12 +20053,12 @@ class PlotWindow(tk.Toplevel):
         x_arr, y_arr, z_arr = self.surface_points(column)
         if len(z_arr) < 3:
             return None
-        low, high, manual = self.surface_range(cfg, z_arr)
+        low, high, manual, step = self.surface_range(cfg, z_arr)
         filled = st == "contourf"
         return {
             "style": st, "cfg": cfg, "x": x_arr, "y": y_arr, "z": z_arr,
             "grid": self.surface_grid(x_arr, y_arr, z_arr),
-            "low": low, "high": high, "manual": manual,
+            "low": low, "high": high, "manual": manual, "step": step,
             "log": bool(cfg.get("log")),
             "cmap": self.surface_cmap_name(cfg),
             "alpha": self.surface_alpha(cfg),
@@ -19810,13 +20189,16 @@ class PlotWindow(tk.Toplevel):
             for one in (getattr(artist, "collections", None) or [artist]):
                 one.aplot_series = str(column)
                 try:
-                    one.set_picker(True)
+                    # a mesh of many cells is tested by its box
+                    one.set_picker(mesh_hit if isinstance(one, QuadMesh)
+                                   else True)
                     one.set_label("_nolegend_")
                 except (AttributeError, TypeError):
                     pass
                 shown.append(one)
         self.surface_artists[column] = shown
         if plan["bar"] and main is not None:
+            main.aplot_bar_step = plan["step"]   # its ticks on its ends
             self._add_color_bar(column, main, target, plan["bar_label"])
         return main
 
@@ -20899,8 +21281,12 @@ class PlotWindow(tk.Toplevel):
         self._geometry3d_stale = True
         if plan["bar"]:
             # the bar hangs on the flat axes, like every other colour bar
-            self._add_color_bar(column, getattr(main, "aplot_mappable", main),
-                                self.ax, plan["bar_label"])
+            mappable = getattr(main, "aplot_mappable", main)
+            try:
+                mappable.aplot_bar_step = plan["step"]
+            except AttributeError:
+                pass
+            self._add_color_bar(column, mappable, self.ax, plan["bar_label"])
         return main
 
     def _draw_wireframe(self, ax3d, x_grid, y_grid, heights, plan, norm):
@@ -22635,9 +23021,20 @@ class PlotWindow(tk.Toplevel):
         box = self.color_bar_box(column)
         flat = self.color_bar_flat(box)
         where = ", ".join(f"{float(one):.6g}" for one in box)
-        return [f"cax_{tag} = {target}.inset_axes([{where}])",
-                f"bar_{tag} = fig.colorbar({main}, cax=cax_{tag}, orientation="
-                f"{'horizontal' if flat else 'vertical'!r})"]
+        out = [f"cax_{tag} = {target}.inset_axes([{where}])",
+               f"bar_{tag} = fig.colorbar({main}, cax=cax_{tag}, orientation="
+               f"{'horizontal' if flat else 'vertical'!r})"]
+        # every decade and its minor ticks, as on the diagram
+        bar = self.hist2d_bars.get(column)
+        if getattr(bar, "aplot_step", None):
+            out.append(f"bar_{tag}.locator = MultipleLocator("
+                       f"{self._literal(float(bar.aplot_step))})")
+        if getattr(bar, "aplot_log_ticks", False):
+            out += [f"bar_{tag}.locator = LogLocator(base=10.0, subs=(1.0,), "
+                    f"numticks={LOG_TICK_LIMIT})",
+                    f"bar_{tag}.minorlocator = LogLocator(base=10.0, "
+                    f"subs=np.arange(1.0, 10.0), numticks={LOG_TICK_LIMIT})"]
+        return out
 
     def _script_curves(self):
         """The curves, their filled areas and their legend boxes."""
@@ -28645,7 +29042,9 @@ class PlotWindow(tk.Toplevel):
                         continue
                     if not self._drawn_under(artist, event):
                         continue
-                    hit, _info = artist.contains(event)
+                    hit, _info = (mesh_hit(artist, event)
+                                  if isinstance(artist, QuadMesh)
+                                  else artist.contains(event))
                 except (ValueError, TypeError, AttributeError, RuntimeError):
                     continue
                 if hit:
@@ -29220,8 +29619,12 @@ class PlotWindow(tk.Toplevel):
                 self.fill_state[column] = values
                 self.refresh_fill(column)
 
+        # the window sends all of its settings at every change, a key of
+        # the legend text included: what has not changed is not drawn
+        # again - a surface of many cells is not quick
         def set_plot_style(st):
-            if column is not None:
+            if column is not None and st != self.series_style.get(
+                    column, self.plot_style):
                 self.series_style[column] = st
                 # a pie owns the whole area: the axes step aside for it and
                 # come back the moment a curve needs them again
@@ -29236,12 +29639,12 @@ class PlotWindow(tk.Toplevel):
                 self.draw()
 
         def set_bar_cfg(cfg):
-            if column is not None:
+            if column is not None and cfg != self.bar_cfg.get(column):
                 self.bar_cfg[column] = cfg
                 self.refresh_series_visuals(column)
 
         def set_histogram_cfg(cfg):
-            if column is None:
+            if column is None or cfg == self.histogram_cfg.get(column):
                 return
             before = self.histogram_bins(column)
             self.histogram_cfg[column] = cfg
@@ -29250,7 +29653,7 @@ class PlotWindow(tk.Toplevel):
                 self._rescale()      # other bins, other counts and range
 
         def set_stairs_cfg(cfg):
-            if column is not None:
+            if column is not None and cfg != self.stairs_cfg.get(column):
                 self.stairs_cfg[column] = cfg
                 self.refresh_series_visuals(column)
                 self._rescale()      # other edges, other range
@@ -29264,8 +29667,10 @@ class PlotWindow(tk.Toplevel):
 
         def set_hist2d_cfg(cfg):
             if column is not None:
-                self.hist2d_cfg[column] = keep_bar(
-                    cfg, self.hist2d_cfg.get(column))
+                cfg = keep_bar(cfg, self.hist2d_cfg.get(column))
+                if cfg == self.hist2d_cfg.get(column):
+                    return
+                self.hist2d_cfg[column] = cfg
                 self.refresh_series_visuals(column)
 
         def set_surface_cfg(cfg):
@@ -29302,14 +29707,16 @@ class PlotWindow(tk.Toplevel):
                 # merged, not replaced: the names typed into the legend rows
                 # are not settings of the dialog and must survive every
                 # other change made there
-                self.pie_cfg[column] = {**(self.pie_cfg.get(column) or {}),
-                                        **cfg}
+                cfg = {**(self.pie_cfg.get(column) or {}), **cfg}
+                if cfg == self.pie_cfg.get(column):
+                    return
+                self.pie_cfg[column] = cfg
                 self.refresh_series_visuals(column)
                 self.refresh_legend()
                 self.draw()
 
         def set_error_cfg(cfg):
-            if column is not None:
+            if column is not None and cfg != self.error_cfg.get(column):
                 self.error_cfg[column] = cfg
                 self.refresh_series_visuals(column)
 
@@ -29535,7 +29942,7 @@ It also answers a few questions on the command line:
 
 ## Version
 
-This is **APlot 1.10.0 (2026-11-30)**.  The number is written in one place
+This is **APlot 1.10.1 (2026-12-08)**.  The number is written in one place
 only, `APP_VERSION` near the top of `aplot.py` (with `APP_VERSION_DATE`
 beside it); the About window, `python3 aplot.py --version`, APlot.app on a
 Mac and every saved `.aplt` file (`application_version` in
@@ -29707,9 +30114,9 @@ Installing them:
   (once) - or in Terminal `xattr -dr com.apple.quarantine
   /Applications/APlot.app`.  "Read me first.txt" in the disk image says
   this, and the Quick Look extensions are in it as an optional `.zip`.
-* **.deb**: `sudo apt install ./aplot_1.10.0_amd64.deb` (a double click
+* **.deb**: `sudo apt install ./aplot_1.10.1_amd64.deb` (a double click
   opens it in the software installer too).  **.rpm**: `sudo dnf install
-  ./aplot-1.10.0-1.x86_64.rpm` (openSUSE: `sudo zypper install
+  ./aplot-1.10.1-1.x86_64.rpm` (openSUSE: `sudo zypper install
   --allow-unsigned-rpm ...`).  APlot is then in the applications menu,
   `aplot` starts it in a terminal, and the graph files have their icon and
   picture; it lives in `/usr/lib/aplot`, and even the thumbnailer runs on
@@ -29773,8 +30180,8 @@ updated with the newest `aplot.py` of the `main` branch, as always.
   the `.rpm` on Fedora and the `.msi` on Windows and tests each, and only
   then publishes the release with every package at once:
 
-        git tag -a v1.10.0 -m "APlot 1.10.0"
-        git push origin v1.10.0
+        git tag -a v1.10.1 -m "APlot 1.10.1"
+        git push origin v1.10.1
 
   (`Actions > Packages > Run workflow` builds and tests everything without
   a release; the packages are then downloads of that run.)  The releases
@@ -32579,7 +32986,14 @@ switched on in `Curve properties` like any other.
   * `Logarithmic colour scale`: for values that span several decades.
     Values that are zero or negative have no logarithm and are left out.
   * `Opacity (0-1)` with a `Colour bar` switch next to it (on to begin
-    with), and the `Colour bar label` written along the bar.
+    with), the `Colour bar label` written along the bar and its
+    `Label colour`.
+  * An end of the colour scale left to follow the data begins (or ends)
+    on a **major tick** of the colour bar, as the range of an axis does:
+    the data are rounded out to the next round number (a step of 1, 2,
+    2.5 or 5), or to the next power of ten on a logarithmic scale.  A
+    logarithmic bar writes every power and the minor ticks between them
+    (up to ten decades), whatever range is typed in.
   * **The colour bar** is an object of the diagram, like a legend box:
     * **one click** selects it and shows its control points; **dragging**
       it moves it to any place of the page, and the arrow keys move it by
@@ -32590,8 +33004,9 @@ switched on in `Curve properties` like any other.
       horizontal bar, with its numbers and its label under it,
     * a **double click** on the bar opens the `Colour bar` window: the
       **range of the colours** (`Lowest` and `Highest` value), the
-      `Logarithmic colour scale` switch and the label of the bar.  The two
-      fields show the whole range of the data to begin with; type another
+      `Logarithmic colour scale` switch, the label of the bar and its
+      `Label colour`.  The two fields show the range the bar follows to
+      begin with - the data, rounded out to its ticks; type another
       number and press `Apply` (or Enter) to compress or stretch the
       colour scale.  An end that was not changed goes on following the
       data, and `Whole range of the data` lets both ends go again.
@@ -32989,7 +33404,11 @@ place on the page.
   its base (0.37 ... 4200 gives 0.1 ... 10000 on `Log 10`, 0.25 ... 8192
   on `Log 2`; with `Major ticks interval` 2, the powers of 100).  No extra
   air is added around the data: a value that is itself a tick touches the
-  end.  It holds for both Y axes and a reversed axis, and the ticks are
+  end - unless the curve has **markers**: a marker would be cut in half by
+  the frame there, so the range takes in the markers as they are drawn
+  and that end moves out to the next tick (points 0 ... 10 with markers
+  give -2 ... 12; a line without markers keeps 0 ... 10).  It holds for
+  both Y axes and a reversed axis, and the ticks are
   chosen again when the window changes size so that the ends keep their
   numbers.  A range **typed in** that is a whole number of a nice step
   (`From` 0, `To` 7) gets that step, with both numbers; any other range
@@ -33474,6 +33893,14 @@ under `xvfb-run`.  The hidden APlot is a program of its own, so
 (APlot itself, for one) - such a program calls `aplot.py --template`
 instead.
 
+**With `matplotlib.pyplot` in the same script.**  Importing `aplot` leaves
+the matplotlib backend of the script as it is (APlot draws without
+pyplot), so pyplot and `aplot.Graph` figures may come in any order.  A
+pyplot figure open in a **Tk window** (the `TkAgg` backend) is a Tk window
+of the program, though: close it (`plt.close(fig)`) before `aplot.Graph`
+starts - or draw the pyplot figures with `matplotlib.use("Agg")`, which
+opens no window at all.
+
 ### Pictures from the command line
 
 The same without writing a program:
@@ -33643,6 +34070,7 @@ The numbers follow Semantic Versioning, `MAJOR.MINOR.PATCH` - see
 
 | Version | Date | What changed |
 | --- | --- | --- |
+| 1.10.1 | 2026-12-08 | **A big colour surface answers at once**: a measured 512 x 512 grid (an SHG d-scan trace, 262 144 points) took a third of a second for every test of what lies under the pointer - at every move of the mouse over the graph, and four or five times for one double click - and its first click another second; the surface is now found by the box of its cells (the same answer, in a hundredth of the time), and `Curve properties` opens in under half a second.  **Typing in `Curve properties` keeps up**: every key of the legend text drew the surface again eight times (once for every group of settings the window sends, changed or not) and then the whole diagram; a setting that did not change is not drawn again any more, and the legend text, the label of the colour bar and `Lowest Z` / `Highest Z` are drawn when the typing pauses, so the field shows every key at once.  **A colour bar begins and ends on a major tick**: an end of the colour scale that follows the data is rounded out to the next tick, as the range of an axis is (`0` ... `25000` instead of `-65` ... `20254`), on a step of 1, 2, 2.5 or 5 that the bar keeps for its ticks; on a logarithmic scale it goes to the next power of ten.  The fields of the `Colour bar` window show these ends.  **A logarithmic colour bar keeps its minor ticks**: with `Lowest Z` typed one decade lower (1e-5 instead of the 2e-5 of the data) matplotlib wrote only every other power and dropped the minor ticks altogether; up to ten decades every power is now written, with the eight minor ticks between, whatever range is typed - in the diagram and in the exported matplotlib program.  **The colour of the label of a colour bar** is chosen in the `Colour bar` window (`Label colour`) and in `Curve properties` beside `Colour bar label`; the two windows show the same colour, it is saved with the graph and written into the exported program.  **A script may draw with `matplotlib.pyplot` before `aplot.Graph`**: importing `aplot` chose the Tk backend of matplotlib for the whole script, so a script that had asked for `Agg` drew its pyplot figures in Tk windows of their own after all, and the hidden drawing session of `Graph` - started after one of those had been made and closed - never finished starting and the script hung.  APlot draws its diagrams without pyplot and now chooses the backend only when it runs as the program itself: a script keeps the backend it chose, and the order of its pyplot and APlot figures no longer matters.  A pyplot figure still open in a Tk window when `Graph` starts is named in the error, with how to close it.  **Markers are no longer cut by the frame**: rounded out to the ticks, the automatic range often ended exactly on the first or the last point, and the frame cut its marker in half (in a corner, to a quarter).  The range now takes in the markers as they are drawn, whatever their size: such an end moves out to the next tick (points 0 ... 10 give -2 ... 12), on a logarithmic axis to the next power.  A curve without markers, points clear of the ends and a range typed in are left as they were. |
 | 1.10.0 | 2026-11-30 | **Sorting the rows with two buttons**: in the first row of the toolbar, after the column tools, `Sort increasing` (an arrow down beside `1` over `9`) and `Sort decreasing` (`9` over `1`) put the rows in order - also in the right click menu of a cell.  One cell selected sorts the whole sheet by the X column; a block of several rows sorts only those rows, by the column of the block (whole rows: by X).  Whole rows move, so X keeps its Y values; numbers come first, then words, and empty cells stay at the bottom both ways.  Formulas, left out values and colours go with their rows, and the references of the formulas follow the values they read (`=A3*2` moved to row 5 becomes `=A5*2`).  One `Undo` step takes a sort back.  **`Sort Ascending / Descending` of a column heading fixed**: a column with many words or empty cells put the empty rows at the top, the formulas kept reading their old rows, and a sort took two `Undo` steps; it now sorts as the buttons do.  **The paint bucket and the `#` button changed places**: the bucket stands under `Add row`, the `#` button right of it. |
 | 1.9.5 | 2026-11-30 | **The left Y scale on both sides of the plot area**: as the X column may tick `x_B` and `x_T`, a Y column may now tick `y_L` and `y_R` together - the curve is drawn against the left scale, and that scale is drawn on the right side as well (tick marks and numbers on both sides, the label on the left).  Each of the two boxes is a switch of its own now, as on the X column: ticking `y_R` no longer clears `y_L`, so a curve is moved to the right scale by ticking `y_R` and unticking `y_L`.  A curve with `y_R` alone keeps a scale of its own, and then the right side is that scale's.  `No frame` draws both vertical lines, a double click on the right numbers opens the `Left Y axis` page, and the exported matplotlib program, the `.aplt` file, `Undo` and sheets drawn together keep it.  **At most 50 ticks from an interval, and said so**: the limit of 1.9.4 is 50 major ticks instead of 1000 (an hour on a day, 25 ticks, still fits).  An interval beyond it is not used - the axis chooses its own ticks - and the line under the interval box turns red and says so while it is typed (`Interval 0.1 would give 241 ticks on this range - automatic ticks are used`); after `Apply` the message line of the diagram says it too. |
 | 1.9.4 | 2026-11-30 | **`Automatic range and ticks` takes the interval of the ticks back too**: an axis whose range was switched off, given a small `Major ticks interval` and switched back to automatic kept that interval - greyed out in the box, but still there - and it came back with the next range: over a much wider range of new data it asked for a tick at every step, which took long to draw and could not be read.  Switching the automatic range on now empties the interval box, so the ticks are automatic again as well.  Besides, an interval that would put more than 1000 ticks on a linear axis is not used at all (the axis chooses its own ticks instead), in the diagram and in the exported matplotlib program. |
@@ -35485,8 +35913,7 @@ class App:
         return info
 
     def show_about(self):
-        messagebox.showinfo(
-            f"About {APP_NAME}",
+        text = (
             f"{APP_NAME} - Data Visualizer\n"
             f"Version {APP_VERSION} ({APP_VERSION_DATE})\n\n"
             "Spreadsheet editor and interactive Matplotlib plots.\n\n"
@@ -35496,7 +35923,14 @@ class App:
                if package_kind() == "portable"
                else f" (installed by the {package_kind()} package)" if package_kind()
                else " (installed)" if is_installed_copy() else "") + "\n"
-            f"Settings file: {short_path(self.settings.path)}", parent=self.root)
+            f"Settings file: {short_path(self.settings.path)}")
+        # macOS puts the icon of the program into its own message box; Tk's
+        # box on Linux and Windows only has the blue "i", so there the
+        # About window is drawn here, with APlot's icon in it
+        if (sys.platform == "darwin"
+                or messagebox.showinfo is not _TK_SHOWINFO
+                or not show_about_window(self.root, f"About {APP_NAME}", text)):
+            messagebox.showinfo(f"About {APP_NAME}", text, parent=self.root)
 
     def open_settings(self):
         """The settings editor; the window itself is handed back."""
@@ -37882,16 +38316,28 @@ class _ScriptSession:
     current = None
 
     def __init__(self):
-        if getattr(tk, "_default_root", None) is not None:
+        first = getattr(tk, "_default_root", None)
+        if first is not None:
             # Tk keeps its pictures with the first window of a program: a
             # second hidden program beside a running one would lose them
+            try:
+                pyplot = first.winfo_class() == "Matplotlib"
+            except tk.TclError:
+                pyplot = False
+            if pyplot:
+                raise APlotError(
+                    "aplot.Graph cannot start while a matplotlib.pyplot "
+                    "figure is open in a Tk window: close it first "
+                    "(plt.close(fig) or plt.close('all')), or draw the pyplot "
+                    "figures without windows - matplotlib.use('Agg') before "
+                    "importing pyplot.")
             raise APlotError(
                 "aplot.Graph runs a hidden APlot of its own and cannot start "
                 "inside a program that already has a Tk window (APlot itself, "
                 "for one). Run the script as a program of its own, or call "
                 "`aplot.py --template` / `--export`.")
         try:
-            self.root = tk.Tk()
+            self.root = tk.Tk(className=APP_WM_CLASS)
         except tk.TclError as error:
             raise APlotError(
                 f"{APP_NAME} draws with Tk, which needs a display ({error}). "
@@ -39582,8 +40028,13 @@ def main(argv=None):
             os.execv(sys.executable, [sys.executable, str(newer)] + argv)
         except OSError:
             pass                      # this one is good enough after all
+    # the program itself: pyplot (a matplotlib script run from APlot, say)
+    # shows its figures in Tk windows like APlot's own
+    matplotlib.use("TkAgg")
     set_macos_app_name(APP_NAME)  # must run before the first Tk window
-    root = tk.Tk()
+    if sys.platform.startswith("linux"):
+        add_desktop_wm_class()    # an entry of an older APlot: no gear icon
+    root = tk.Tk(className=APP_WM_CLASS)
     app = App(root, check_updates=True)
     graphs = startup_graphs(argv)
     if graphs:                    # once the window stands

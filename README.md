@@ -35,7 +35,7 @@ It also answers a few questions on the command line:
 
 ## Version
 
-This is **APlot 1.10.0 (2026-11-30)**.  The number is written in one place
+This is **APlot 1.10.1 (2026-12-08)**.  The number is written in one place
 only, `APP_VERSION` near the top of `aplot.py` (with `APP_VERSION_DATE`
 beside it); the About window, `python3 aplot.py --version`, APlot.app on a
 Mac and every saved `.aplt` file (`application_version` in
@@ -207,9 +207,9 @@ Installing them:
   (once) - or in Terminal `xattr -dr com.apple.quarantine
   /Applications/APlot.app`.  "Read me first.txt" in the disk image says
   this, and the Quick Look extensions are in it as an optional `.zip`.
-* **.deb**: `sudo apt install ./aplot_1.10.0_amd64.deb` (a double click
+* **.deb**: `sudo apt install ./aplot_1.10.1_amd64.deb` (a double click
   opens it in the software installer too).  **.rpm**: `sudo dnf install
-  ./aplot-1.10.0-1.x86_64.rpm` (openSUSE: `sudo zypper install
+  ./aplot-1.10.1-1.x86_64.rpm` (openSUSE: `sudo zypper install
   --allow-unsigned-rpm ...`).  APlot is then in the applications menu,
   `aplot` starts it in a terminal, and the graph files have their icon and
   picture; it lives in `/usr/lib/aplot`, and even the thumbnailer runs on
@@ -273,8 +273,8 @@ updated with the newest `aplot.py` of the `main` branch, as always.
   the `.rpm` on Fedora and the `.msi` on Windows and tests each, and only
   then publishes the release with every package at once:
 
-        git tag -a v1.10.0 -m "APlot 1.10.0"
-        git push origin v1.10.0
+        git tag -a v1.10.1 -m "APlot 1.10.1"
+        git push origin v1.10.1
 
   (`Actions > Packages > Run workflow` builds and tests everything without
   a release; the packages are then downloads of that run.)  The releases
@@ -3079,7 +3079,14 @@ switched on in `Curve properties` like any other.
   * `Logarithmic colour scale`: for values that span several decades.
     Values that are zero or negative have no logarithm and are left out.
   * `Opacity (0-1)` with a `Colour bar` switch next to it (on to begin
-    with), and the `Colour bar label` written along the bar.
+    with), the `Colour bar label` written along the bar and its
+    `Label colour`.
+  * An end of the colour scale left to follow the data begins (or ends)
+    on a **major tick** of the colour bar, as the range of an axis does:
+    the data are rounded out to the next round number (a step of 1, 2,
+    2.5 or 5), or to the next power of ten on a logarithmic scale.  A
+    logarithmic bar writes every power and the minor ticks between them
+    (up to ten decades), whatever range is typed in.
   * **The colour bar** is an object of the diagram, like a legend box:
     * **one click** selects it and shows its control points; **dragging**
       it moves it to any place of the page, and the arrow keys move it by
@@ -3090,8 +3097,9 @@ switched on in `Curve properties` like any other.
       horizontal bar, with its numbers and its label under it,
     * a **double click** on the bar opens the `Colour bar` window: the
       **range of the colours** (`Lowest` and `Highest` value), the
-      `Logarithmic colour scale` switch and the label of the bar.  The two
-      fields show the whole range of the data to begin with; type another
+      `Logarithmic colour scale` switch, the label of the bar and its
+      `Label colour`.  The two fields show the range the bar follows to
+      begin with - the data, rounded out to its ticks; type another
       number and press `Apply` (or Enter) to compress or stretch the
       colour scale.  An end that was not changed goes on following the
       data, and `Whole range of the data` lets both ends go again.
@@ -3489,7 +3497,11 @@ place on the page.
   its base (0.37 ... 4200 gives 0.1 ... 10000 on `Log 10`, 0.25 ... 8192
   on `Log 2`; with `Major ticks interval` 2, the powers of 100).  No extra
   air is added around the data: a value that is itself a tick touches the
-  end.  It holds for both Y axes and a reversed axis, and the ticks are
+  end - unless the curve has **markers**: a marker would be cut in half by
+  the frame there, so the range takes in the markers as they are drawn
+  and that end moves out to the next tick (points 0 ... 10 with markers
+  give -2 ... 12; a line without markers keeps 0 ... 10).  It holds for
+  both Y axes and a reversed axis, and the ticks are
   chosen again when the window changes size so that the ends keep their
   numbers.  A range **typed in** that is a whole number of a nice step
   (`From` 0, `To` 7) gets that step, with both numbers; any other range
@@ -3973,6 +3985,14 @@ under `xvfb-run`.  The hidden APlot is a program of its own, so
 `aplot.Graph` cannot be used inside a program that already has a Tk window
 (APlot itself, for one) - such a program calls `aplot.py --template`
 instead.
+
+**With `matplotlib.pyplot` in the same script.**  Importing `aplot` leaves
+the matplotlib backend of the script as it is (APlot draws without
+pyplot), so pyplot and `aplot.Graph` figures may come in any order.  A
+pyplot figure open in a **Tk window** (the `TkAgg` backend) is a Tk window
+of the program, though: close it (`plt.close(fig)`) before `aplot.Graph`
+starts - or draw the pyplot figures with `matplotlib.use("Agg")`, which
+opens no window at all.
 
 ### Pictures from the command line
 
