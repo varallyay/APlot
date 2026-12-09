@@ -128,7 +128,7 @@ BatchExportDialog        File > Batch export from template...
 
 Version
 -------
-1.10.1 (2026-12-08) - see `APP_VERSION` below and VERSION_HISTORY.md (the
+1.10.2 (2026-12-09) - see `APP_VERSION` below and VERSION_HISTORY.md (the
 same text as VERSION_HISTORY in this file).  Numbers follow Semantic Versioning: MAJOR.MINOR.PATCH.
 
 Developer
@@ -339,8 +339,8 @@ APP_WM_CLASS = "Aplot"
 # Each release also gets a line in VERSION_HISTORY (and VERSION_HISTORY.md), the
 # date below, the same number in the description at the top of this file -
 # and, with git, a tag: `git tag -a v1.0.0 -m "APlot 1.0.0"`.
-APP_VERSION = "1.10.1"
-APP_VERSION_DATE = "2026-12-08"
+APP_VERSION = "1.10.2"
+APP_VERSION_DATE = "2026-12-09"
 __version__ = APP_VERSION
 # The Quick Look extensions of a Mac (the APlotQuickLook folder) have their
 # own number: it is raised only when that folder changes, so an update of
@@ -976,6 +976,23 @@ TEXT_NAMES = ("title", "x", "y", "y2", "z")
 AXIS_DIRECTIONS = ("off", "standard", "reverse")
 AXIS_OFF_NAMES = {"x": "No X axis", "y": "No left Y axis",
                   "y2": "No right Y axis", "z": "No Z axis"}
+
+
+def axis_name(which, space=False):
+    """The name of an axis for the user: `X axis`, `Left Y axis`...
+
+    A surface in space (`space`) has one Y axis, neither left nor right:
+    there it is the `Y axis`, beside the `X axis` and the `Z axis`."""
+    if space and which == "y":
+        return "Y axis"
+    return AXIS_NAMES.get(which, str(which).upper())
+
+
+def axis_off_name(which, space=False):
+    """The first choice of the direction box: `No X axis`, `No Y axis`..."""
+    if space and which == "y":
+        return "No Y axis"
+    return AXIS_OFF_NAMES.get(which, "No axis")
 # how the numbers are spread along an axis
 AXIS_SCALES = [("Linear", "linear"), ("Log 10", "log10"), ("Log 2", "log2"),
                ("Log (natural)", "ln")]
@@ -6048,13 +6065,70 @@ def usable_screen(widget):
     return SCREEN_SIDE, top, width - SCREEN_SIDE, max(top + 200, lowest)
 
 
+_title_bar_seen = None      # the title bar measured on X11 (screen points)
+
+
+def title_bar(widget=None):
+    """The height of the title bar the system puts on a window.
+
+    On X11 the window manager decides it (GNOME draws 37 points, others
+    less or more), and a window placed with `+x+y` has its frame there,
+    its contents a title bar lower.  It is measured on a window on the
+    screen - where its frame stands (`wm geometry`) and where its
+    contents begin - and kept once seen.  The window manager may put a
+    window elsewhere than asked (GNOME centres a new main window), and
+    then `wm geometry` still tells the place asked for: such a window,
+    whose frame is not where its contents are sideways, is not measured,
+    nor is a window with a menu bar (on X11 Tk puts it inside the frame,
+    above the contents, so it would count as title bar).  Elsewhere, before a window is on the screen and without a window
+    manager (xvfb) it is TITLE_BAR.
+    """
+    global _title_bar_seen
+    if _title_bar_seen is not None:
+        return _title_bar_seen
+    if widget is None:
+        return TITLE_BAR
+    try:
+        if str(widget.tk.call("tk", "windowingsystem")) != "x11":
+            return TITLE_BAR
+        windows = [widget.winfo_toplevel()]
+        master = getattr(windows[0], "master", None)
+        if master is not None:
+            windows.append(master.winfo_toplevel())
+        windows.append(widget._root())
+        for window in windows:
+            if not window.winfo_ismapped():
+                continue
+            try:
+                # on X11 the menu bar is inside the frame, above the
+                # contents: such a window measures the two together
+                if str(window.cget("menu")):
+                    continue
+            except tk.TclError:
+                pass
+            match = re.search(r"\+(-?\d+)\+(-?\d+)$", window.wm_geometry())
+            if match is None:
+                continue
+            # a place the window manager did not take (it put the window
+            # elsewhere) is still what `wm geometry` says: the frame must
+            # stand where its contents are, give or take a side border
+            side = int(window.winfo_rootx()) - int(match.group(1))
+            seen = int(window.winfo_rooty()) - int(match.group(2))
+            if 0 <= side <= 10 and side < seen <= 100:
+                _title_bar_seen = seen
+                return seen
+    except (tk.TclError, AttributeError, TypeError, ValueError):
+        pass
+    return TITLE_BAR
+
+
 def fit_on_screen(widget, x, y, width, height):
     """`(x, y)` moved so that a window of `width` x `height` (its contents)
     is on the usable part of the screen with its title bar - as far as it
     can be: a window larger than the screen keeps its top left corner in."""
     left, top, right, bottom = usable_screen(widget)
     x = max(left, min(int(x), right - int(width)))
-    y = max(top, min(int(y), bottom - int(height) - TITLE_BAR))
+    y = max(top, min(int(y), bottom - int(height) - title_bar(widget)))
     return x, y
 
 
@@ -6068,7 +6142,7 @@ def geometry_on_screen(widget, geometry):
         return geometry
     left, top, right, bottom = usable_screen(widget)
     width = min(int(match.group(1)), right - left)
-    height = min(int(match.group(2)), bottom - top - TITLE_BAR)
+    height = min(int(match.group(2)), bottom - top - title_bar(widget))
     if match.group(3) is None:
         return f"{width}x{height}"
     # "+40" counts from the left (top) edge of the screen, and Tk writes a
@@ -6138,8 +6212,20 @@ class ToolDialog(tk.Toplevel):
         self._on_close = on_close
         if self.keep_on_top(master):
             self.transient(master)      # stays above the diagram window
-        self.body = ttk.Frame(self, padding=12)
-        self.body.pack(fill="both", expand=True)
+        # the buttons at the bottom (`footer`) stay on the screen; what is
+        # above them (`body`) scrolls when the window would be taller than
+        # the screen (1280 x 800, a long Curve properties) - see `fit_body`
+        self.footer = ttk.Frame(self, padding=(12, 0, 12, 12))
+        self.footer.pack(side="bottom", fill="x")
+        self.scroller = ScrollArea(self, most=self.UNCAPPED, stretch=True)
+        self.scroller.pack(side="top", fill="both", expand=True)
+        self.body = self.scroller.inner
+        self.body.configure(padding=(12, 12, 12, 0))
+        self._placed = False
+        self._fit_pending = None
+        self._hold_fit = False      # a window fitting its lists itself
+        self.body.bind("<Configure>", self._body_changed, add="+")
+        self.bind("<FocusIn>", self._show_focus, add="+")
         self.bind("<Escape>", lambda _e: self.close())
         self.protocol("WM_DELETE_WINDOW", self.close)
         # the arrow keys move the selected object of the diagram while its
@@ -6155,6 +6241,70 @@ class ToolDialog(tk.Toplevel):
         # that lays itself out while it is built (update_idletasks) would
         # run an idle task half-way and be measured too small
         self.after(1, self.place_beside_parent)
+
+    UNCAPPED = 100000           # the body as tall as its contents
+    BODY_LEAST = 120            # a body that scrolls shows this much at least
+
+    def fit_body(self):
+        """Let the body scroll when the window would not fit the screen.
+
+        The body keeps the height of its contents as long as the whole
+        window - title bar and buttons included - fits the usable part of
+        the screen; beyond that it is as tall as there is room for, and a
+        scroll bar (and the wheel) reaches the rest.  Called when the
+        window is placed and whenever its contents change their size."""
+        self._fit_pending = None
+        if self._hold_fit:
+            return False
+        try:
+            if not self.winfo_exists():
+                return False
+            self.update_idletasks()
+            _left, top, _right, bottom = usable_screen(self)
+            room = bottom - top - title_bar(self)
+            shown = int(float(self.scroller.canvas.cget("height")))
+            others = self.winfo_reqheight() - shown
+            full = self.body.winfo_reqheight()
+            if others + full <= room:
+                most = self.UNCAPPED
+            else:
+                most = max(self.BODY_LEAST, room - others)
+            if most != self.scroller.most:
+                self.scroller.set_most(most)
+            if self.scroller.scrolls():
+                self.scroller.follow_wheel()   # widgets made since then
+            return self.scroller.scrolls()
+        except (tk.TclError, ValueError):
+            return False
+
+    def uncap_body(self):
+        """The body as tall as its contents again (see `fit_body`)."""
+        try:
+            self.scroller.set_most(self.UNCAPPED)
+        except tk.TclError:
+            pass
+
+    def _body_changed(self, _event=None):
+        """The contents changed their size (a section shown or hidden):
+        the room of the body is worked out again, once, when idle."""
+        if not self._placed or self._fit_pending is not None:
+            return
+        try:
+            self._fit_pending = self.after_idle(self.fit_body)
+        except tk.TclError:
+            self._fit_pending = None
+
+    def _show_focus(self, event):
+        """A field that gets the keyboard (Tab) is scrolled into view."""
+        try:
+            widget = event.widget
+            if isinstance(widget, str):
+                widget = self.nametowidget(widget)
+            if (self.scroller.scrolls()
+                    and str(widget).startswith(str(self.body) + ".")):
+                self.scroller.see(widget)
+        except (tk.TclError, KeyError, AttributeError):
+            pass
 
     @staticmethod
     def keep_on_top(master):
@@ -6175,6 +6325,9 @@ class ToolDialog(tk.Toplevel):
         the screen it has no other yet (a Mac reports 1 x 1 then).  Only
         then is the window shown, so it appears right there at once.
         """
+        # no taller than the screen: the body scrolls if need be
+        self.fit_body()
+        self._placed = True
         try:
             spot = getattr(self, "place_at", None)
             if spot is not None:
@@ -6217,7 +6370,7 @@ class ToolDialog(tk.Toplevel):
                 x = px - gap - width                    # or to the left
             else:
                 x = right - width                       # over the parent
-            y = py - TITLE_BAR                          # level with it
+            y = py - title_bar(parent)                  # level with it
             x, y = fit_on_screen(self, x, y, width, height)
             self.geometry(f"+{int(x)}+{int(y)}")
         except tk.TclError:
@@ -6228,7 +6381,7 @@ class ToolDialog(tk.Toplevel):
         try:
             if not self.winfo_exists() or not self.winfo_ismapped():
                 return False
-            x, y = self.winfo_rootx(), self.winfo_rooty() - TITLE_BAR
+            x, y = self.winfo_rootx(), self.winfo_rooty() - title_bar(self)
             width = max(self.winfo_width(), self.winfo_reqwidth())
             height = max(self.winfo_height(), self.winfo_reqheight())
             nx, ny = fit_on_screen(self, x, y, width, height)
@@ -6349,7 +6502,7 @@ class ArrowDialog(DiagramMirror, ToolDialog):
                        "or on its tail to change the direction and length."
                   ).pack(anchor="w", pady=(8, 0))
 
-        bar = ttk.Frame(self.body)
+        bar = ttk.Frame(self.footer)
         bar.pack(fill="x", pady=(12, 0))
         ttk.Button(bar, text="Apply", command=self.apply).pack(side="left")
         if on_delete is not None:
@@ -6499,7 +6652,7 @@ class ShapeDialog(DiagramMirror, ToolDialog):
         ttk.Label(self.body, foreground="#666", justify="left",
                   text=hint).pack(anchor="w", pady=(8, 0))
 
-        bar = ttk.Frame(self.body)
+        bar = ttk.Frame(self.footer)
         bar.pack(fill="x", pady=(12, 0))
         ttk.Button(bar, text="Apply", command=self.apply).pack(side="left")
         if on_delete is not None:
@@ -6641,7 +6794,7 @@ def fit_news(window, text, most=None):
         if limit <= 1:                          # not on the screen yet
             limit = int(parent.winfo_reqheight())
         _left, top, _right, bottom = usable_screen(window)
-        limit = min(limit, bottom - top - TITLE_BAR)
+        limit = min(limit, bottom - top - title_bar(window))
         room = 1 + (limit - others - one) // line
         text.configure(height=max(3, min(wanted, room)))
         return int(text.cget("height"))
@@ -6670,7 +6823,7 @@ class UpdateNewsDialog(ToolDialog):
             parts[-1] = (parts[-1][0].rstrip("\n"), parts[-1][1])
             frame, self.news = scrolled_news(self.body)
             fill_news(self.news, parts)
-        bar = ttk.Frame(self.body)
+        bar = ttk.Frame(self.footer)
         bar.pack(side="bottom", fill="x", pady=(12, 0))
         button = ttk.Button(bar, text="OK", command=self.close)
         button.pack(side="right")
@@ -6725,7 +6878,7 @@ class UpdateDialog(ToolDialog):
                      "them again.")
         ttk.Label(self.body, text=what, wraplength=460, justify="left",
                   foreground="#555").pack(anchor="w", pady=(8, 0))
-        bar = ttk.Frame(self.body)
+        bar = ttk.Frame(self.footer)
         bar.pack(fill="x", pady=(12, 0))
         ttk.Button(bar, text="Update now", command=self._update).pack(side="left")
         ttk.Button(bar, text="Later", command=self.close).pack(side="left",
@@ -6794,7 +6947,7 @@ class InstallDialog(ToolDialog):
                       f"installed one.")
         ttk.Label(self.body, text=later, wraplength=460, justify="left",
                   foreground="#555").pack(anchor="w", pady=(4, 0))
-        bar = ttk.Frame(self.body)
+        bar = ttk.Frame(self.footer)
         bar.pack(fill="x", pady=(12, 0))
         self.install_button = ttk.Button(bar, text="Install", command=self._install)
         self.install_button.pack(side="left")
@@ -6832,7 +6985,7 @@ class SettingsDialog(ToolDialog):
                               "windows opened after saving.")
         info.pack(anchor="w", pady=(10, 0))
 
-        bar = ttk.Frame(self.body)
+        bar = ttk.Frame(self.footer)
         bar.pack(fill="x", pady=(12, 0))
         ttk.Button(bar, text="Restore defaults", command=self._restore).pack(side="left")
         ttk.Button(bar, text="Cancel", command=self.close).pack(side="right")
@@ -7002,7 +7155,7 @@ class TextStyleDialog(DiagramMirror, ToolDialog):
             ttk.Label(self.body, text=hint, foreground="#666").pack(
                 anchor="w", pady=(6, 0))
 
-        bar = ttk.Frame(self.body)
+        bar = ttk.Frame(self.footer)
         bar.pack(fill="x", pady=(12, 0))
         ttk.Button(bar, text="Apply", command=self.apply).pack(side="left")
         ttk.Button(bar, text="Close", command=self.close).pack(side="right")
@@ -7092,7 +7245,7 @@ class ColorBarDialog(DiagramMirror, ToolDialog):
                        "The label is dragged on the diagram, on its own.").pack(
             anchor="w", pady=(6, 0))
 
-        bar = ttk.Frame(self.body)
+        bar = ttk.Frame(self.footer)
         bar.pack(fill="x", pady=(12, 0))
         ttk.Button(bar, text="Apply", command=self.apply).pack(side="left")
         if on_curve is not None:
@@ -8426,7 +8579,7 @@ class SeriesStyleDialog(DiagramMirror, PairedFields, ToolDialog):
     def _build_buttons(self):
         # pinned to the bottom of the window: the sections that appear and
         # disappear with the plot style are packed above it, never below
-        bar = ttk.Frame(self.body)
+        bar = ttk.Frame(self.footer)
         bar.pack(side="bottom", fill="x", pady=(12, 0))
         self.button_bar = bar
         ttk.Button(bar, text="Marker colour = line colour",
@@ -8816,8 +8969,8 @@ class AxisTab(DiagramMirror, PairedFields, ttk.Frame):
     # -- the direction of the axis and the scale of its numbers -----------
     def direction_names(self):
         """The three choices of the direction box of this axis."""
-        return [AXIS_OFF_NAMES.get(self.which, "No axis"), "Standard",
-                "Reverse"]
+        space = getattr(self.plot, "ax3d", None) is not None
+        return [axis_off_name(self.which, space), "Standard", "Reverse"]
 
     def direction_name(self, code):
         """The words of one direction code, for this axis."""
@@ -9346,15 +9499,18 @@ class AxesDialog(ToolDialog):
         self.title_tab = TitleTab(notebook, plot)
         notebook.add(self.title_tab, text="Title and fonts")
         self.tabs = {}
-        pages = [("x", "X axis"), ("y", "Left Y axis"),
-                 ("y2", "Right Y axis")]
-        if getattr(plot, "ax3d", None) is not None:
-            # a surface in space has a third axis, with a page like the
-            # two others
-            pages.insert(2, ("z", "Z axis"))
-        for which, words in pages:
-            # the right hand page is always there: its Direction box says
-            # whether that axis is drawn at all
+        self.space = getattr(plot, "ax3d", None) is not None
+        if self.space:
+            # a surface in space has three axes - X, Y and Z - and no left
+            # or right side: no page of a right Y axis, and the Y axis is
+            # simply the `Y axis`
+            pages = ["x", "y", "z"]
+        else:
+            pages = ["x", "y", "y2"]
+        for which in pages:
+            words = axis_name(which, self.space)
+            # in a flat diagram the right hand page is always there: its
+            # Direction box says whether that axis is drawn at all
             tab = AxisTab(notebook, plot, which)
             notebook.add(tab, text=words)
             self.tabs[which] = tab
@@ -9364,7 +9520,7 @@ class AxesDialog(ToolDialog):
         self.notebook = notebook
         self.select_tab(initial)
 
-        bar = ttk.Frame(self.body)
+        bar = ttk.Frame(self.footer)
         bar.pack(fill="x", pady=(12, 0))
         ttk.Button(bar, text="Apply", command=self.apply).pack(side="left")
         ttk.Button(bar, text="Close", command=self.close).pack(side="right")
@@ -9423,7 +9579,7 @@ class AxesDialog(ToolDialog):
                 messagebox.showwarning(
                     "Axis range",
                     f"'From' and 'To' must be different on the "
-                    f"{AXIS_NAMES.get(which, which.upper())}.", parent=self)
+                    f"{axis_name(which, self.space)}.", parent=self)
                 return False
             self.plot.apply_axis(which, cfg, redraw=False)
 
@@ -9437,7 +9593,7 @@ class AxesDialog(ToolDialog):
         self.plot.draw()
         # an interval that was not used: the message line says why
         notes = [self.plot.step_warning(which) for which in self.tabs]
-        notes = [f"{AXIS_NAMES.get(which, which.upper())}: {note}"
+        notes = [f"{axis_name(which, self.space)}: {note}"
                  for which, note in zip(self.tabs, notes) if note]
         if notes:                       # long enough to be read
             self.plot.flash("   ".join(notes), ms=9000)
@@ -9532,7 +9688,7 @@ class TextBoxDialog(DiagramMirror, ToolDialog):
                            "(Shift: 15 degree steps).").grid(
                 row=1, column=0, columnspan=3, sticky="w", pady=(4, 0))
 
-        bar = ttk.Frame(self.body)
+        bar = ttk.Frame(self.footer)
         bar.pack(fill="x", pady=(12, 0))
         ttk.Button(bar, text="Apply", command=self.apply).pack(side="left")
         if on_delete is not None:
@@ -9747,7 +9903,7 @@ class TitleFontDialog(ToolDialog):
         for name in self.SHARED:
             setattr(self, name, getattr(self.tab, name))
 
-        bar = ttk.Frame(self.body)
+        bar = ttk.Frame(self.footer)
         bar.pack(fill="x", pady=(12, 0))
         ttk.Button(bar, text="Apply", command=self.apply).pack(side="left")
         ttk.Button(bar, text="Close", command=self.close).pack(side="right")
@@ -10584,7 +10740,7 @@ class ColumnMathDialog(ToolDialog):
         self.target_var.trace_add("write", lambda *_: self._update_preview())
 
         # Buttons: Calculate, Close
-        bar = ttk.Frame(self.body)
+        bar = ttk.Frame(self.footer)
         bar.pack(fill="x", pady=(10, 0))
         ttk.Button(bar, text="Calculate & Apply", command=self.apply).pack(side="left")
         ttk.Button(bar, text="Close", command=self.close).pack(side="right")
@@ -11236,9 +11392,13 @@ class ScrollArea(ttk.Frame):
     as tall as its contents; beyond that it keeps that height and a scroll
     bar appears at its right edge (the wheel scrolls it as well), so the
     window around it - and the buttons at its bottom - stay where they are.
+
+    With `stretch`, `inner` is as wide as the area whenever the area is
+    wider than its contents (a window made wider by its buttons), as a
+    frame packed with `fill="x"` would be.
     """
 
-    def __init__(self, master, most=200, **kwargs):
+    def __init__(self, master, most=200, stretch=False, **kwargs):
         super().__init__(master, **kwargs)
         self.most = max(1, int(most))
         try:
@@ -11257,7 +11417,10 @@ class ScrollArea(ttk.Frame):
                                  command=self.canvas.yview)
         self.canvas.configure(yscrollcommand=self.bar.set)
         self.inner = ttk.Frame(self.canvas)
-        self.canvas.create_window(0, 0, window=self.inner, anchor="nw")
+        self._item = self.canvas.create_window(0, 0, window=self.inner,
+                                               anchor="nw")
+        if stretch:
+            self.canvas.bind("<Configure>", self._stretch, add="+")
         self.canvas.grid(row=0, column=0, sticky="nsew")
         self.columnconfigure(0, weight=1)
         self.inner.bind("<Configure>", lambda _e: self.fit(), add="+")
@@ -11269,6 +11432,13 @@ class ScrollArea(ttk.Frame):
     def set_most(self, pixels):
         self.most = max(1, int(pixels))
         self.fit()
+
+    def _stretch(self, event):
+        try:
+            width = max(int(event.width), self.inner.winfo_reqwidth())
+            self.canvas.itemconfigure(self._item, width=width)
+        except (tk.TclError, ValueError):
+            pass
 
     def scrolls(self):
         """True while the contents are taller than the area shows."""
@@ -11310,6 +11480,19 @@ class ScrollArea(ttk.Frame):
     def _wheel(self, event):
         if not self.scrolls():
             return None
+        # a list that scrolls inside this area (the parameters of the
+        # regression in a window that scrolls as a whole) takes the wheel
+        # first, whichever of the two saw the event first
+        try:
+            widget = event.widget
+            if isinstance(widget, str):
+                widget = self.nametowidget(widget)
+            while widget is not None and widget is not self:
+                if isinstance(widget, ScrollArea) and widget.scrolls():
+                    return None
+                widget = widget.master
+        except (tk.TclError, KeyError, AttributeError):
+            pass
         number = getattr(event, "num", None)
         if number == 4:
             step = -1
@@ -11467,7 +11650,7 @@ class RegressionDialog(ToolDialog):
             line = 16
         self.result_area.set_most(FIT_SUMMARY_LINES * line + 2)
 
-        buttons = ttk.Frame(self.body)
+        buttons = ttk.Frame(self.footer)
         buttons.pack(side="bottom", fill="x", pady=(12, 0))
         self.fit_button = ttk.Button(buttons, text="Fit", command=self.run_fit)
         self.fit_button.pack(side="left")
@@ -11695,6 +11878,10 @@ class RegressionDialog(ToolDialog):
         except (tk.TclError, AttributeError):
             line = 16
         try:
+            # the lists give up rows first; only what is still too tall
+            # then scrolls with the whole window (`fit_body`)
+            self._hold_fit = True
+            self.uncap_body()
             self.update_idletasks()
             count = len(self.start_vars)
             rows = min(count, FIT_ROWS_SHOWN)
@@ -11704,7 +11891,7 @@ class RegressionDialog(ToolDialog):
             if height:
                 self.params_area.set_most(height)
             _left, top, _right, bottom = usable_screen(self)
-            room = bottom - top - TITLE_BAR
+            room = bottom - top - title_bar(self)
             while True:
                 self.update_idletasks()
                 if self.winfo_reqheight() <= room:
@@ -11722,6 +11909,9 @@ class RegressionDialog(ToolDialog):
                     break
         except tk.TclError:
             return False
+        finally:
+            self._hold_fit = False
+        self.fit_body()
         try:
             self.after_idle(self.keep_on_screen)
         except tk.TclError:
@@ -16285,6 +16475,29 @@ def scale_style_document(document, factor):
     return document
 
 
+class OpacityCeiling:
+    """An `agg_filter`: no point of an artist more opaque than `alpha`.
+
+    A smooth colour surface (`shading="gouraud"`) is drawn as triangles
+    whose antialiased edges overlap; where the cells are smaller than a
+    point - a measured 512 x 512 grid, an SHG d-scan trace - every point
+    is covered several times, the opacity piles up, and an opacity of 0.2
+    looked as solid as 1.0 (only the colour bar grew paler).  The picture
+    of the artist (plain, not premultiplied RGBA) keeps its colours; its
+    opacity is cut at `alpha`, which is what each point would have had
+    if it had been painted once.  matplotlib applies no filter in a PDF or
+    an SVG - and draws such a surface opaque there - so the surface is
+    rasterized as well, and the filter works on that picture.
+    """
+
+    def __init__(self, alpha):
+        self.alpha = float(alpha)
+
+    def __call__(self, image, dpi):
+        image[..., 3] = np.minimum(image[..., 3], self.alpha)
+        return image, 0, 0
+
+
 def mesh_hit(mesh, event):
     """Is the pointer on a QuadMesh?  (hit, details), as `contains` answers.
 
@@ -20179,6 +20392,12 @@ class PlotWindow(tk.Toplevel):
                         *where, shading="gouraud" if plan["smooth"]
                         else "flat", cmap=plan["cmap"], norm=norm,
                         alpha=plan["alpha"], zorder=base - 0.3, **edge)
+                if plan["smooth"] and plan["alpha"] < 1.0:
+                    # smooth cells overlap where they meet: see the class.
+                    # A PDF or SVG would draw them opaque (matplotlib writes
+                    # no opacity for them there), so they go in as a picture
+                    main.set_agg_filter(OpacityCeiling(plan["alpha"]))
+                    main.set_rasterized(True)
                 artists.append(main)
             else:
                 lines = None
@@ -22964,6 +23183,16 @@ class PlotWindow(tk.Toplevel):
                        f"shading={lit(shading)}, {colours}, "
                        f"alpha={exact(plan['alpha'])}, {edge}, "
                        f"zorder={z_low})")
+            if plan["smooth"] and plan["alpha"] < 1.0:
+                out += [
+                    "# smooth cells overlap where they meet, and the "
+                    "opacity would pile up there:",
+                    "# no point of the surface more opaque than its opacity",
+                    f"{main}.set_agg_filter(lambda image, dpi: (np.dstack("
+                    f"(image[..., :3], np.minimum(image[..., 3], "
+                    f"{exact(plan['alpha'])}))), 0, 0))",
+                    "# a PDF or an SVG would draw it opaque: a picture there",
+                    f"{main}.set_rasterized(True)"]
         else:
             levels = "[" + ", ".join(exact(one) for one in plan["levels"]) + "]"
             out.append(f"levels_{tag} = {levels}")
@@ -29817,7 +30046,7 @@ class PlotWindow(tk.Toplevel):
             try:
                 if dialog.winfo_exists():
                     spot = (dialog.winfo_rootx(),
-                            dialog.winfo_rooty() - TITLE_BAR)
+                            dialog.winfo_rooty() - title_bar(dialog))
                     dialog.close(give_focus=False)
             except tk.TclError:
                 spot = None
@@ -29888,7 +30117,7 @@ class PlotWindow(tk.Toplevel):
             self.apply_axis(which, cfg)
 
         return self._show_dialog(f"label-{which}", lambda: TextStyleDialog(
-            self, f"{AXIS_NAMES.get(which, which.upper())} label",
+            self, f"{axis_name(which, self.ax3d is not None)} label",
             self.axis_label(which),
             self.axis_cfg[which]["label_size"], apply,
             color=self.axis_cfg[which]["label_color"],
@@ -29978,7 +30207,7 @@ It also answers a few questions on the command line:
 
 ## Version
 
-This is **APlot 1.10.1 (2026-12-08)**.  The number is written in one place
+This is **APlot 1.10.2 (2026-12-09)**.  The number is written in one place
 only, `APP_VERSION` near the top of `aplot.py` (with `APP_VERSION_DATE`
 beside it); the About window, `python3 aplot.py --version`, APlot.app on a
 Mac and every saved `.aplt` file (`application_version` in
@@ -30150,9 +30379,9 @@ Installing them:
   (once) - or in Terminal `xattr -dr com.apple.quarantine
   /Applications/APlot.app`.  "Read me first.txt" in the disk image says
   this, and the Quick Look extensions are in it as an optional `.zip`.
-* **.deb**: `sudo apt install ./aplot_1.10.1_amd64.deb` (a double click
+* **.deb**: `sudo apt install ./aplot_1.10.2_amd64.deb` (a double click
   opens it in the software installer too).  **.rpm**: `sudo dnf install
-  ./aplot-1.10.1-1.x86_64.rpm` (openSUSE: `sudo zypper install
+  ./aplot-1.10.2-1.x86_64.rpm` (openSUSE: `sudo zypper install
   --allow-unsigned-rpm ...`).  APlot is then in the applications menu,
   `aplot` starts it in a terminal, and the graph files have their icon and
   picture; it lives in `/usr/lib/aplot`, and even the thumbnailer runs on
@@ -30216,8 +30445,8 @@ updated with the newest `aplot.py` of the `main` branch, as always.
   the `.rpm` on Fedora and the `.msi` on Windows and tests each, and only
   then publishes the release with every package at once:
 
-        git tag -a v1.10.1 -m "APlot 1.10.1"
-        git push origin v1.10.1
+        git tag -a v1.10.2 -m "APlot 1.10.2"
+        git push origin v1.10.2
 
   (`Actions > Packages > Run workflow` builds and tests everything without
   a release; the packages are then downloads of that run.)  The releases
@@ -33320,6 +33549,9 @@ perfectly possible.  The legend always mirrors what the curve looks like.
 One window with five tabs: **Title and fonts**, **X axis**, **Left Y
 axis**, **Right Y axis** and **Frame and origin**.  All of them are always
 there - the right hand page too, even while no curve is drawn against it.
+A surface in space (`3D Surface`, `3D Wireframe`) has three axes and no
+left or right side: its tabs are **X axis**, **Y axis** and **Z axis**,
+with no page for a right Y axis.
 
 The first page, **Title and fonts**, is exactly the window that
 `Plot > Title and fonts...` opens: the title with its font, colour and
@@ -34106,6 +34338,7 @@ The numbers follow Semantic Versioning, `MAJOR.MINOR.PATCH` - see
 
 | Version | Date | What changed |
 | --- | --- | --- |
+| 1.10.2 | 2026-12-09 | **Property windows fit a 1280 x 800 screen**: `Curve properties` of ten of the fifteen plot styles (up to 970 points tall for a surface in space), `Axes properties` and the settings were taller than such a screen, and their buttons were out of reach below its edge.  Now the buttons of every property window stay at its bottom, and what is above them scrolls - with a scroll bar, the wheel and `Tab`, which brings the field it goes to into view - as soon as the whole window would not fit the screen; a window that fits looks as before.  In `Regression` the lists of parameters and of results still give up rows first.  **The opacity of a smooth colour surface**: with `Shading` set to `Smooth (colours blended)`, lowering `Opacity` made only the colour bar paler - a measured 512 x 512 grid (an SHG d-scan trace) stayed as solid as before, because its cells are smaller than a point of the screen and the edges of their smooth triangles, laid over each other, piled the opacity up again.  Such a surface now has the opacity that is set, on the screen, in the saved PNG, PDF and SVG (where matplotlib drew it opaque before; it goes into them as a picture now, which also makes the SVG of such a grid a few hundred kB instead of more than a gigabyte) and in the exported matplotlib program.  **Windows placed right on Linux**: the curve window that takes the place of another one (`Curve properties`, a curve chosen at its top) moved 7 points lower each time under GNOME, and a property window opened beside a diagram was not level with it - APlot took every title bar for 30 points tall, GNOME draws 37.  The title bar is now measured on the screen.  **The axes of a surface in space are named as they are**: `Axes properties` of a `3D Surface` or a `3D Wireframe` showed a `Left Y axis` and a `Right Y axis` page, although such a graph has three axes and no left or right side; its tabs are now `X axis`, `Y axis` and `Z axis` (with `Title and fonts` and `Frame and origin`), the direction box offers `No Y axis`, and the messages and the label window of the Y axis say `Y axis` as well.  **Fixes on macOS**: a script that had a pyplot figure in a Tk window - made and closed before `aplot.Graph` - no longer hangs while the graph is made; `Lowest Z` typed equal to `Highest Z` no longer leaves an empty colour bar behind; a field reached with `Tab` in a list that scrolls is shown whole, not cut by half a row; the manual shows the icon of APlot at its top. |
 | 1.10.1 | 2026-12-08 | **A big colour surface answers at once**: a measured 512 x 512 grid (an SHG d-scan trace, 262 144 points) took a third of a second for every test of what lies under the pointer - at every move of the mouse over the graph, and four or five times for one double click - and its first click another second; the surface is now found by the box of its cells (the same answer, in a hundredth of the time), and `Curve properties` opens in under half a second.  **Typing in `Curve properties` keeps up**: every key of the legend text drew the surface again eight times (once for every group of settings the window sends, changed or not) and then the whole diagram; a setting that did not change is not drawn again any more, and the legend text, the label of the colour bar and `Lowest Z` / `Highest Z` are drawn when the typing pauses, so the field shows every key at once.  **A colour bar begins and ends on a major tick**: an end of the colour scale that follows the data is rounded out to the next tick, as the range of an axis is (`0` ... `25000` instead of `-65` ... `20254`), on a step of 1, 2, 2.5 or 5 that the bar keeps for its ticks; on a logarithmic scale it goes to the next power of ten.  The fields of the `Colour bar` window show these ends.  **A logarithmic colour bar keeps its minor ticks**: with `Lowest Z` typed one decade lower (1e-5 instead of the 2e-5 of the data) matplotlib wrote only every other power and dropped the minor ticks altogether; up to ten decades every power is now written, with the eight minor ticks between, whatever range is typed - in the diagram and in the exported matplotlib program.  **The colour of the label of a colour bar** is chosen in the `Colour bar` window (`Label colour`) and in `Curve properties` beside `Colour bar label`; the two windows show the same colour, it is saved with the graph and written into the exported program.  **A script may draw with `matplotlib.pyplot` before `aplot.Graph`**: importing `aplot` chose the Tk backend of matplotlib for the whole script, so a script that had asked for `Agg` drew its pyplot figures in Tk windows of their own after all, and the hidden drawing session of `Graph` - started after one of those had been made and closed - never finished starting and the script hung.  APlot draws its diagrams without pyplot and now chooses the backend only when it runs as the program itself: a script keeps the backend it chose, and the order of its pyplot and APlot figures no longer matters.  A pyplot figure still open in a Tk window when `Graph` starts is named in the error, with how to close it.  **Markers are no longer cut by the frame**: rounded out to the ticks, the automatic range often ended exactly on the first or the last point, and the frame cut its marker in half (in a corner, to a quarter).  The range now takes in the markers as they are drawn, whatever their size: such an end moves out to the next tick (points 0 ... 10 give -2 ... 12), on a logarithmic axis to the next power.  A curve without markers, points clear of the ends and a range typed in are left as they were. |
 | 1.10.0 | 2026-11-30 | **Sorting the rows with two buttons**: in the first row of the toolbar, after the column tools, `Sort increasing` (an arrow down beside `1` over `9`) and `Sort decreasing` (`9` over `1`) put the rows in order - also in the right click menu of a cell.  One cell selected sorts the whole sheet by the X column; a block of several rows sorts only those rows, by the column of the block (whole rows: by X).  Whole rows move, so X keeps its Y values; numbers come first, then words, and empty cells stay at the bottom both ways.  Formulas, left out values and colours go with their rows, and the references of the formulas follow the values they read (`=A3*2` moved to row 5 becomes `=A5*2`).  One `Undo` step takes a sort back.  **`Sort Ascending / Descending` of a column heading fixed**: a column with many words or empty cells put the empty rows at the top, the formulas kept reading their old rows, and a sort took two `Undo` steps; it now sorts as the buttons do.  **The paint bucket and the `#` button changed places**: the bucket stands under `Add row`, the `#` button right of it. |
 | 1.9.5 | 2026-11-30 | **The left Y scale on both sides of the plot area**: as the X column may tick `x_B` and `x_T`, a Y column may now tick `y_L` and `y_R` together - the curve is drawn against the left scale, and that scale is drawn on the right side as well (tick marks and numbers on both sides, the label on the left).  Each of the two boxes is a switch of its own now, as on the X column: ticking `y_R` no longer clears `y_L`, so a curve is moved to the right scale by ticking `y_R` and unticking `y_L`.  A curve with `y_R` alone keeps a scale of its own, and then the right side is that scale's.  `No frame` draws both vertical lines, a double click on the right numbers opens the `Left Y axis` page, and the exported matplotlib program, the `.aplt` file, `Undo` and sheets drawn together keep it.  **At most 50 ticks from an interval, and said so**: the limit of 1.9.4 is 50 major ticks instead of 1000 (an hour on a day, 25 ticks, still fits).  An interval beyond it is not used - the axis chooses its own ticks - and the line under the interval box turns red and says so while it is typed (`Interval 0.1 would give 241 ticks on this range - automatic ticks are used`); after `Apply` the message line of the diagram says it too. |

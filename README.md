@@ -35,7 +35,7 @@ It also answers a few questions on the command line:
 
 ## Version
 
-This is **APlot 1.10.1 (2026-12-08)**.  The number is written in one place
+This is **APlot 1.10.2 (2026-12-09)**.  The number is written in one place
 only, `APP_VERSION` near the top of `aplot.py` (with `APP_VERSION_DATE`
 beside it); the About window, `python3 aplot.py --version`, APlot.app on a
 Mac and every saved `.aplt` file (`application_version` in
@@ -207,9 +207,9 @@ Installing them:
   (once) - or in Terminal `xattr -dr com.apple.quarantine
   /Applications/APlot.app`.  "Read me first.txt" in the disk image says
   this, and the Quick Look extensions are in it as an optional `.zip`.
-* **.deb**: `sudo apt install ./aplot_1.10.1_amd64.deb` (a double click
+* **.deb**: `sudo apt install ./aplot_1.10.2_amd64.deb` (a double click
   opens it in the software installer too).  **.rpm**: `sudo dnf install
-  ./aplot-1.10.1-1.x86_64.rpm` (openSUSE: `sudo zypper install
+  ./aplot-1.10.2-1.x86_64.rpm` (openSUSE: `sudo zypper install
   --allow-unsigned-rpm ...`).  APlot is then in the applications menu,
   `aplot` starts it in a terminal, and the graph files have their icon and
   picture; it lives in `/usr/lib/aplot`, and even the thumbnailer runs on
@@ -273,8 +273,8 @@ updated with the newest `aplot.py` of the `main` branch, as always.
   the `.rpm` on Fedora and the `.msi` on Windows and tests each, and only
   then publishes the release with every package at once:
 
-        git tag -a v1.10.1 -m "APlot 1.10.1"
-        git push origin v1.10.1
+        git tag -a v1.10.2 -m "APlot 1.10.2"
+        git push origin v1.10.2
 
   (`Actions > Packages > Run workflow` builds and tests everything without
   a release; the packages are then downloads of that run.)  The releases
@@ -3377,6 +3377,9 @@ perfectly possible.  The legend always mirrors what the curve looks like.
 One window with five tabs: **Title and fonts**, **X axis**, **Left Y
 axis**, **Right Y axis** and **Frame and origin**.  All of them are always
 there - the right hand page too, even while no curve is drawn against it.
+A surface in space (`3D Surface`, `3D Wireframe`) has three axes and no
+left or right side: its tabs are **X axis**, **Y axis** and **Z axis**,
+with no page for a right Y axis.
 
 The first page, **Title and fonts**, is exactly the window that
 `Plot > Title and fonts...` opens: the title with its font, colour and
