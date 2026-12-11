@@ -836,6 +836,10 @@ BAR_KEEP = ("bar_box", "bar_label", "bar_label_size", "bar_label_color",
 # the name its drag goes by
 BAR_LABEL_DRAG = "barlabel"
 RENAME_DELAY = 1500         # milliseconds allowed between the two clicks
+# a double click as Tk counts one: the second press within this time ...
+DOUBLE_CLICK_MS = 500
+# ... and no farther than this from the first one (screen pixels)
+DOUBLE_CLICK_SLOP = 6
 # a diagram window that has been activated takes the keyboard this many
 # milliseconds later, when the system has settled which window is in front;
 # and not within FOCUS_CLAIM_GAP seconds after another window took it so
@@ -1760,6 +1764,7 @@ def use_font_family(name):
     if family is None:
         return None
     matplotlib.rcParams["font.family"] = [family]
+    matplotlib.rcParams.update(math_font_rc(family))
     return family
 
 
@@ -4001,6 +4006,26 @@ class ColorSwatch(ttk.Frame):
         cls._recent_colors.insert(0, hex_val)
         del cls._recent_colors[cls._max_recent:]
 
+    @staticmethod
+    def _destroy_popup(popup):
+        """Destroy a popover and give the grab back to whoever had it."""
+        previous = getattr(popup, "_previous_grab", None)
+        for job in getattr(popup, "_jobs", ()):
+            try:
+                popup.after_cancel(job)
+            except (tk.TclError, ValueError):
+                pass
+        try:
+            if popup is not None and popup.winfo_exists():
+                popup.destroy()
+        except tk.TclError:
+            pass
+        try:
+            if previous is not None and previous.winfo_exists():
+                previous.grab_set()
+        except (tk.TclError, AttributeError):
+            pass
+
     @classmethod
     def close_any_popover(cls):
         """Dismiss whichever quick-swatch popover is currently open."""
@@ -4013,11 +4038,7 @@ class ColorSwatch(ttk.Frame):
             owner._popover = None
         except Exception:
             pass
-        try:
-            if popup is not None and popup.winfo_exists():
-                popup.destroy()
-        except tk.TclError:
-            pass
+        cls._destroy_popup(popup)
 
     def close_popover(self):
         """Close this swatch's popover if it is open."""
@@ -4026,11 +4047,7 @@ class ColorSwatch(ttk.Frame):
         if (ColorSwatch._open_popover is not None
                 and ColorSwatch._open_popover[0] is self):
             ColorSwatch._open_popover = None
-        try:
-            if popup is not None and popup.winfo_exists():
-                popup.destroy()
-        except tk.TclError:
-            pass
+        self._destroy_popup(popup)
 
     @property
     def color(self):
@@ -4253,30 +4270,72 @@ class ColorSwatch(ttk.Frame):
                 except tk.TclError:
                     self.close_popover()
             try:
-                popup.after(90, _later)
+                popup._jobs.append(popup.after(90, _later))
             except tk.TclError:
                 pass
 
+        # the timers of the popover are cancelled with it: a timer left
+        # behind could reach a callback of the next popover that Tk has
+        # given the same name to
+        popup._jobs = []
+
+        def cancel_jobs(event):
+            if event.widget is popup:        # also when its window goes
+                for job in popup._jobs:
+                    try:
+                        popup.after_cancel(job)
+                    except (tk.TclError, ValueError):
+                        pass
+
+        popup.bind("<Destroy>", cancel_jobs, add="+")
         self._popover = popup
         ColorSwatch._open_popover = (self, popup)
+
+        def outside_click(event):
+            # a click anywhere else in the program closes the popover - a
+            # click on a label or the empty part of a window moves no
+            # keyboard focus, so the focus test alone would keep it open
+            try:
+                if self._popover is not popup or not popup.winfo_exists():
+                    return None
+                px, py = popup.winfo_rootx(), popup.winfo_rooty()
+                inside = (px <= event.x_root < px + popup.winfo_width()
+                          and py <= event.y_root < py + popup.winfo_height())
+            except tk.TclError:
+                return None
+            if not inside:
+                self.close_popover()
+                return "break"
+            return None
+
+        popup.bind("<ButtonPress>", outside_click, add="+")
 
         def _arm_focus():
             try:
                 if self._popover is popup and popup.winfo_exists():
+                    if sys.platform != "darwin":
+                        # the frameless popover sees the clicks outside it
+                        # (on a Mac it is a window of its own with a close box);
+                        # a window that had the grab gets it back on closing
+                        try:
+                            popup._previous_grab = popup.grab_current()
+                            popup.grab_set()
+                        except tk.TclError:
+                            pass
                     popup.focus_set()
-                    popup.after(
+                    popup._jobs.append(popup.after(
                         180,
                         lambda: (
                             self._popover is popup
                             and popup.winfo_exists()
                             and popup.bind("<FocusOut>", check_focus_out)
                         ),
-                    )
+                    ))
             except tk.TclError:
                 pass
 
         try:
-            popup.after_idle(_arm_focus)
+            popup._jobs.append(popup.after_idle(_arm_focus))
         except tk.TclError:
             pass
         return popup
@@ -4372,8 +4431,25 @@ def symbol_description(ch):
     return f"{ch}  {nice}"
 
 
+def clamp_text_selection(widget):
+    """Keep the selection of a tk.Text off its invisible last newline.
+
+    Select-all and a triple click select up to `end`, one character past
+    the text (the newline Tk always keeps at the end); counted as text it
+    would run past the last letter.
+    """
+    if not isinstance(widget, tk.Text):
+        return
+    try:
+        if widget.tag_ranges("sel") and widget.compare("sel.last", ">", "end-1c"):
+            widget.tag_remove("sel", "end-1c", "end")
+    except tk.TclError:
+        pass
+
+
 def insert_into_text_widget(widget, text, on_change=None):
     """Insert `text` at the cursor (replacing any selection) in Entry or Text."""
+    clamp_text_selection(widget)
     if widget is None:
         return False
     try:
@@ -4383,8 +4459,10 @@ def insert_into_text_widget(widget, text, on_change=None):
         return False
     try:
         if isinstance(widget, tk.Text):
-            try:
+            try:              # the text takes the place of the selection
+                first = widget.index("sel.first")
                 widget.delete("sel.first", "sel.last")
+                widget.mark_set("insert", first)
             except tk.TclError:
                 pass
             widget.insert("insert", text)
@@ -4408,6 +4486,7 @@ def wrap_script_in_widget(widget, kind="sup", on_change=None):
     With no selection, inserts '$^{}$' or '$_{}$' and places the cursor inside
     the braces so the user can type immediately.
     """
+    clamp_text_selection(widget)
     if widget is None:
         return False
     try:
@@ -4419,9 +4498,11 @@ def wrap_script_in_widget(widget, kind="sup", on_change=None):
     try:
         if isinstance(widget, tk.Text):
             sel = ""
-            try:
+            try:              # wrapped where the selection was
+                first = widget.index("sel.first")
                 sel = widget.get("sel.first", "sel.last")
                 widget.delete("sel.first", "sel.last")
+                widget.mark_set("insert", first)
             except tk.TclError:
                 sel = ""
             if sel:
@@ -4457,13 +4538,761 @@ def wrap_script_in_widget(widget, kind="sup", on_change=None):
     return True
 
 
+# -- bold and italic for a part of a text ---------------------------------------
+# matplotlib draws a text in one font; a part of it can only be set off with
+# its mathtext: $\mathbf{...}$ (bold), $\mathit{...}$ (italic) and
+# $\mathbfit{...}$ (both), which math_font_rc() draws in the font of the text
+STYLE_COMMANDS = {(True, False): "mathbf", (False, True): "mathit",
+                  (True, True): "mathbfit"}
+_STYLE_OF_COMMAND = {name: style for style, name in STYLE_COMMANDS.items()}
+_STYLED_RUN = re.compile(
+    r"\$\\(mathbfit|mathbf|mathit)\{((?:[^{}\\$]|\\[ %_{}$&]|\{-\})*)\}\$")
+# written as they are in mathtext, the other way round when read back
+_MATH_ESCAPES = {" ": "\\ ", "%": "\\%", "_": "\\_", "{": "\\{", "}": "\\}",
+                 "$": "\\$", "-": "{-}"}
+# characters mathtext cannot draw as themselves in a styled part: they stay
+# plain, between two styled parts
+UNSTYLABLE = set("\"#'\\^~`\n")
+
+
+def _unescape_math(inner):
+    """The characters a styled run stands for, each with its place in `inner`."""
+    out, i = [], 0
+    while i < len(inner):
+        if inner.startswith("{-}", i):
+            out.append(("-", i, i + 3))
+            i += 3
+        elif inner[i] == "\\" and i + 1 < len(inner):
+            out.append((inner[i + 1], i, i + 2))
+            i += 2
+        else:
+            out.append((inner[i], i, i + 1))
+            i += 1
+    return out
+
+
+def _styled_chars(text):
+    """`text` as a list of characters with their bold and italic.
+
+    Each entry is [char, bold, italic, raw_start, raw_end]; a mathtext part
+    that is not a plain bold / italic run (an exponent, a Greek letter
+    written as \\alpha...) is one entry with char None - it cannot be styled.
+    """
+    chars, i = [], 0
+    while i < len(text):
+        if text.startswith("\\$", i):          # a dollar sign written as text
+            chars.append(["$", False, False, i, i + 2])
+            i += 2
+            continue
+        if text[i] == "$":
+            run = _STYLED_RUN.match(text, i)
+            if run:
+                bold, italic = _STYLE_OF_COMMAND[run.group(1)]
+                base = run.start(2)
+                for ch, a, b in _unescape_math(run.group(2)):
+                    chars.append([ch, bold, italic, base + a, base + b])
+                i = run.end()
+                continue
+            end = i + 1
+            while end < len(text) and (text[end] != "$" or text[end - 1] == "\\"):
+                end += 1
+            if end >= len(text):              # no closing $: plain text
+                chars.append(["$", False, False, i, i + 1])
+                i += 1
+                continue
+            chars.append([None, False, False, i, end + 1])
+            i = end + 1
+            continue
+        chars.append([text[i], False, False, i, i + 1])
+        i += 1
+    return chars
+
+
+def _write_styled(chars):
+    """The text of `chars`, and where each of them went in it."""
+    out, places = [], [None] * len(chars)
+    pos, k = 0, 0
+    # whether what is written for a character starts with a $ - looked at
+    # from the end, as a backslash in front of one is written as mathtext too
+    opens_math = [False] * (len(chars) + 1)
+    for j in range(len(chars) - 1, -1, -1):
+        ch, bold, italic = chars[j][:3]
+        if ch is None:
+            opens_math[j] = True
+        elif ch == "\\":
+            opens_math[j] = opens_math[j + 1]
+        else:
+            opens_math[j] = (bool(bold or italic) and ch != " "
+                             and ch not in UNSTYLABLE)
+
+    def emit(piece):
+        nonlocal pos
+        out.append(piece)
+        pos += len(piece)
+
+    while k < len(chars):
+        ch, bold, italic = chars[k][:3]
+        if ch is None or not (bold or italic) or ch in UNSTYLABLE or ch == " ":
+            start = pos
+            if ch is None:
+                emit(chars[k][5])
+            elif ch == "$":
+                emit("\\$")
+            elif ch == "\\" and opens_math[k]:
+                # a backslash just before a $ would turn it into a plain $
+                emit("$\\backslash$")
+            else:
+                emit(ch)
+            places[k] = (start, pos)
+            k += 1
+            continue
+        # a run of characters of the same style (spaces inside it belong to it)
+        end = k
+        while end + 1 < len(chars):
+            nxt = chars[end + 1]
+            if (nxt[0] is None or nxt[0] in UNSTYLABLE
+                    or (nxt[0] != " " and (nxt[1], nxt[2]) != (bold, italic))):
+                break
+            end += 1
+        while chars[end][0] == " ":             # a space at its end stays out
+            end -= 1
+        head = "$\\%s{" % STYLE_COMMANDS[(bold, italic)]
+        run_start = pos
+        emit(head)
+        for j in range(k, end + 1):
+            start = pos
+            emit(_MATH_ESCAPES.get(chars[j][0], chars[j][0]))
+            places[j] = (start, pos)
+        emit("}$")
+        places[k] = (run_start, places[k][1])
+        places[end] = (places[end][0], pos)
+        k = end + 1
+    return "".join(out), places
+
+
+def restyle_text(text, first, last, bold=False, italic=False):
+    """Make the part first:last of `text` bold and / or italic - or plain again.
+
+    `bold` and `italic` toggle, the way B and I of a word processor do: when
+    every letter of the part already is bold, the part becomes plain, when
+    any of them is not, all of them become bold.  The answer is the new text
+    and the place of the part in it, or None when nothing could be styled.
+    """
+    chars = _styled_chars(text)
+    for one in chars:                         # the raw text of the unstylable
+        one.append(text[one[3]:one[4]] if one[0] is None else None)
+    picked = [k for k, one in enumerate(chars)
+              if one[3] < last and one[4] > first]
+    letters = [k for k in picked
+               if chars[k][0] is not None and chars[k][0] not in UNSTYLABLE
+               and chars[k][0] != " "]
+    if not letters:
+        return None
+    if bold:
+        value = not all(chars[k][1] for k in letters)
+        for k in letters:
+            chars[k][1] = value
+    if italic:
+        value = not all(chars[k][2] for k in letters)
+        for k in letters:
+            chars[k][2] = value
+    new, places = _write_styled(chars)
+    return new, places[picked[0]][0], places[picked[-1]][1]
+
+
+def plain_text(markup):
+    """`markup` with its bold / italic parts written as plain letters.
+
+    For window titles and lists, which show a text in a single font.
+    """
+    markup = str(markup or "")
+    if "$" not in markup:
+        return markup
+    return "".join(one[0] if one[0] is not None else markup[one[3]:one[4]]
+                   for one in _styled_chars(markup))
+
+
+def _plain_letter(ch):
+    """A character that B / I can change (not a space, not a formula)."""
+    return ch is not None and ch not in UNSTYLABLE and ch != " "
+
+
+# -- a text field that shows bold and italic parts as they are drawn -----------
+# The field holds the text; bold and italic parts are shown in a bold or
+# italic font (Tk tags), and only when the text is read out are they written
+# as $\mathbf{...}$ / $\mathit{...}$ / $\mathbfit{...}$.  Anything typed by
+# hand - a $\mathbf{...}$, an exponent $^{2}$, $\alpha$ - stays as it is
+# written and works as before.
+RICH_TAGS = {(True, False): "rich_b", (False, True): "rich_i",
+             (True, True): "rich_bi"}
+RICH_POST_TAG = "AplotRichPost"
+RICH_FIELD_MAX_LINES = 6      # a text field of a property window grows to this
+
+
+def is_rich_field(widget):
+    return isinstance(widget, tk.Text) and bool(getattr(widget, "rich", False))
+
+
+def rich_refresh_fonts(widget):
+    """Give the bold / italic tags fonts made from the font of the field."""
+    try:
+        base = tkfont.Font(font=widget.cget("font"))
+        actual = base.actual()
+    except tk.TclError:
+        return
+    fonts = {}
+    for (bold, italic), tag in RICH_TAGS.items():
+        spec = dict(actual)
+        if bold:
+            spec["weight"] = "bold"
+        if italic:
+            spec["slant"] = "italic"
+        try:
+            fonts[tag] = tkfont.Font(**spec)
+            widget.tag_configure(tag, font=fonts[tag])
+        except tk.TclError:
+            continue
+    widget._rich_fonts = fonts         # kept, or Tk forgets them
+    widget._rich_base_font = base
+
+
+def make_rich(widget):
+    """Turn a tk.Text into a field that shows bold and italic parts."""
+    widget.rich = True
+    widget._typing_style = None
+    rich_refresh_fonts(widget)
+    tags = list(widget.bindtags())
+    if RICH_POST_TAG not in tags:
+        place = tags.index("Text") + 1 if "Text" in tags else 1
+        tags.insert(place, RICH_POST_TAG)
+        widget.bindtags(tuple(tags))
+    widget.bind("<KeyPress>", _rich_before_key, add="+")
+    widget.bind("<ButtonPress>", _rich_forget_typing_style, add="+")
+    try:
+        widget.bind_class(RICH_POST_TAG, "<KeyPress>", _rich_after_key)
+    except tk.TclError:
+        pass
+    return widget
+
+
+def _rich_offset(widget, index):
+    return len(widget.get("1.0", index))
+
+
+def rich_styles(widget):
+    """The text the field shows, and (bold, italic) of each of its characters."""
+    try:
+        text = widget.get("1.0", "end-1c")
+    except tk.TclError:
+        return "", []
+    styles = [(False, False)] * len(text)
+    for style, tag in RICH_TAGS.items():
+        ranges = widget.tag_ranges(tag)
+        for start, end in zip(ranges[0::2], ranges[1::2]):
+            a, b = _rich_offset(widget, start), _rich_offset(widget, end)
+            for k in range(a, min(b, len(text))):
+                styles[k] = style
+    return text, styles
+
+
+def _rich_apply(widget, styles, first, last):
+    """Tag the characters first:last with the styles given for them."""
+    for tag in RICH_TAGS.values():
+        widget.tag_remove(tag, f"1.0+{first}c", f"1.0+{last}c")
+    k = first
+    while k < last:
+        style = styles[k]
+        end = k
+        while end < last and styles[end] == style:
+            end += 1
+        if style in RICH_TAGS:
+            widget.tag_add(RICH_TAGS[style], f"1.0+{k}c", f"1.0+{end}c")
+        k = end
+
+
+def rich_load(widget, markup):
+    """Show `markup` in the field: styled runs in their font, the rest as written."""
+    widget.delete("1.0", "end")
+    markup = str(markup or "")
+    pieces = []
+    for one in _styled_chars(markup):
+        ch, bold, italic, a, b = one[:5]
+        if ch is not None and (bold or italic):
+            pieces.append((ch, RICH_TAGS[(bold, italic)]))
+        else:
+            pieces.append((markup[a:b], None))
+    # one insert for each run of the same tag
+    k = 0
+    while k < len(pieces):
+        tag = pieces[k][1]
+        end = k
+        while end < len(pieces) and pieces[end][1] == tag:
+            end += 1
+        chunk = "".join(piece for piece, _tag in pieces[k:end])
+        if tag:
+            widget.insert("end-1c", chunk, (tag,))
+        else:
+            widget.insert("end-1c", chunk)
+        k = end
+
+
+def rich_dump(widget):
+    """The text of the field, with its bold and italic parts written as mathtext."""
+    text, styles = rich_styles(widget)
+    if not any(bold or italic for bold, italic in styles):
+        return text                    # exactly as typed
+    chars = []
+    k = 0
+    while k < len(text):
+        style = styles[k]
+        end = k
+        while end < len(text) and styles[end] == style:
+            end += 1
+        segment = text[k:end]
+        for one in _styled_chars(segment):
+            ch, bold, italic, a, b = one[:5]
+            if ch is None:
+                chars.append([None, False, False, 0, 0, segment[a:b]])
+            else:
+                chars.append([ch, bold or style[0], italic or style[1], 0, 0, None])
+        k = end
+    return _write_styled(chars)[0]
+
+
+def _rich_selection(widget):
+    clamp_text_selection(widget)
+    try:
+        if not widget.tag_ranges("sel"):
+            return None
+        first = _rich_offset(widget, "sel.first")
+        last = _rich_offset(widget, "sel.last")
+    except tk.TclError:
+        return None
+    return (first, last) if last > first else None
+
+
+def _rich_letters(text, styles, first, last):
+    return [k for k in range(first, last) if _plain_letter(text[k])
+            and text[k] != "\n"]
+
+
+def rich_selection_style(widget):
+    span = _rich_selection(widget)
+    if span is None:
+        style = getattr(widget, "_typing_style", None)
+        return style
+    text, styles = rich_styles(widget)
+    letters = _rich_letters(text, styles, *span)
+    if not letters:
+        return None
+    return (all(styles[k][0] for k in letters), all(styles[k][1] for k in letters))
+
+
+def rich_toggle(widget, bold=False, italic=False):
+    """B / I in a rich field: the selected part, or what is typed next."""
+    span = _rich_selection(widget)
+    text, styles = rich_styles(widget)
+    if span is None:
+        # nothing selected: the letters typed from here on, as in a word
+        # processor (the style of the letter before the cursor to start with)
+        current = widget._typing_style
+        if current is None:
+            try:
+                at = _rich_offset(widget, "insert")
+            except tk.TclError:
+                at = 0
+            current = styles[at - 1] if 0 < at <= len(styles) else (False, False)
+        widget._typing_style = (current[0] ^ bool(bold), current[1] ^ bool(italic))
+        return True
+    first, last = span
+    letters = _rich_letters(text, styles, first, last)
+    if not letters:
+        return False
+    styles = list(styles)
+    if bold:
+        value = not all(styles[k][0] for k in letters)
+        for k in range(first, last):
+            styles[k] = (value, styles[k][1])
+    if italic:
+        value = not all(styles[k][1] for k in letters)
+        for k in range(first, last):
+            styles[k] = (styles[k][0], value)
+    _rich_apply(widget, styles, first, last)
+    return True
+
+
+def rich_style_inserted(widget, first, last):
+    """Letters just put in at first:last take the style being typed."""
+    if last <= first:
+        return
+    text, styles = rich_styles(widget)
+    style = widget._typing_style
+    if style is None:            # go on in the style of the letter before
+        style = styles[first - 1] if first > 0 and text[first - 1] != "\n" \
+            else (False, False)
+    _rich_apply(widget, [style] * len(text) if len(text) else [],
+                first, min(last, len(text)))
+
+
+def _rich_before_key(event):
+    widget = event.widget
+    try:
+        widget._rich_before = (_rich_offset(widget, "insert"),
+                               len(widget.get("1.0", "end-1c")))
+    except tk.TclError:
+        widget._rich_before = None
+
+
+def _rich_after_key(event):
+    widget = event.widget
+    before = getattr(widget, "_rich_before", None)
+    widget._rich_before = None
+    if before is None or not is_rich_field(widget):
+        return
+    try:
+        at = _rich_offset(widget, "insert")
+        size = len(widget.get("1.0", "end-1c"))
+    except tk.TclError:
+        return
+    grown = size - before[1]
+    if grown > 0 and at - grown >= 0:
+        rich_style_inserted(widget, at - grown, at)
+    elif grown == 0 and at != before[0]:
+        widget._typing_style = None      # the cursor was moved
+
+
+def _rich_forget_typing_style(event):
+    event.widget._typing_style = None
+
+
+def rich_line_widths(widget, base_font):
+    """How wide each line of the field is, drawn with its bold / italic parts."""
+    text, styles = rich_styles(widget)
+    fonts = getattr(widget, "_rich_fonts", {})
+    widths, line_w, k = [], 0, 0
+    while k <= len(text):
+        if k == len(text) or text[k] == "\n":
+            widths.append(line_w)
+            line_w = 0
+            k += 1
+            continue
+        style = styles[k]
+        end = k
+        while end < len(text) and text[end] != "\n" and styles[end] == style:
+            end += 1
+        font = fonts.get(RICH_TAGS.get(style), base_font) or base_font
+        line_w += font.measure(text[k:end])
+        k = end
+    return widths
+
+
+def selection_style(widget):
+    """(bold, italic) of every letter selected in a text field, or None."""
+    if is_rich_field(widget):
+        return rich_selection_style(widget)
+    span = _field_selection(widget)
+    if span is None:
+        return None
+    text, first, last = span
+    letters = [one for one in _styled_chars(text)
+               if one[3] < last and one[4] > first and _plain_letter(one[0])]
+    if not letters:
+        return None
+    return (all(one[1] for one in letters), all(one[2] for one in letters))
+
+
+def _field_selection(widget):
+    """(the whole text, start, end of the selection) of an Entry or a Text."""
+    clamp_text_selection(widget)
+    try:
+        if isinstance(widget, tk.Text):
+            if not widget.tag_ranges("sel"):
+                return None
+            text = widget.get("1.0", "end-1c")
+            first = len(widget.get("1.0", "sel.first"))
+            last = len(widget.get("1.0", "sel.last"))
+        else:
+            if not widget.selection_present():
+                return None
+            text = widget.get()
+            first, last = widget.index("sel.first"), widget.index("sel.last")
+    except (tk.TclError, AttributeError):
+        return None
+    return (text, first, last) if last > first else None
+
+
+def style_selection_in_widget(widget, bold=False, italic=False, on_change=None,
+                              typing=False):
+    """Toggle bold / italic on the selected part of a text field.
+
+    True when it was done, None when nothing is selected (the caller may then
+    style the whole text), False when the selection holds nothing to style.
+    In a rich field with nothing selected and `typing` set, the style of the
+    letters typed next is toggled instead.
+    """
+    if is_rich_field(widget):
+        if _rich_selection(widget) is None and not typing:
+            return None
+        done = rich_toggle(widget, bold=bold, italic=italic)
+        if done and on_change is not None:
+            on_change()
+        return done
+    span = _field_selection(widget)
+    if span is None:
+        return None
+    text, first, last = span
+    done = restyle_text(text, first, last, bold=bold, italic=italic)
+    if done is None:
+        return False
+    new, start, end = done
+    try:
+        if isinstance(widget, tk.Text):
+            try:
+                widget.edit_separator()        # one Undo step
+            except tk.TclError:
+                pass
+            widget.delete("1.0", "end-1c")
+            widget.insert("1.0", new)
+            widget.tag_remove("sel", "1.0", "end")
+            widget.tag_add("sel", f"1.0+{start}c", f"1.0+{end}c")
+            widget.mark_set("insert", f"1.0+{end}c")
+            try:
+                widget.edit_separator()
+            except tk.TclError:
+                pass
+            widget.see("insert")
+        else:
+            widget.delete(0, "end")
+            widget.insert(0, new)
+            widget.selection_range(start, end)
+            widget.icursor(end)
+        widget.focus_set()
+    except tk.TclError:
+        return False
+    if on_change is not None:
+        on_change()
+    return True
+
+
+def bind_style_keys(widget, on_change=None):
+    """Cmd/Ctrl+B and Cmd/Ctrl+I make the selected part bold / italic.
+
+    In a rich field with nothing selected they switch the style of what is
+    typed next, as in a word processor.
+    """
+    modifier = "Command" if sys.platform == "darwin" else "Control"
+
+    def handler(bold, italic):
+        def run(_event=None):
+            style_selection_in_widget(widget, bold=bold, italic=italic,
+                                      on_change=on_change, typing=True)
+            return "break"    # not the cursor move / tab of the plain widget
+        return run
+
+    for letter in ("b", "B"):
+        widget.bind(f"<{modifier}-{letter}>", handler(True, False), add="")
+    for letter in ("i", "I"):
+        widget.bind(f"<{modifier}-{letter}>", handler(False, True), add="")
+
+
+# -- x² and x₂ with the characters of Unicode ----------------------------------
+SUPERSCRIPT_CHARS = dict(zip(
+    "0123456789+-−=()niabcdefghjklmoprstuvwxyzABDEGHIJKLMNOPRTUVW",
+    "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁻⁼⁽⁾ⁿⁱᵃᵇᶜᵈᵉᶠᵍʰʲᵏˡᵐᵒᵖʳˢᵗᵘᵛʷˣʸᶻᴬᴮᴰᴱᴳᴴᴵᴶᴷᴸᴹᴺᴼᴾᴿᵀᵁⱽᵂ"))
+SUBSCRIPT_CHARS = dict(zip(
+    "0123456789+-−=()aeoxhklmnpstijruv",
+    "₀₁₂₃₄₅₆₇₈₉₊₋₋₌₍₎ₐₑₒₓₕₖₗₘₙₚₛₜᵢⱼᵣᵤᵥ"))
+_SCRIPT_BACK = {}
+for _table in (SUPERSCRIPT_CHARS, SUBSCRIPT_CHARS):
+    for _plain, _script in _table.items():
+        _SCRIPT_BACK.setdefault(_script, _plain)
+_SCRIPT_BACK["⁻"] = _SCRIPT_BACK["₋"] = "-"
+_GLYPHS = {}
+
+
+def font_has_glyphs(text, family=None):
+    """True when the font of the diagrams can draw every character of `text`."""
+    try:
+        from matplotlib import font_manager
+        from matplotlib.ft2font import FT2Font
+        family = family or matplotlib.rcParams["font.family"]
+        path = font_manager.findfont(font_manager.FontProperties(family=family),
+                                     fallback_to_default=True)
+        if path not in _GLYPHS:
+            _GLYPHS[path] = set(FT2Font(path).get_charmap())
+        return all(ord(ch) in _GLYPHS[path] for ch in text)
+    except Exception:
+        return True
+
+
+def script_text(text, kind="sup", family=None):
+    """`text` in superscript / subscript characters, back again, or None.
+
+    Selected characters that already are of that kind become plain again;
+    a $^{...}$ / $_{...}$ written by hand turns into the characters too.
+    None when a character has no such form (or the font lacks it).
+    """
+    table = SUPERSCRIPT_CHARS if kind == "sup" else SUBSCRIPT_CHARS
+    scripts = set(table.values())
+    written = re.fullmatch(r"\$\%s\{([^{}$]*)\}\$" % ("^" if kind == "sup" else "_"),
+                           text)
+    if written:
+        text = written.group(1)
+    elif text and all(ch in scripts for ch in text):
+        return "".join(_SCRIPT_BACK.get(ch, ch) for ch in text)
+    if not text or any(ch not in table for ch in text):
+        return None
+    new = "".join(table[ch] for ch in text)
+    return new if font_has_glyphs(new, family) else None
+
+
+def script_selection_in_widget(widget, kind="sup", on_change=None, family=None):
+    """x² / x₂: the selected characters as Unicode super- / subscripts.
+
+    Where Unicode has no such character (a space, a q, a Greek letter) the
+    selection is wrapped in mathtext ($^{...}$ / $_{...}$) instead, and with
+    nothing selected an empty $^{}$ / $_{}$ is put in, as before.
+    """
+    clamp_text_selection(widget)
+    try:
+        if isinstance(widget, tk.Text):
+            if widget.tag_ranges("sel"):
+                first = widget.index("sel.first")
+                selected = widget.get("sel.first", "sel.last")
+                new = script_text(selected, kind, family)
+                if new is not None and len(new) == len(selected):
+                    # character by character, so bold / italic stay on them
+                    for k, ch in enumerate(new):
+                        here = f"{first}+{k}c"
+                        tags = [t for t in widget.tag_names(here)
+                                if t in RICH_TAGS.values()]
+                        widget.delete(here)
+                        widget.insert(here, ch, tuple(tags))
+                    widget.tag_add("sel", first, f"{first}+{len(new)}c")
+                    widget.mark_set("insert", f"{first}+{len(new)}c")
+                    widget.focus_set()
+                    if on_change is not None:
+                        on_change()
+                    return True
+        else:
+            if widget.selection_present():
+                first = widget.index("sel.first")
+                last = widget.index("sel.last")
+                new = script_text(widget.get()[first:last], kind, family)
+                if new is not None:
+                    widget.delete(first, last)
+                    widget.insert(first, new)
+                    widget.selection_range(first, first + len(new))
+                    widget.icursor(first + len(new))
+                    widget.focus_set()
+                    if on_change is not None:
+                        on_change()
+                    return True
+    except tk.TclError:
+        return False
+    return wrap_script_in_widget(widget, kind, on_change=on_change)
+
+
+# -- the font of the formulas ----------------------------------------------------
+def math_font_rc(family, bold=False, italic=False):
+    """The mathtext settings that draw formulas in the font `family`.
+
+    A bold or italic part of a text is mathtext; by itself matplotlib draws
+    it in DejaVu, which would stand out in a text written in, say, Times.
+    `bold` / `italic`: the whole text is bold / italic, so its formulas -
+    an italic part, an exponent - are drawn so too.
+    """
+    family = str(family or "").strip()
+    if (not family or family == "DejaVu Sans") and not (bold or italic):
+        return {"mathtext.fontset": "dejavusans"}
+    family = family or "DejaVu Sans"
+
+    def face(b, i):
+        return family + (":bold" if b else "") + (":italic" if i else "")
+
+    out = {"mathtext.fontset": "custom", "mathtext.rm": face(bold, italic),
+           "mathtext.it": face(bold, True), "mathtext.bf": face(True, italic),
+           "mathtext.sf": face(bold, italic)}
+    if "mathtext.bfit" in matplotlib.rcParams:
+        out["mathtext.bfit"] = face(True, True)
+    return out
+
+
+_FAMILY_NAMES = {}
+
+
+def _text_family_name(text):
+    """The real name of the font a matplotlib text is drawn with."""
+    try:
+        families = tuple(text.get_fontfamily())
+    except (AttributeError, TypeError):
+        return ""
+    if families not in _FAMILY_NAMES:
+        try:
+            from matplotlib import font_manager
+            path = font_manager.findfont(
+                font_manager.FontProperties(family=list(families)))
+            _FAMILY_NAMES[families] = font_manager.FontProperties(
+                fname=path).get_name()
+        except Exception:
+            _FAMILY_NAMES[families] = families[0] if families else ""
+    return _FAMILY_NAMES[families]
+
+
+def _with_text_math_font(method):
+    """A method of matplotlib's Text run with the formula font of that text."""
+    def run(self, *args, **kwargs):
+        try:
+            content = self.get_text()
+        except Exception:
+            content = ""
+        if "$" not in str(content):
+            return method(self, *args, **kwargs)
+        try:
+            bold = normalize_weight(self.get_fontweight()) == "bold"
+            italic = normalize_fontstyle(self.get_fontstyle()) == "italic"
+            wanted = math_font_rc(_text_family_name(self), bold, italic)
+        except Exception:
+            return method(self, *args, **kwargs)
+        params = matplotlib.rcParams
+        saved = {name: params[name] for name in wanted}
+        if all(saved[name] == value for name, value in wanted.items()):
+            return method(self, *args, **kwargs)
+        try:
+            params.update(wanted)
+            return method(self, *args, **kwargs)
+        finally:
+            params.update(saved)
+    run.__wrapped__ = method
+    return run
+
+
+def install_text_math_font():
+    """Every text draws its formulas in its own font (and weight / slant)."""
+    from matplotlib.text import Text as _Text
+    if getattr(_Text.draw, "_aplot_math_font", False):
+        return
+    for name in ("draw", "get_window_extent"):
+        wrapped = _with_text_math_font(getattr(_Text, name))
+        wrapped._aplot_math_font = True
+        if name == "draw":
+            # matplotlib looks for this mark on the method of a figure part
+            wrapped._supports_rasterization = getattr(
+                _Text.draw, "_supports_rasterization", False)
+        setattr(_Text, name, wrapped)
+
+
+install_text_math_font()
+
+
 class MultilineText(tk.Text):
     """Compact multi-line text field synced with a StringVar & supporting Cmd/Ctrl+A."""
 
     def __init__(self, master, textvariable=None, width=32, height=3,
-                 on_change=None, **kwargs):
+                 on_change=None, rich=True, **kwargs):
         defaults = dict(
             width=width, height=height, wrap="word", undo=True,
+            font="TkTextFont",    # the font of the other fields of the window
             relief="solid", borderwidth=1, highlightthickness=1,
             highlightbackground="#bbbbbb", highlightcolor=SELECT_COLOR,
             padx=4, pady=3,
@@ -4473,10 +5302,12 @@ class MultilineText(tk.Text):
         self.textvariable = textvariable
         self._on_change = on_change
         self._syncing = False
+        if rich:              # bold / italic parts shown as they are drawn
+            make_rich(self)
         if textvariable is not None:
             initial = textvariable.get()
             if initial:
-                self.insert("1.0", initial)
+                self._load(initial)
             self._var_trace = textvariable.trace_add("write", self._from_var)
         else:
             self._var_trace = None
@@ -4487,9 +5318,27 @@ class MultilineText(tk.Text):
         self.bind(f"<{MODIFIER}-A>", self._select_all)
         self.bind("<Destroy>", self._cleanup, add="+")
 
-    def get_text(self):
+    def _load(self, text):
+        syncing, self._syncing = self._syncing, True
         try:
-            return self.get("1.0", "end-1c")
+            if is_rich_field(self):
+                rich_load(self, text)
+                self._loaded = (text, rich_dump(self))
+            else:
+                tk.Text.delete(self, "1.0", "end")
+                if text:
+                    tk.Text.insert(self, "1.0", text)
+        finally:
+            self._syncing = syncing
+
+    def get_text(self):
+        """The text, bold and italic parts written as mathtext."""
+        try:
+            if is_rich_field(self):
+                text = rich_dump(self)
+                loaded = getattr(self, "_loaded", None)
+                return loaded[0] if loaded and loaded[1] == text else text
+            return tk.Text.get(self, "1.0", "end-1c")
         except tk.TclError:
             return ""
 
@@ -4499,9 +5348,7 @@ class MultilineText(tk.Text):
             return
         self._syncing = True
         try:
-            self.delete("1.0", "end")
-            if text:
-                self.insert("1.0", text)
+            self._load(text)
             if self.textvariable is not None and self.textvariable.get() != text:
                 self.textvariable.set(text)
         except tk.TclError:
@@ -4546,6 +5393,141 @@ class MultilineText(tk.Text):
             except tk.TclError:
                 pass
             self._var_trace = None
+
+
+class RichLineField(MultilineText):
+    """A text field that shows bold and italic parts as they are drawn.
+
+    It stands where a ttk.Entry stood: it starts one line high and grows
+    with the lines written into it (up to RICH_FIELD_MAX_LINES), so a title
+    or a label of several lines can be read whole.  `Enter` starts a new
+    line - as in the editor on the diagram - and `Cmd/Ctrl+Enter` does what
+    `Enter` did before (Apply); `Tab` moves on.  It also answers the few
+    Entry calls (get(), delete(0, "end"), insert(0, ...), select_range ...).
+    """
+
+    def __init__(self, master, textvariable=None, width=34, on_change=None,
+                 **kwargs):
+        kwargs.setdefault("wrap", "none")
+        kwargs.setdefault("pady", 2)
+        super().__init__(master, textvariable=textvariable, width=width,
+                         height=1, on_change=on_change, rich=True, **kwargs)
+        # a new line of its own, so the window's Enter (Apply) is not run too
+        for key in ("<Return>", "<KP_Enter>"):
+            self.bind(key, self._new_line)
+        for key in (f"<{MODIFIER}-Return>", f"<{MODIFIER}-KP_Enter>"):
+            self.bind(key, self._enter)
+        self.bind("<Tab>", self._next)
+        self.bind("<Shift-Tab>", self._previous)
+        try:
+            self.bind("<ISO_Left_Tab>", self._previous)
+        except tk.TclError:
+            pass
+        self.bind("<KeyRelease>", lambda _e: self._fit_height(), add="+")
+        self._fit_height()
+
+    def _fit_height(self):
+        """As many lines high as the text has (one at least)."""
+        try:
+            lines = int(str(tk.Text.index(self, "end-1c")).split(".")[0])
+            wanted = max(1, min(RICH_FIELD_MAX_LINES, lines))
+            if int(self.cget("height")) != wanted:
+                self.configure(height=wanted)
+            if lines > RICH_FIELD_MAX_LINES:
+                self.see("insert")
+        except (tk.TclError, ValueError):
+            pass
+
+    def _load(self, text):
+        super()._load(text)
+        self._fit_height()
+
+    def _new_line(self, _event=None):
+        try:
+            # as Tk's own Enter: a selection around the cursor is replaced
+            if (self.tag_ranges("sel")
+                    and self.compare("sel.first", "<=", "insert")
+                    and self.compare("sel.last", ">=", "insert")):
+                tk.Text.delete(self, "sel.first", "sel.last")
+            tk.Text.insert(self, "insert", "\n")
+            self.see("insert")
+        except tk.TclError:
+            return "break"
+        self._fit_height()
+        self._to_var()
+        return "break"
+
+    def _enter(self, _event=None):
+        """Cmd/Ctrl+Enter: what the window does with Enter (Apply)."""
+        self._to_var()
+        top = self.winfo_toplevel()
+        # a key made by the program goes to the widget with the keyboard:
+        # for a moment that is the window itself
+        try:
+            top.focus_set()
+            top.event_generate("<Return>")
+        except tk.TclError:
+            pass
+        try:
+            if self.winfo_exists():
+                self.focus_set()
+        except tk.TclError:
+            pass
+        return "break"
+
+    def _next(self, _event=None):
+        try:
+            self.tk_focusNext().focus_set()
+        except (tk.TclError, AttributeError):
+            pass
+        return "break"
+
+    def _previous(self, _event=None):
+        try:
+            self.tk_focusPrev().focus_set()
+        except (tk.TclError, AttributeError):
+            pass
+        return "break"
+
+    # -- the calls of a ttk.Entry -------------------------------------------
+    @staticmethod
+    def _ix(index):
+        if isinstance(index, int):
+            return f"1.0+{index}c"
+        if index == "end":
+            return "end-1c"
+        return index
+
+    def get(self, index1=None, index2=None):
+        if index1 is None:
+            return self.get_text()
+        return super().get(self._ix(index1),
+                           self._ix(index2) if index2 is not None else None)
+
+    def delete(self, index1, index2=None):
+        super().delete(self._ix(index1),
+                       self._ix(index2) if index2 is not None else None)
+        if not self._syncing:
+            self._to_var()
+            self._fit_height()
+
+    def insert(self, index, chars, *args):
+        super().insert(self._ix(index), chars, *args)
+        if not self._syncing:
+            self._to_var()
+            self._fit_height()
+
+    def select_range(self, start, end):
+        self.tag_remove("sel", "1.0", "end")
+        self.tag_add("sel", self._ix(start), self._ix(end))
+
+    selection_range = select_range
+
+    def selection_present(self):
+        return bool(self.tag_ranges("sel"))
+
+    def icursor(self, index):
+        self.mark_set("insert", self._ix(index))
 
 
 class SymbolPickerPopover:
@@ -4708,6 +5690,11 @@ class ScientificTextBar(ttk.Frame):
         self._on_change = on_change
         self._on_format = on_format
         self._symbol_popup = None
+        # Cmd/Ctrl+B / Cmd/Ctrl+I: bold / italic for the selected part
+        try:
+            bind_style_keys(target_widget, on_change=on_change)
+        except (tk.TclError, AttributeError):
+            pass
 
         self.symbol_btn = ttk.Button(
             self, text="Ω Symbols ▾", width=11, command=self.open_symbols)
@@ -4717,17 +5704,19 @@ class ScientificTextBar(ttk.Frame):
 
         self.sup_btn = ttk.Button(
             self, text="x²", width=3,
-            command=lambda: wrap_script_in_widget(
+            command=lambda: script_selection_in_widget(
                 self.target, "sup", on_change=self._on_change))
         self.sup_btn.pack(side="left", padx=(4, 0))
-        Tooltip(self.sup_btn, "Superscript ($^{...}$)")
+        Tooltip(self.sup_btn, "Superscript: the selected characters as ⁰¹²…, "
+                "otherwise $^{...}$ - pressed again they are plain again")
 
         self.sub_btn = ttk.Button(
             self, text="x₂", width=3,
-            command=lambda: wrap_script_in_widget(
+            command=lambda: script_selection_in_widget(
                 self.target, "sub", on_change=self._on_change))
         self.sub_btn.pack(side="left", padx=(2, 0))
-        Tooltip(self.sub_btn, "Subscript ($_{...}$)")
+        Tooltip(self.sub_btn, "Subscript: the selected characters as ₀₁₂…, "
+                "otherwise $_{...}$ - pressed again they are plain again")
 
         self.quick_buttons = []
         if quick_symbols:
@@ -7249,22 +8238,94 @@ def dropped_names(data):
     return cleaned
 
 
+# tkdnd before 2.10 asks the drag source for the dropped data on every move
+# of the pointer, and a "drag left" message that arrives meanwhile resets
+# the drop: under XWayland (GNOME, KDE on Wayland) a drop on a widget of its
+# own - the sheet - was then refused.  tkdnd 2.10 fetches the data only at
+# the drop and restores a drop state reset that way; these are the same two
+# changes, for an older tkdnd of the system (APlot binds no %D on
+# <<DropEnter>> / <<DropPosition>>, so the data is not needed before).
+TKDND_XWAYLAND_FIX = r"""
+namespace eval ::tkdnd::xdnd {
+  proc HandleXdndPosition { drop_target rootX rootY time
+                            { drag_source {} } { action default } } {
+    variable _pressedkeys
+    variable _last_mouse_root_x; set _last_mouse_root_x $rootX
+    variable _last_mouse_root_y; set _last_mouse_root_y $rootY
+    set _pressedkeys [GetPressedKeys $drop_target]
+    ::tkdnd::generic::SetDroppedData {}
+    ::tkdnd::generic::HandlePosition $drop_target $drag_source \
+                                     $_pressedkeys $rootX $rootY $action
+  }
+  proc HandleXdndDrop { time } {
+    variable _pressedkeys
+    variable _last_mouse_root_x
+    variable _last_mouse_root_y
+    set _pressedkeys [GetPressedKeys [::tkdnd::generic::GetDropTarget]]
+    set names {_types _typelist _codelist _actionlist _action
+               _common_drag_source_types _common_drop_target_types
+               _drag_source _drop_target}
+    set state {}
+    foreach name $names { lappend state [set ::tkdnd::generic::$name] }
+    ::tkdnd::generic::SetDroppedData [GetDroppedData \
+      [::tkdnd::generic::GetDragSource] [::tkdnd::generic::GetDropTarget] \
+      [::tkdnd::generic::GetDragSourceCommonTypes] $time]
+    if {![string length [::tkdnd::generic::GetDropTarget]]} {
+      foreach name $names value $state { set ::tkdnd::generic::$name $value }
+    }
+    ::tkdnd::generic::HandleDrop {} {} $_pressedkeys \
+                                 $_last_mouse_root_x $_last_mouse_root_y $time
+  }
+}
+"""
+
+
+def load_tkdnd(widget):
+    """Load the tkdnd extension of Tk - the newest one there is; its version or None.
+
+    The tkdnd that comes with tkinterdnd2 is offered first: the one of the
+    system (`apt install tkdnd`) may be older.  Of all that Tcl then knows,
+    `package require` takes the newest.
+    """
+    try:
+        return str(widget.tk.call("package", "present", "tkdnd"))
+    except tk.TclError:
+        pass
+    version = None
+    try:
+        import tkinterdnd2  # type: ignore[import-not-found]
+        tkinterdnd2.TkinterDnD._require(widget)
+        version = str(widget.tk.call("package", "require", "tkdnd"))
+    except (ImportError, AttributeError, tk.TclError, OSError, RuntimeError):
+        version = None
+    if version is None:
+        try:
+            version = str(widget.tk.call("package", "require", "tkdnd"))
+        except tk.TclError:
+            return None
+    try:
+        old = int(widget.tk.call("package", "vcompare", version, "2.10")) < 0
+        x11 = widget.tk.call("tk", "windowingsystem") == "x11"
+        known = widget.tk.call("info", "procs",
+                               "::tkdnd::xdnd::HandleXdndPosition")
+        if old and x11 and known:
+            widget.tk.eval(TKDND_XWAYLAND_FIX)
+    except tk.TclError:
+        pass
+    return version
+
+
 def enable_file_drop(widget, handler):
     """Let files be dropped on a widget; True when the system allows it.
 
     Tk itself cannot take a drop.  The `tkdnd` extension can, and it comes
-    with the `tkinterdnd2` package (`python3 -m pip install tkinterdnd2`); without it
-    the program works exactly as before and pictures arrive by pasting or
+    with the `tkinterdnd2` package (`python3 -m pip install tkinterdnd2`) -
+    or, on Linux, with the `tkdnd` package of the system; without it the
+    program works exactly as before and pictures arrive by pasting or
     through the menu.
     """
-    try:
-        widget.tk.call("package", "require", "tkdnd")
-    except tk.TclError:
-        try:
-            import tkinterdnd2  # type: ignore[import-not-found]
-            tkinterdnd2.TkinterDnD._require(widget)
-        except (ImportError, AttributeError, tk.TclError, OSError):
-            return False
+    if load_tkdnd(widget) is None:
+        return False
     try:
         widget.tk.call("tkdnd::drop_target", "register", widget, ("DND_Files",))
         # bound through Tcl, so the names of the files (%D) and the place of
@@ -7439,7 +8500,52 @@ def scale_interface_fonts(root, percent):
         return None
 
 
-class ToolDialog(tk.Toplevel):
+class AfterGuard:
+    """Cancels the timers (`after`, `after_idle`) of a window when it goes.
+
+    tkinter deletes the callback of a timer with its widget, but the timer
+    itself stays with Tk; the name of the callback (a number and the name of
+    the function, `...lambda`) is soon given to a new callback, which the
+    old timer then calls - without the arguments it expects.  The message of
+    a diagram cleared a few seconds after `flash`, closed in the meantime by
+    `New graph`, did exactly that.
+    """
+
+    def _guard_jobs(self):
+        jobs = self.__dict__.get("_after_jobs")
+        if jobs is None:
+            jobs = self.__dict__["_after_jobs"] = set()
+        return jobs
+
+    def _keep_job(self, job):
+        jobs = self._guard_jobs()
+        jobs.add(job)
+        if len(jobs) > 256:          # forget the timers that have run
+            try:
+                pending = set(self.tk.splitlist(self.tk.call("after", "info")))
+            except tk.TclError:
+                pending = set(jobs)
+            jobs.intersection_update(pending)
+        return job
+
+    def after(self, ms, func=None, *args):
+        job = super().after(ms, func, *args)
+        return self._keep_job(job) if func is not None else job
+
+    def after_idle(self, func, *args):
+        return self._keep_job(super().after_idle(func, *args))
+
+    def destroy(self):
+        for job in list(self.__dict__.get("_after_jobs", ())):
+            try:
+                self.after_cancel(job)
+            except (tk.TclError, ValueError):
+                pass
+        self.__dict__.pop("_after_jobs", None)
+        super().destroy()
+
+
+class ToolDialog(AfterGuard, tk.Toplevel):
     """Base class of the small property windows.
 
     These windows are ordinary windows, not transient children, so the
@@ -8398,7 +9504,7 @@ class TextStyleDialog(DiagramMirror, ToolDialog):
         box = ttk.Frame(self.body)
         box.pack(fill="x")
         entry = self.field(box, 0, "Text:",
-                           ttk.Entry(box, textvariable=self.text_var, width=34))
+                           RichLineField(box, textvariable=self.text_var, width=34))
         self.text_entry = entry
         self.symbol_bar = ScientificTextBar(box, entry, quick_symbols=True)
         self.symbol_bar.grid(row=1, column=1, sticky="w", pady=(0, 4))
@@ -8541,7 +9647,7 @@ class ColorBarDialog(DiagramMirror, ToolDialog):
         text.pack(fill="x", pady=(10, 0))
         self.label_entry = self.field(
             text, 0, "Label:",
-            ttk.Entry(text, textvariable=self.label_var, width=28))
+            RichLineField(text, textvariable=self.label_var, width=28))
         self.symbol_bar = ScientificTextBar(text, self.label_entry,
                                             quick_symbols=False)
         self.symbol_bar.grid(row=1, column=1, sticky="w", pady=(0, 4))
@@ -8944,7 +10050,7 @@ class SeriesStyleDialog(DiagramMirror, PairedFields, ToolDialog):
         self.legend_box = box
         ttk.Label(box, text="Text:").grid(row=0, column=0, sticky="w",
                                           padx=(0, 8), pady=3)
-        self.label_entry = ttk.Entry(box, textvariable=self.label_var, width=30)
+        self.label_entry = RichLineField(box, textvariable=self.label_var, width=30)
         self.label_entry.grid(row=0, column=1, columnspan=3, sticky="ew",
                               pady=3)
         self.label_var.trace_add("write", self._label_written)
@@ -10400,7 +11506,7 @@ class AxisTab(DiagramMirror, PairedFields, ttk.Frame):
                                                 padx=(0, 8), pady=3)
         # the text field reaches across the whole section, so the colour of
         # the row below it does not get pushed to the far right
-        self.label_entry = ttk.Entry(box, textvariable=self.label_var, width=30)
+        self.label_entry = RichLineField(box, textvariable=self.label_var, width=30)
         self.label_entry.grid(row=0, column=1, columnspan=3, sticky="ew", pady=3)
         self.label_symbol_bar = ScientificTextBar(
             box, self.label_entry,
@@ -10991,7 +12097,7 @@ class TextBoxDialog(DiagramMirror, ToolDialog):
                 box, entry, on_change=entry._to_var, quick_symbols=True)
         else:
             entry = self.field(box, 0, "Text:",
-                               ttk.Entry(box, textvariable=self.text_var, width=32))
+                               RichLineField(box, textvariable=self.text_var, width=32))
             self.text_widget = entry
             self.symbol_bar = ScientificTextBar(box, entry, quick_symbols=True)
         self.symbol_bar.grid(row=1, column=1, sticky="w", pady=(0, 4))
@@ -11179,8 +12285,8 @@ class TitleTab(DiagramMirror, ttk.Frame):
         box = ttk.LabelFrame(self, text="Title", padding=8)
         box.pack(fill="x")
         self.title_entry = field(box, 0, "Text:",
-                                 ttk.Entry(box, textvariable=self.title_var,
-                                           width=34))
+                                 RichLineField(box, textvariable=self.title_var,
+                                               width=34))
         self.title_symbol_bar = ScientificTextBar(
             box, self.title_entry, quick_symbols=False)
         self.title_symbol_bar.grid(row=1, column=1, sticky="w", pady=(0, 4))
@@ -13589,7 +14695,7 @@ def untouched_columns_trimmed(tab):
     return trimmed
 
 
-class DataTable(ttk.Frame):
+class DataTable(AfterGuard, ttk.Frame):
     """Treeview based table with in-place cell editing."""
 
     def __init__(self, master, config: Config, on_change=None, on_rename=None,
@@ -18132,7 +19238,7 @@ def mesh_hit(mesh, event):
     return hit, {}
 
 
-class PlotWindow(tk.Toplevel):
+class PlotWindow(AfterGuard, tk.Toplevel):
     """Figure window: all plot related interaction lives here."""
 
     # the copied object, shared by every diagram window of the program
@@ -18432,7 +19538,7 @@ class PlotWindow(tk.Toplevel):
         if raw_title:
             first_line = next((line.strip() for line in raw_title.splitlines()
                                if line.strip()), "")
-            desc = first_line
+            desc = plain_text(first_line)     # without the bold / italic markup
         else:
             desc = source
         if len(desc) > 48:
@@ -19309,13 +20415,15 @@ class PlotWindow(tk.Toplevel):
 
         self.bold_button = tool_chip(
             row, "B", self.toggle_selected_bold,
-            "Bold text (selected title, axis label, legend or text box)",
+            "Bold: the part selected while writing in place (Cmd/Ctrl+B), "
+            "otherwise the whole selected title, axis label, legend or text box",
             font_spec=("", 10, "bold"), padx=6, min_w=2)
         self.bold_button.pack(side="left", padx=(0, 3))
 
         self.italic_button = tool_chip(
             row, "I", self.toggle_selected_italic,
-            "Italic text (selected title, axis label, legend or text box)",
+            "Italic: the part selected while writing in place (Cmd/Ctrl+I), "
+            "otherwise the whole selected title, axis label, legend or text box",
             font_spec=("", 10, "italic"), padx=6, min_w=2)
         self.italic_button.pack(side="left", padx=(0, 8))
 
@@ -19449,6 +20557,12 @@ class PlotWindow(tk.Toplevel):
             bold = normalize_weight(st.get("weight")) == "bold"
             italic = normalize_fontstyle(st.get("style")) == "italic"
             align = normalize_align(st.get("align"), "left")
+        # while a part of the text being written is selected, B and I show
+        # the style of that part
+        inline = getattr(self, "_inline", None)
+        part = selection_style(inline["editor"]) if inline else None
+        if part is not None:
+            bold, italic = part
         self._set_chip_active(self.bold_button, bold)
         self._set_chip_active(self.italic_button, italic)
         if align is not None:
@@ -19543,6 +20657,7 @@ class PlotWindow(tk.Toplevel):
                 self._inline["font"] = new_font
                 try:
                     self._inline["editor"].configure(font=new_font)
+                    rich_refresh_fonts(self._inline["editor"])
                     self.fit_inline_editor()
                 except tk.TclError:
                     pass
@@ -19551,9 +20666,17 @@ class PlotWindow(tk.Toplevel):
         return True
 
     def toggle_selected_bold(self):
+        """B: the selected part of the text being written, or the whole text."""
+        done = self._style_inline_selection(bold=True)
+        if done is not None:
+            return bool(done)
         return self._apply_selected_text_style(toggle_bold=True)
 
     def toggle_selected_italic(self):
+        """I: the selected part of the text being written, or the whole text."""
+        done = self._style_inline_selection(italic=True)
+        if done is not None:
+            return bool(done)
         return self._apply_selected_text_style(toggle_italic=True)
 
     def set_selected_align(self, align_name):
@@ -19608,7 +20731,7 @@ class PlotWindow(tk.Toplevel):
         """Insert/wrap superscript ($^{...}$) or subscript ($_{...}$) from Row 2."""
         if self._inline is not None:
             editor = self._inline["editor"]
-            wrap_script_in_widget(editor, kind)
+            script_selection_in_widget(editor, kind, family=self.font_family())
             self.fit_inline_editor()
             return True
         sel_kind, sel_key = self._selected_text_target()
@@ -19955,7 +21078,10 @@ class PlotWindow(tk.Toplevel):
             for letter in ("d", "D"):
                 bind_both(f"<{modifier}-{letter}>",
                           wrap(self.duplicate_selection))
-            bind_both(f"<{modifier}-g>", wrap(self.group_selection))
+            # G as well: Caps Lock turns the g into a G (Shift+G, the more
+            # particular binding, stays Ungroup)
+            for letter in ("g", "G"):
+                bind_both(f"<{modifier}-{letter}>", wrap(self.group_selection))
             bind_both(f"<{modifier}-Shift-G>", wrap(self.ungroup_selection))
             bind_both(f"<{modifier}-Shift-g>", wrap(self.ungroup_selection))
             for letter in ("l", "L"):
@@ -23389,7 +24515,11 @@ class PlotWindow(tk.Toplevel):
         except (TypeError, ValueError, AttributeError):
             pass
         label_on = shown and bool(cfg.get("label_on", True))
-        getattr(ax3d, f"set_{name}label")(
+        # the text and its looks only: set_xlabel and set_ylabel would also
+        # put the label in the middle of a flat axis (x or y = 0.5), where
+        # it stays until the drawing comes - a second click of a double
+        # click on the label then found nothing there
+        getattr(ax3d, f"{name}axis").set_label_text(
             self.axis_label(name) if label_on else "",
             fontsize=max(1, to_int(cfg.get("label_size"), 12)),
             color=safe_hex(cfg.get("label_color"), "#000000"),
@@ -24891,8 +26021,11 @@ class PlotWindow(tk.Toplevel):
         out += self._script_data()
         family = self.font_family()
         if family:
-            out += ["", "# the font of every text of the diagram",
+            out += ["", "# the font of every text of the diagram (and of its",
+                    "# bold / italic parts, which are written as mathtext)",
                     f"plt.rcParams[\"font.family\"] = [{lit(family)}]"]
+            for name, value in math_font_rc(family).items():
+                out.append(f"plt.rcParams[{lit(name)}] = {lit(value)}")
         out += [
             "",
             f"DPI = {lit(dpi)}",
@@ -27950,7 +29083,7 @@ class PlotWindow(tk.Toplevel):
         except (RuntimeError, ValueError, AttributeError):
             return (0.5 * width_px, 0.5 * height_px)
 
-    def _inline_geometry(self, artist, font, value, centre=None):
+    def _inline_geometry(self, artist, font, value, centre=None, editor=None):
         """Where the little editor goes and how big it is, in widget pixels.
 
         It is as wide as the text it holds plus the width of one more
@@ -27965,6 +29098,14 @@ class PlotWindow(tk.Toplevel):
             centre = self._inline_centre(artist)
         lines = value.split("\n") or [""]
         text_w = max([font.measure(line) for line in lines] + [0])
+        if editor is not None and is_rich_field(editor):
+            # what the editor shows: bold / italic parts in their own font
+            try:
+                widths = rich_line_widths(editor, font)
+                lines = [""] * max(1, len(widths))
+                text_w = max(widths + [0])
+            except tk.TclError:
+                pass
         line_h = font.metrics("linespace")
         width = max(INLINE_MIN_WIDTH,
                     text_w + font.measure("M") + 2 * INLINE_PAD + 6)
@@ -28011,19 +29152,38 @@ class PlotWindow(tk.Toplevel):
             editor.configure(insertunfocussed="hollow")
         except tk.TclError:
             pass
-        editor.insert("1.0", value)
         # the arrow keys, Delete and copy/paste of the window would move or
         # remove the selected object: inside the editor they belong to the text
         editor.bindtags((str(editor), "Text", "all"))
-        editor.bind("<Return>", self._inline_return)
-        editor.bind("<KP_Enter>", self._inline_return)
-        editor.bind("<Shift-Return>", lambda _e: None)
-        editor.bind("<Escape>", lambda _e: (self.cancel_inline_edit(), "break")[1])
+        # bold and italic parts are shown in their font, not as mathtext
+        make_rich(editor)
+        rich_load(editor, value)
+        # Enter starts a new line, as in any text field; Esc, Cmd/Ctrl+Enter
+        # or a click anywhere else finishes the writing and keeps it (Undo
+        # takes it back)
+        modifier = "Command" if sys.platform == "darwin" else "Control"
+        editor.bind(f"<{modifier}-Return>", self._inline_return)
+        editor.bind(f"<{modifier}-KP_Enter>", self._inline_return)
+        editor.bind("<Escape>", self._inline_return)
+        # Enter of the numeric keypad: a new line as well (Tk itself only
+        # knows the big Enter key in a text field)
+        editor.bind("<KP_Enter>",
+                    lambda _e, box=editor: (box.event_generate("<Return>"),
+                                            "break")[1])
+        # Cmd/Ctrl+B and Cmd/Ctrl+I: bold / italic for the selected part
+        bind_style_keys(editor, on_change=self._inline_styled)
+        editor.bind("<<Selection>>",
+                    lambda _e: self.after_idle(self._sync_format_toolbar),
+                    add="+")
         editor.bind("<FocusOut>", lambda _e: self._on_inline_focus_out())
         editor.place(x=left, y=top, width=width, height=height)
         self._inline = {"kind": kind, "key": key, "editor": editor,
                         "value": value, "artist": artist, "font": font,
-                        "centre": centre, "size": (width, height)}
+                        "centre": centre, "size": (width, height),
+                        # what the editor gives back when nothing is changed:
+                        # the text as it was written stays then
+                        "loaded": rich_dump(editor)}
+        self.fit_inline_editor()           # as wide as the text it shows
         # it grows (and shrinks) with what is written: every change of the
         # text - a key, a paste, Undo - fits it to its new width
         editor.edit_modified(False)
@@ -28050,7 +29210,8 @@ class PlotWindow(tk.Toplevel):
         # the click that opened the editor is still on its way to the canvas
         self._insist_inline_focus(editor)
         self.after(30, lambda box=editor: self._insist_inline_focus(box))
-        self.flash("Write the text and press Enter - Escape keeps the old one")
+        self.flash("Enter starts a new line - Esc or a click elsewhere finishes; "
+                   "B / I style the selected part")
         return editor
 
     def _on_inline_focus_out(self):
@@ -28116,7 +29277,8 @@ class PlotWindow(tk.Toplevel):
         if text is None:
             return None
         left, top, width, height = self._inline_geometry(
-            inline["artist"], inline["font"], text, inline["centre"])
+            inline["artist"], inline["font"], text, inline["centre"],
+            editor=editor)
         try:
             editor.place_configure(x=left, y=top, width=width, height=height)
             # whatever was scrolled out of the narrow box comes back
@@ -28144,14 +29306,42 @@ class PlotWindow(tk.Toplevel):
         self.commit_inline_edit()
         return "break"
 
+    def _inline_styled(self):
+        """A part of the text in the editor was made bold or italic."""
+        self.fit_inline_editor()
+        self._sync_format_toolbar()
+
+    def _style_inline_selection(self, bold=False, italic=False):
+        """B / I on the selected part of the text being written, if any.
+
+        None when the editor is closed or nothing is selected in it - then
+        the whole text is styled, as before.
+        """
+        if self._inline is None:
+            return None
+        done = style_selection_in_widget(self._inline["editor"], bold=bold,
+                                         italic=italic,
+                                         on_change=self._inline_styled)
+        if done is False:
+            self.flash("The selected part cannot be made bold or italic "
+                       "(it is a formula, a symbol or empty)")
+        return done
+
     def inline_text(self):
-        """What the open editor holds at the moment, or None."""
+        """What the open editor holds at the moment, or None.
+
+        Bold and italic parts come back written as mathtext; a text that was
+        not changed comes back exactly as it was written.
+        """
         if self._inline is None:
             return None
         try:
-            return self._inline["editor"].get("1.0", "end-1c")
+            text = rich_dump(self._inline["editor"])
         except tk.TclError:
             return None
+        if text == self._inline.get("loaded"):
+            return self._inline["value"]
+        return text
 
     def _close_inline(self):
         """Take the editor away and show the text again."""
@@ -28764,6 +29954,14 @@ class PlotWindow(tk.Toplevel):
         """
         kind, key = self.stack_object_at(x, y)
         point = self._axes_point_at(x, y)
+        # a selection the object belongs to is kept (the group stays chosen
+        # for Align, Group, Lock); another object becomes the selection, so
+        # that the menu visibly works on what was clicked
+        if (kind in ("shape", "arrow", "note")
+                and (kind, key) not in [tuple(one) for one in self.group]):
+            self.clear_group()
+            self.select_object(kind, key)
+            self.draw()
         menu = tk.Menu(self, tearoff=0)
         able = "normal" if kind in COPYABLE else "disabled"
         stackable = "normal" if kind is not None else "disabled"
@@ -28885,11 +30083,14 @@ class PlotWindow(tk.Toplevel):
     # -- the style of the whole graph, copied onto another graph ----------
     # what is not style but this graph's own content: kept as it is
     STYLE_SKIP = ("geometry", "view", "shapes", "arrows", "notes",
-                  "error_partner", "error_partner_low")
+                  "error_partner", "error_partner_low",
+                  # locks and groups name objects of this graph, not a look
+                  "locked_texts", "groups")
     # what a curve keeps of its own when it takes the style of the curve
     # in the same place of the copied graph: its data, its legend text and
     # the side of the Y axis it is drawn on (the sheet decides that)
-    STYLE_CURVE_KEEP = ("column", "label", "auto_label", "axis")
+    STYLE_CURVE_KEEP = ("column", "label", "auto_label", "axis",
+                        "legend_locked")
     # ... and the settings of a curve that name columns of its sheet
     STYLE_DATA_KEYS = {"surface_cfg": ("zcol",),
                        "error_cfg": ("type", "column", "value"),
@@ -29597,7 +30798,7 @@ class PlotWindow(tk.Toplevel):
             return False
 
         if len(extents) == 1:
-            ref = self.ax.get_window_extent(self._renderer())
+            ref = self._layout_frame_box()
             ref_x0, ref_x1 = float(ref.x0), float(ref.x1)
             ref_y0, ref_y1 = float(ref.y0), float(ref.y1)
         else:
@@ -29707,6 +30908,13 @@ class PlotWindow(tk.Toplevel):
             self.flash(f"Distributed {len(extents)} objects {axis}ly")
         return moved_any
 
+    def _layout_frame_box(self):
+        """The box Align (one object) and Snap measure against: the plot
+        area - of the axes in space when the graph is a surface in space,
+        whose flat axes are switched off and not seen."""
+        axes = self.ax3d if getattr(self, "ax3d", None) is not None else self.ax
+        return axes.get_window_extent(self._renderer())
+
     def _clear_snap_guides(self):
         """Remove any temporary smart alignment guide lines from the figure."""
         for line in getattr(self, "_snap_guides", ()):
@@ -29721,7 +30929,7 @@ class PlotWindow(tk.Toplevel):
         exclude_set = set(exclude)
         x_targets, y_targets = [], []
         try:
-            ax_box = self.ax.get_window_extent(self._renderer())
+            ax_box = self._layout_frame_box()
             ax_x0, ax_x1 = float(ax_box.x0), float(ax_box.x1)
             ax_y0, ax_y1 = float(ax_box.y0), float(ax_box.y1)
             for xv in (ax_x0, 0.5 * (ax_x0 + ax_x1), ax_x1):
@@ -31976,6 +33184,37 @@ class PlotWindow(tk.Toplevel):
             return True
         return False
 
+    def _missed_double_click(self, event):
+        """True for the second press of a double click that Tk did not see.
+
+        Tk takes two presses for a double click only when nothing else
+        happened in between: on a graph in space the pointer moving a pixel
+        or two with the button down turns the view and draws it again, and
+        Tk then reports two single clicks - the label window opened only
+        after many clicks (the second one opened the editor in place).  So
+        the presses are counted here as well, on the times of the window
+        system that Tk itself compares: within DOUBLE_CLICK_MS and
+        DOUBLE_CLICK_SLOP pixels of the first.  Presses made by the program
+        (without such a time) are left to Tk.
+        """
+        gui = getattr(event, "guiEvent", None)
+        stamp = getattr(gui, "time", None)
+        if not isinstance(stamp, int) or stamp <= 0 \
+                or event.x is None or event.y is None:
+            self._last_press = None
+            return False
+        previous = getattr(self, "_last_press", None)
+        self._last_press = (stamp, float(event.x), float(event.y))
+        if previous is None:
+            return False
+        gap = stamp - previous[0]
+        near = (abs(float(event.x) - previous[1]) <= DOUBLE_CLICK_SLOP
+                and abs(float(event.y) - previous[2]) <= DOUBLE_CLICK_SLOP)
+        if 0 <= gap <= DOUBLE_CLICK_MS and near:
+            self._last_press = None
+            return True
+        return False
+
     def _on_button_press(self, event):
         # the keyboard focus is taken by the native <Button-1> binding of the
         # canvas widget (see take_focus), not from inside this handler
@@ -31990,6 +33229,11 @@ class PlotWindow(tk.Toplevel):
                                   getattr(gui, "x_root", None),
                                   getattr(gui, "y_root", None))
             return
+        if event.button == 1 and not event.dblclick \
+                and self._missed_double_click(event):
+            event.dblclick = True          # Tk lost it: see the method
+        elif event.button == 1 and event.dblclick:
+            self._last_press = None        # a third click is no new double
         if event.dblclick:                 # every object needs two clicks
             self._rename_click = None      # a real double click is not a rename
             self._rename_prev = None
@@ -33580,6 +34824,7 @@ is old and comes with an old Tk that macOS itself calls deprecated.
 
     sudo apt install python3-tk python3-numpy python3-pandas python3-matplotlib
     sudo apt install python3-pil python3-pil.imagetk python3-openpyxl    # optional
+    sudo apt install tkdnd             # optional: dropping files onto APlot
 
 then `python3 aplot.py` - its first start offers to install it, with its
 menu entry (see `Installing APlot`).
@@ -33885,10 +35130,11 @@ sheets together:
 
 | Button | Row | What it does |
 | --- | --- | --- |
-| Plot (split button) | first | The word `Plot` beside a picture of the style it will draw. Clicking it opens a NEW diagram with that style; clicking the arrow on its right opens the style menu to choose among 15 styles. |
-| Update | first | Sends the current data to the diagrams that are already open, keeping every style setting.  The diagrams come to the front, and the one used last **gets the keyboard** as well - the arrow keys move its selected object at once (a click into the sheet gives the keyboard back to the sheet). |
+| Plot (split button) | first | The word `Plot` beside a picture of the style it will draw. Clicking it (or pressing `Cmd/Ctrl+P`) opens a NEW diagram with that style; clicking the arrow on its right opens the style menu to choose among 15 styles. |
+| Update (green circular arrows icon) | first | Sends the current data to the diagrams that are already open, keeping every style setting (`Cmd/Ctrl+U`).  The diagrams come to the front, and the one used last **gets the keyboard** as well - the arrow keys move its selected object at once (a click into the sheet gives the keyboard back to the sheet). |
+| Auto (switch) | first, beside `Update` | When switched on (the default), open diagrams follow edits to the sheet, axis ticks, `#` exclusions and `Plot with previous tab` automatically after a short pause (without stealing keyboard focus from the sheet or opening new diagrams).  Remembered in `Settings > Plot`. |
 | Open graph (folder icon) | first | Opens a `.aplt` file: the data and every diagram in it.  `Cmd/Ctrl+O`. |
-| Import data (arrow icon) | first | Reads a text data file (CSV, TXT, DAT) into the sheet.  `Cmd/Ctrl+I`. |
+| Import data (arrow icon) | first | Reads one or more data files (CSV, TXT, DAT, TSV, ASC, XLSX) into the sheet - opening new tabs whenever the active sheet already holds data.  `Cmd/Ctrl+I` (files can also be dragged and dropped directly onto APlot). |
 | Save graph (disc icon) | first | Writes the whole graph - the sheets and the diagrams - into the `.aplt` file.  `Cmd/Ctrl+S`. |
 | (the Plot icon) | first | A picture of the style that will be drawn - it changes with the style chosen from the arrow. |
 | Add row (icon, split button) | first | Inserts an empty row **around the selected cell** and starts editing it. The arrow chooses the place: above, below, or at the end of the sheet. |
@@ -33897,8 +35143,8 @@ sheets together:
 | Delete column (icon) | first | Deletes **every column the highlighted block touches** - one cell selected, its column; a block over three columns, all three - after a question (see `Questions that can be switched off`), in one step that `Undo` takes back.  One column always stays. |
 | **Sort increasing / decreasing** (arrow down beside `1` over `9` / `9` over `1`) | first, after `Delete column` | **Puts the rows in order** - increasing (`1 → 9`) or decreasing (`9 → 1`).  One cell selected: the whole sheet, by the X column; a block of several rows: only those rows, by the column of the block.  Whole rows move, so every X keeps its Y values.  See `Sorting the rows`. |
 | Gear (Settings) | first | Opens the settings editor (see section 5). |
-| **Regression** | second | Fits a curve to the columns of this sheet - see section 1.2.  `Ctrl/Cmd+R`, or `Plot > Regression...`. |
-| **Plot with previous tab** | second | Glues this sheet to the one before it, so that they are drawn in the same diagram (see `Sheets that are drawn together`).  Ticking it redraws nothing by itself: the next `Update` or `Plot` uses it.  It stands beside `Regression` on every sheet; on the first one there is nothing before it, so it cannot be ticked. |
+| **Plot with previous tab** | second, under `Plot` | Glues this sheet to the one before it, so that they are drawn in the same diagram (see `Sheets that are drawn together`).  On the first sheet there is nothing before it, so it cannot be ticked. |
+| **Regression** (scatter & fit-line icon) | second, beside `Plot with previous tab` | Fits a curve to the columns of this sheet - see section 1.2.  `Ctrl/Cmd+R`, or `Plot > Regression...`. |
 | **Paint bucket** (split button) | second, under `Add row` | **Colours the selected cells** - pale yellow to begin with; the arrow at its right chooses another pale colour or `No color`.  Pressed again on cells of its colour, it takes the colour away.  See `Colouring cells (the paint bucket)`. |
 | **`#` (Exclude values)** | second, beside the paint bucket | Leaves the selected values **out of the diagrams and the analysis** - they stay in the sheet, written `#value` in grey italics.  Pressed again on them, it takes them back in.  See `Leaving values out (the # button)`. |
 
@@ -34571,6 +35817,9 @@ Right-clicking inside the table opens a context menu:
   `Cell Color` (the colours of the paint bucket and `No color`),
   `Sort Increasing (1 → 9)`, `Sort Decreasing (9 → 1)` (see
   `Sorting the rows`),
+  `Use Row N as Column Names` (promotes that row to column headings and cleans away leading comment/header rows in one undoable step),
+  `Insert Row Above`, `Insert Row Below`, `Delete Row(s)`.
+* On any **row number**: `Use Row N as Column Names`, `Cut`, `Copy`, `Paste`,
   `Insert Row Above`, `Insert Row Below`, `Delete Row(s)`.
 * On any **column header**: `Calculate Column '<name>'...`, `Sort Ascending`,
   `Sort Descending`, `Fill Down`, `Insert Column Before...`,
@@ -35838,6 +37087,29 @@ So copying an ellipse here, then a picture in another program, and pressing
 so until something is copied here again, which puts the object back in
 front.
 
+### Scientific colour palettes and quick colour picker
+
+APlot includes built-in publication-ready colour palettes alongside a fast
+quick-swatch colour popover:
+
+* **Built-in palettes**: *Default (Matplotlib)*, *Okabe-Ito (Colorblind-safe)*,
+  *Nature (NPG)*, *Science (AAAS)*, *Paul Tol Bright*, *Paul Tol Muted*,
+  *Viridis (Discrete)*, and *Grayscale (Print)*.
+* **One-click recolouring**: **Right click on the background** of any diagram
+  and choose **`Apply colour palette`** (or open **`Title and fonts`** and
+  use the **Curve colour palette** selector + **`Apply to curves`**).  Every
+  curve (lines, markers, bars, histograms, error bars, stairs, wireframes, and
+  curve-following fills) updates together in one **`Undo`** step, and the
+  chosen palette is saved with the `.aplt` file and carried by
+  `Copy graph style`.
+* **Default palette for new diagrams**: set **`Settings > Plot > Curve colour
+  palette`**.
+* **Quick-swatch popover**: clicking any colour swatch or **`Choose...`**
+  button across property dialogs opens a compact popover showing the active
+  palette's swatches, essential grayscale & publication colours, recently used
+  colours, a direct `#RRGGBB` hex input, and a **`More...`** button for the
+  native system colour chooser.
+
 ### Copying the style of a graph to another one
 
 When many diagrams have to look alike, one of them is set up and its look
@@ -35865,6 +37137,82 @@ says how many curves took the copied one.  `Paste graph style` is greyed
 out until a style was copied, it can be pasted onto any number of graphs,
 and `Undo` takes a paste back in one step.
 
+### Scientific text formatting, Greek alphabet & symbol palette
+
+A dedicated **second toolbar row** at the top of every diagram window — as
+well as every text dialog (plot title, axis labels, colour bar labels,
+legend boxes, and free text boxes) — provides instant scientific text
+formatting and symbol insertion:
+
+* **Diagram formatting row (Row 2)**: click any title, axis label, legend, or
+  text box (or while editing text in place) and use **`B`** (Bold), **`I`**
+  (Italic), **`Align:`** (Left / Center / Right for multi-line titles and text
+  boxes), **`Edit text...`** (opens the multi-line editor, or creates a new
+  text box), **`Ω Symbols ▾`**, **`x²`**, **`x₂`**, and one-click quick
+  symbols (`±`, `°`, `μ`, `λ`, `Δ`, `α`, `β`, `Ω`).  Clicking **`Ω Symbols ▾`**
+  or a quick symbol while nothing is selected creates a new text box right on
+  the diagram ready for typing.
+
+* **`Ω Symbols ▾` palette**: opens a tabbed symbol picker containing:
+  * **Greek**: all 24 lowercase (`α`–`ω`) plus math variants (`ς ϑ ϕ ϖ ϱ ϵ`)
+    and all 24 uppercase (`Α`–`Ω`) Greek letters.
+  * **Alphabet**: full Latin uppercase (`A`–`Z`), lowercase (`a`–`z`), and
+    scientific/accented letters (`Å`, `Ø`, `ø`, `ß`, `Æ`, accented vowels).
+  * **Math**: arithmetic & relational operators (`±`, `×`, `·`, `≠`, `≈`,
+    `≤`, `≥`), calculus & logic (`∞`, `∂`, `∇`, `∆`, `∑`, `∫`, `√`), and
+    arrows & geometry (`→`, `↔`, `⇌`, `⊥`, `∥`, `∠`, `°`, `′`, `″`).
+  * **Units & Scripts**: physical/typographic units (`℃`, `℉`, `Å`, `Ω`,
+    `µ`, `‰`, `ℏ`, `ℓ`, `ℝ`, `ℂ`, `—`) plus one-click Unicode superscripts
+    (`⁰`–`⁹`, `⁺`, `⁻`, `ⁿ`) and subscripts (`₀`–`₉`, `₊`, `₋`, `ₐ`, `ₓ`).
+  * Hovering over any button shows its full Unicode name; clicking inserts
+    at the cursor without closing the palette so multi-symbol expressions can
+    be composed smoothly.
+* **Superscript (`x²`) & Subscript (`x₂`)**: turn the selected characters
+  into the **Unicode superscript / subscript characters** - `m2` → `m²`,
+  `s-1` → `s⁻¹`, `vmax` → `vₘₐₓ` - the same kind of characters the symbol
+  palette offers, so they are ordinary letters of the text that can be
+  edited, styled and copied like any other.  Pressed again on such
+  characters they become plain again.  Where Unicode (or the font of the
+  diagram) has no such character - a space, a `q`, a Greek letter - the
+  selection is wrapped in Matplotlib mathtext (`$^{...}$` / `$_{...}$`)
+  instead; with nothing selected an empty pair is put in with the cursor
+  inside the braces.
+* **Bold, Italic & Multi-line Alignment**: toggle **Bold** and **Italic** on
+  titles, axis labels, legend boxes, and free text boxes - the whole text, or
+  only the part selected while writing it (`Cmd/Ctrl+B` / `Cmd/Ctrl+I`, see
+  `Writing a text in place`); free text boxes
+  provide a multi-line editor (`Enter` adds a line, `Cmd/Ctrl+Enter` applies)
+  with **Left / Center / Right** multi-line alignment.  All styles are saved
+  in `.aplt` files, copied by `Copy graph style`, and emitted in exported
+  Matplotlib Python scripts.
+
+### Precision diagram layout (Align, Distribute, Smart Snap, Lock & Group)
+
+Row 2 of every diagram window and the object right-click menu include
+precision layout tools for publication-quality annotations and diagrams:
+
+* **Align & Distribute (`Align ▾`)**: select two or more objects (drag a
+  selection box on the background or **`Shift+click`** objects) and choose
+  **Align Left / Center / Right / Top / Middle / Bottom**, or select three or
+  more objects and choose **Distribute Horizontally / Vertically**.  With a
+  single object selected, **Align** aligns it cleanly against the plot axes
+  box.  Every alignment or distribution is undone in one **`Undo`** step.
+* **Smart Snap Guides (`Snap`)**: enabled by default on Row 2.  Dragging any
+  shape, arrow, text box, legend, title, axis label, or multi-selection
+  snaps within 6 pixels to the plot axes edges/centers and other objects'
+  edges/centers, displaying crisp dashed magenta guide lines while dragging
+  (automatically cleared on release and excluded from exported figures).
+* **Object Locking (`Lock` / `Cmd/Ctrl+L`)**: locks selected object(s)
+  against accidental dragging, resizing, rotating, arrow-key nudging, or
+  deletion (locked items display an amber dashed border in groups and a
+  `🔒 Locked` status hint).  Unlock any object with `Cmd/Ctrl+L`, the Row 2
+  `Locked` button, the right-click menu, or right-click paper → **`Unlock
+  all objects`**.
+* **Persistent Grouping (`Cmd/Ctrl+G` / `Shift+Cmd/Ctrl+G`)**: groups two or
+  more selected objects persistently so clicking any member selects and moves
+  the whole group together.  Locks and persistent groups are saved in `.aplt`
+  files and support `Undo`/`Redo`.
+
 ### Writing a text in place
 
 The title, both axis labels, the label of a colour bar, the legend boxes
@@ -35877,8 +37225,10 @@ exactly like renaming a file in the Finder of macOS or in a file manager:
    half seconds after the first click, clearly slower than a double click,
 3. a small white box appears over the text with a **blinking blue cursor
    where the pointer was**, and the text can be edited there,
-4. `Enter` keeps the new text, `Esc` keeps the old one; clicking anywhere
-   else also keeps what was written.
+4. `Enter` starts a **new line**, as in any text field (the editor grows
+   taller with it); `Esc`, `Cmd/Ctrl+Enter` or a click anywhere else
+   **finishes** the writing and keeps what was written - `Undo` takes it
+   back in one step.
 
 | Click | What happens |
 | --- | --- |
@@ -35908,8 +37258,7 @@ be **released** on the same spot, so pressing on a selected text and
 
 While the little editor is open the arrow keys, `Delete`, `Ctrl/Cmd+C` and
 `Ctrl/Cmd+V` belong to the **text**, not to the selected object, so the
-text is edited the way any text field is edited.  `Shift+Enter` starts a
-new line inside a text box.  Only the text is changed; the font size, the
+text is edited the way any text field is edited.  Only the text is changed; the font size, the
 colour, the position, the distance from the axis, the frame and the
 background all stay as they were.
 
@@ -35920,6 +37269,41 @@ Two texts are special, in the same way as in their dialogs:
   empty text does in the legend dialog,
 * writing **nothing** into the label of a colour bar takes the label away;
   `Colour bar label` of the curve properties brings it back.
+
+**A part of the text can be bold or italic**: select it in the editor (with
+the mouse or `Shift+arrows`) and press `Cmd/Ctrl+B` or `Cmd/Ctrl+I`, or `B` /
+`I` of the second toolbar row.  Only the selected part changes - **it is
+shown bold or italic right in the editor**, just as it will be drawn - and
+pressed again it is plain again; `B` and `I` light up when the selected
+part is bold or italic.  Letters typed right after a bold word go on in
+bold, as in a word processor; `Cmd/Ctrl+B` / `Cmd/Ctrl+I` with nothing
+selected switch the style of what is typed next.  The second row's `B` and
+`I` with nothing selected style the whole text, as before (as do the
+`Bold` and `Italic` boxes of the property windows).
+
+Matplotlib draws a text in a single font, so when the writing is finished
+a styled part is stored in its mathtext - `$\\mathbf{...}$` (bold),
+`$\\mathit{...}$` (italic), `$\\mathbfit{...}$` (both) - which is also what an
+exported matplotlib script holds:
+
+    Electric $\\mathbf{field\\ strength}$ $\\mathit{E}$ (V/m)
+
+The editor never shows this markup, but **mathtext written by hand still
+works**: whatever is typed between `$` signs - `$^{2}$`, `$\\alpha$`, or a
+`$\\mathbf{...}$` of one's own - is kept exactly as written, and a hand-written
+bold or italic part is shown in its font the next time.  A text that is
+only opened and closed is kept exactly as it was.
+
+The styled parts are drawn in the font of the diagram, not in the font of
+the formulas, so they fit into the rest of the text; in a title that is
+bold (or italic) as a whole, its formulas and exponents are bold (or
+italic) as well.  The characters `" # ' \\ ^ ~` keep their plain look.  The
+text fields of the property windows (title, axis labels, legend boxes,
+colour bar labels and text boxes) show bold and italic parts the same way
+and take the same keys.  These fields grow with the lines written into
+them (up to six), so a title or label of two lines is seen whole when its
+window opens: `Enter` starts a new line there too, `Cmd/Ctrl+Enter`
+applies and `Tab` moves to the next field.
 
 Writing in place is a command like any other: `Undo` takes it back.  A
 property window that is open at the same time shows the new text at once
@@ -36803,9 +38187,14 @@ the pointer becomes a hand over the frame.
 ### The menu bar of the diagram window
 
 A diagram window carries the same menu bar as the spreadsheet window
-(`APlot`, `File`, `Edit`, `Plot`, `Help`), so files can be opened and saved
-and the settings and the documentation can be reached without going back to
-the main window.  The `Edit` menu acts on the window it was opened from, so
+(`APlot`, `File`, `Edit`, `Plot`, `Window`, `Help`), so files can be opened and
+saved, open windows can be switched (`Window`, or `F6` to cycle between the
+spreadsheet and open diagrams), and the settings, keyboard shortcuts
+(`Help > Keyboard shortcuts`, or the `?` button at the bottom right of any
+diagram) and documentation can be reached without going back to the main
+window.  Each diagram window is titled `Graph N — <Title or Tab Name>` so
+multiple open diagrams are easy to tell apart, and its bottom status bar shows
+a concise context-sensitive hint for whichever object or tool is active.  The `Edit` menu acts on the window it was opened from, so
 the very same `Cut`, `Copy`, `Paste` and `Duplicate` work on the selected
 object here and on the block of cells there (section 3).  This matters on macOS, where the menu bar always belongs to
 the window that has the focus.  In a diagram window the `Plot` menu holds
@@ -36916,10 +38305,12 @@ belong to the characters of that text, exactly as everywhere else.
 
 | Menu item | Key | What it does |
 | --- | --- | --- |
+| New graph | `Cmd/Ctrl+N` | Starts a fresh, empty workbook (asks about unsaved edits first). |
 | Open graph (.aplt) | `Cmd/Ctrl+O` | Loads a complete APlot document: the data and the diagrams.  This is the **folder button** of the toolbar. |
+| Open Recent | | Reopens recently opened/saved `.aplt` graphs or recently imported data files (with `Clear Recent Files` at the bottom). |
 | Save graph (.aplt) | `Cmd/Ctrl+S` | Saves the data together with every diagram that is open.  This is the **disc button** of the toolbar. |
 | Save graph as... | | The same, always asking for a new name. |
-| Import data (CSV, TXT, DAT)... | `Cmd/Ctrl+I` | Reads a text data file into the sheet; the separator is recognised automatically.  This is the **arrow button** of the toolbar. |
+| Import data (CSV, TXT, DAT)... | `Cmd/Ctrl+I` | Reads one or more data files (CSV, TXT, DAT, TSV, ASC, XLSX); opens new tabs when the active sheet already holds data.  This is the **arrow button** of the toolbar (files can also be dragged and dropped onto the window). |
 | Export data (CSV, TXT, DAT)... | `Shift+Cmd/Ctrl+S` | Writes the sheet into a text data file (`.csv`, `.txt`, `.dat`). |
 | Export figure (image)... | `Cmd/Ctrl+E` | Writes the graph as a picture (PNG, PDF, SVG, ...), cut out of the page. |
 | Export as matplotlib script... | `Shift+Cmd/Ctrl+E` | Writes the diagram as a Python program. |
@@ -36942,8 +38333,15 @@ and the name of the file is shown in the title bar of the table window.
 
 **Nothing is lost by accident.**  The program knows whether anything has
 been changed since the last save (moving or resizing a window does not
-count).  If it has, then closing the diagram or leaving the program asks
-first (and when nothing has been changed, it simply closes):
+count), marks the title bar with a **`•`** while unsaved edits are present
+(and the native unsaved dot on macOS), and writes a lightweight **crash-recovery
+snapshot** to `~/.aplot/recovery/` - every minute, while there are unsaved
+edits that changed since the last snapshot.  Every running APlot (a graph
+opened with `Open in new window` runs in a program of its own) has its own
+snapshot, so one never overwrites or removes another's.  The snapshot is
+removed on save or clean exit, and offered for recovery when APlot starts
+again after an unexpected crash.  If edits are unsaved, closing the diagram
+or leaving the program asks first (and when nothing has been changed, it simply closes):
 
 > This graph has been edited and not saved.  Save it now?
 
@@ -37260,7 +38658,7 @@ less room than a title.
 | --- | --- |
 | Windows | Start size of the main window and of the diagram windows, whether the property windows stay above the diagram, and the size of the text in the windows (85 % on a Mac, 100 % elsewhere). |
 | Spreadsheet | Number of rows and column names at start, column width, font size, automatic row adding. |
-| Plot | **Page size** (the size of the diagram itself - see `The page`) and resolution, the title pattern (`{x}` is the name of the X column), default Y label, default line style and width, the marker of the first curve and whether every curve gets a different one, marker size and edge width, hollow markers, legend visibility, starting corner, frame and background of the legend boxes, the default fill under the curves (colour, opacity, pattern, baseline), and whether the axes of a new diagram begin and end on a tick (`Axes begin and end on a tick`, on - see `Axes properties`). |
+| Plot | **Page size** (the size of the diagram itself - see `The page`) and resolution, the title pattern (`{y} vs {x}` by default - `"Data vs x"` when no axis labels are given, exchanging `Data` with the Y label and `x` with the X label), default Y label, default line style and width, the marker of the first curve and whether every curve gets a different one, marker size and edge width, hollow markers, legend visibility, starting corner, frame and background of the legend boxes, the default fill under the curves (colour, opacity, pattern, baseline), whether the axes of a new diagram begin and end on a tick (`Axes begin and end on a tick`, on - see `Axes properties`), and whether open diagrams update automatically when the sheet changes (`Auto` switch beside `Update`, on). |
 | Fonts | **The font of the diagrams** (first line), then the size and colour of the title, the axis labels, the axis numbers and the legend boxes, and the starting distance (in pixels) of the title, the axis labels and the axis numbers. |
 | Grid | Default grid: major and minor lines, colour, style, width, number of minor ticks. |
 | Frame | Default frame style, thickness, colour, tick lengths, background colours, and the default size and origin of the axes (as fractions of the page). |
@@ -37269,7 +38667,7 @@ less room than a title.
 | Arrows | The head type the arrow tool starts with, whether new arrows have heads at both ends (`Arrow heads at`), the head size in pixels, and the line style, thickness and colour of new arrows. |
 | Data files | Field separator and decimal sign of text data files (`auto` recognises them). |
 | Updates | Whether APlot looks for a new version on GitHub once a week, at the start (see `Updates`). |
-| Questions | Whether APlot asks before deleting rows and before deleting columns - each can be switched off in its own question window too (see `Questions that can be switched off`). |
+| Questions | Whether APlot asks before deleting rows and before deleting columns - each can be switched off in its own question window too (see `Questions that can be switched off`) - and what to do when a `.aplt` graph file is dropped onto a window that already holds another graph (`Ask every time`, `Open in new window`, `Add to current graph (merge)`, or `Replace current graph`). |
 
 Window sizes and plot defaults are used by windows opened after saving;
 diagrams that are already open keep their settings.
@@ -37357,7 +38755,7 @@ The numbers follow Semantic Versioning, `MAJOR.MINOR.PATCH` - see
 
 | Version | Date | What changed |
 | --- | --- | --- |
-| 1.11.0 | 2026-12-11 | **Smoother plotting, live auto-update & refreshed toolbar**: added `Cmd/Ctrl+P` (Plot), `Cmd/Ctrl+U` (Update), a sliding `Auto` update switch (ON by default) that refreshes open diagrams live as the sheet changes, shorter label-aware default titles (`Data vs x` / `{y} vs {x}`), and custom icons for `Update` and `Regression`.  **Drag-and-drop, non-destructive multi-file import & row headers**: drop CSV/TXT/DAT/XLSX or `.aplt` files onto the main window or diagram windows; dropping a `.aplt` onto an open graph offers a non-blocking choice (`Open in new window`, `Add to current graph`, or `Replace current graph`, with `Remember my choice` in `Settings > Questions`); `File > Import data` (`Cmd/Ctrl+I`) preserves existing tabs; right-clicking any cell or row number offers `Use Row N as Column Names`.  **Project safety & workspace navigation**: added `File > New graph` (`Cmd/Ctrl+N`), `File > Open Recent` (up to 12 files), an unsaved-changes title-bar indicator (`•`), periodic crash-recovery autosave, meaningful dynamic diagram titles (`Graph N — Title`), a `Window` switcher menu (`F6`), a single-line context-sensitive diagram status bar, and a `?` / `Help > Keyboard shortcuts` cheat sheet.  **Quick-swatch colour picker & scientific colour palettes**: clicking any colour swatch opens a fast popover with active-palette swatches, grayscale & publication colours, recent colours, `#RRGGBB` hex input, and native OS fallback; added 8 built-in palettes (Matplotlib, Okabe-Ito, Nature, Science, Paul Tol Bright/Muted, Viridis, Grayscale) selectable in `Settings > Plot`, `Title and fonts`, and diagram right-click → `Apply colour palette` (single-step `Undo`).  **Diagram formatting row (Row 2), scientific symbols & precision layout**: added a second toolbar row on every diagram with `B` (Bold), `I` (Italic), multi-line `Align` (Left/Center/Right), multi-line `Edit text...`, `Ω Symbols ▾` (full lowercase & uppercase Greek alphabet + math variants, full Latin `A–Z`/`a–z` + accented letters, math/operators, units & Unicode super/subscripts), `x²`/`x₂` mathtext wrappers, quick symbol buttons, an **Align** icon menu (`Align` & `Distribute`), live **Smart Snap Guides** (`Snap`), **Object Locking** (`Lock` / `Cmd/Ctrl+L`), and **Persistent Grouping** (`Cmd/Ctrl+G` / `Shift+Cmd/Ctrl+G`, plus `Shift+click` multi-select).  Right-click preserves existing selections, and top-row diagram tooltips pop up cleanly above their buttons without overlapping zoom controls. |
+| 1.11.0 | 2026-12-11 | **Smoother plotting, live auto-update & refreshed toolbar**: added `Cmd/Ctrl+P` (Plot), `Cmd/Ctrl+U` (Update), a sliding `Auto` update switch (ON by default) that refreshes open diagrams live as the sheet changes, shorter label-aware default titles (`Data vs x` / `{y} vs {x}`), and custom icons for `Update` and `Regression`.  **Drag-and-drop, non-destructive multi-file import & row headers**: drop CSV/TXT/DAT/XLSX or `.aplt` files onto the main window or diagram windows (and name data files on the command line: `aplot.py data.csv`); dropping a `.aplt` onto an open graph offers a non-blocking choice (`Open in new window`, `Add to current graph`, or `Replace current graph`, with `Remember my choice` in `Settings > Questions`); `File > Import data` (`Cmd/Ctrl+I`) preserves existing tabs; right-clicking any cell or row number offers `Use Row N as Column Names`.  **Project safety & workspace navigation**: added `File > New graph` (`Cmd/Ctrl+N`), `File > Open Recent` (up to 12 files), an unsaved-changes title-bar indicator (`•`), periodic crash-recovery autosave (one snapshot per running APlot, written only when the unsaved work changed), meaningful dynamic diagram titles (`Graph N — Title`), a `Window` switcher menu (`F6`), a single-line context-sensitive diagram status bar, and a `?` / `Help > Keyboard shortcuts` cheat sheet.  **Quick-swatch colour picker & scientific colour palettes**: clicking any colour swatch opens a fast popover with active-palette swatches, grayscale & publication colours, recent colours, `#RRGGBB` hex input, and native OS fallback (any click outside it or `Esc` closes it); added 8 built-in palettes (Matplotlib, Okabe-Ito, Nature, Science, Paul Tol Bright/Muted, Viridis, Grayscale) selectable in `Settings > Plot`, `Title and fonts`, and diagram right-click → `Apply colour palette` (single-step `Undo`); the palette is saved with the graph and carried by `Copy graph style`, while locks and groups stay with their own graph.  **Diagram formatting row (Row 2), scientific symbols & precision layout**: added a second toolbar row on every diagram with `B` (Bold), `I` (Italic), multi-line `Align` (Left/Center/Right), multi-line `Edit text...`, `Ω Symbols ▾` (full lowercase & uppercase Greek alphabet + math variants, full Latin `A–Z`/`a–z` + accented letters, math/operators, units & Unicode super/subscripts), `x²`/`x₂` mathtext wrappers, quick symbol buttons, an **Align** icon menu (`Align` & `Distribute`), live **Smart Snap Guides** (`Snap`), **Object Locking** (`Lock` / `Cmd/Ctrl+L`), and **Persistent Grouping** (`Cmd/Ctrl+G` / `Shift+Cmd/Ctrl+G`, plus `Shift+click` multi-select).  A right click on a member of the selection keeps the selection (on another object it selects that object); bold, italic and alignment are saved, copied and written into exported matplotlib scripts; and top-row diagram tooltips pop up cleanly above their buttons without overlapping zoom controls.  **Writing in place**: `Enter` starts a new line (also on the numeric keypad); `Esc`, `Cmd/Ctrl+Enter` or a click elsewhere finishes and keeps the text; a selected part becomes bold or italic with `Cmd/Ctrl+B` / `Cmd/Ctrl+I` or `B` / `I` of the second row and **is shown so in the editor** - on the diagram and in the text fields of the property windows - while it is stored as `$\\mathbf{...}$` / `$\\mathit{...}$` (hand-written mathtext keeps working; an unchanged text stays as written); styled parts and the formulas of a bold or italic title are drawn in the font and style of their text; `x²` / `x₂` turn the selection into Unicode super- / subscript characters (`m²`, `s⁻¹`, `vₘₐₓ`; mathtext only where none exists); window titles show the text without markup; the text fields of the title, the axis labels, the legend boxes and the colour bar label grow with their lines (a label of two lines opens whole), `Enter` starts a line there and `Cmd/Ctrl+Enter` applies.  **Fix**: one double click opens the label window of an axis of a **graph in space** - before, every drawing put the x and y labels in the middle of a flat axis until the picture was painted, so the second click missed them and many clicks were needed; a double click whose two presses are a few pixels apart (a shaky hand) counts as one as well.  **Fix**: on Linux with Wayland (GNOME, KDE) a file dropped from the file manager onto the white sheet was refused, while one dropped on the grey part of the window opened - tkdnd before 2.10 fetched the dropped data on every pointer move and lost the drop to a "drag left" message arriving meanwhile; APlot now prefers the newer tkdnd of `tkinterdnd2` and gives an older one of the system (`apt install tkdnd`) the same two corrections.  **Fix**: a diagram, a property window or a sheet closed within seconds of a message (`New graph` right after `Lock` or `Apply colour palette`, for example) left a timer behind that could later call into another window and raise an error; the timers now go with their window. |
 | 1.10.2 | 2026-12-09 | **Property windows fit a 1280 x 800 screen**: `Curve properties` of ten of the fifteen plot styles (up to 970 points tall for a surface in space), `Axes properties` and the settings were taller than such a screen, and their buttons were out of reach below its edge.  Now the buttons of every property window stay at its bottom, and what is above them scrolls - with a scroll bar, the wheel and `Tab`, which brings the field it goes to into view - as soon as the whole window would not fit the screen; a window that fits looks as before.  In `Regression` the lists of parameters and of results still give up rows first.  **The opacity of a smooth colour surface**: with `Shading` set to `Smooth (colours blended)`, lowering `Opacity` made only the colour bar paler - a measured 512 x 512 grid (an SHG d-scan trace) stayed as solid as before, because its cells are smaller than a point of the screen and the edges of their smooth triangles, laid over each other, piled the opacity up again.  Such a surface now has the opacity that is set, on the screen, in the saved PNG, PDF and SVG (where matplotlib drew it opaque before; it goes into them as a picture now, which also makes the SVG of such a grid a few hundred kB instead of more than a gigabyte) and in the exported matplotlib program.  **Windows placed right on Linux**: the curve window that takes the place of another one (`Curve properties`, a curve chosen at its top) moved 7 points lower each time under GNOME, and a property window opened beside a diagram was not level with it - APlot took every title bar for 30 points tall, GNOME draws 37.  The title bar is now measured on the screen.  **The axes of a surface in space are named as they are**: `Axes properties` of a `3D Surface` or a `3D Wireframe` showed a `Left Y axis` and a `Right Y axis` page, although such a graph has three axes and no left or right side; its tabs are now `X axis`, `Y axis` and `Z axis` (with `Title and fonts` and `Frame and origin`), the direction box offers `No Y axis`, and the messages and the label window of the Y axis say `Y axis` as well.  **Fixes on macOS**: a script that had a pyplot figure in a Tk window - made and closed before `aplot.Graph` - no longer hangs while the graph is made; `Lowest Z` typed equal to `Highest Z` no longer leaves an empty colour bar behind; a field reached with `Tab` in a list that scrolls is shown whole, not cut by half a row; the manual shows the icon of APlot at its top. |
 | 1.10.1 | 2026-12-08 | **A big colour surface answers at once**: a measured 512 x 512 grid (an SHG d-scan trace, 262 144 points) took a third of a second for every test of what lies under the pointer - at every move of the mouse over the graph, and four or five times for one double click - and its first click another second; the surface is now found by the box of its cells (the same answer, in a hundredth of the time), and `Curve properties` opens in under half a second.  **Typing in `Curve properties` keeps up**: every key of the legend text drew the surface again eight times (once for every group of settings the window sends, changed or not) and then the whole diagram; a setting that did not change is not drawn again any more, and the legend text, the label of the colour bar and `Lowest Z` / `Highest Z` are drawn when the typing pauses, so the field shows every key at once.  **A colour bar begins and ends on a major tick**: an end of the colour scale that follows the data is rounded out to the next tick, as the range of an axis is (`0` ... `25000` instead of `-65` ... `20254`), on a step of 1, 2, 2.5 or 5 that the bar keeps for its ticks; on a logarithmic scale it goes to the next power of ten.  The fields of the `Colour bar` window show these ends.  **A logarithmic colour bar keeps its minor ticks**: with `Lowest Z` typed one decade lower (1e-5 instead of the 2e-5 of the data) matplotlib wrote only every other power and dropped the minor ticks altogether; up to ten decades every power is now written, with the eight minor ticks between, whatever range is typed - in the diagram and in the exported matplotlib program.  **The colour of the label of a colour bar** is chosen in the `Colour bar` window (`Label colour`) and in `Curve properties` beside `Colour bar label`; the two windows show the same colour, it is saved with the graph and written into the exported program.  **A script may draw with `matplotlib.pyplot` before `aplot.Graph`**: importing `aplot` chose the Tk backend of matplotlib for the whole script, so a script that had asked for `Agg` drew its pyplot figures in Tk windows of their own after all, and the hidden drawing session of `Graph` - started after one of those had been made and closed - never finished starting and the script hung.  APlot draws its diagrams without pyplot and now chooses the backend only when it runs as the program itself: a script keeps the backend it chose, and the order of its pyplot and APlot figures no longer matters.  A pyplot figure still open in a Tk window when `Graph` starts is named in the error, with how to close it.  **Markers are no longer cut by the frame**: rounded out to the ticks, the automatic range often ended exactly on the first or the last point, and the frame cut its marker in half (in a corner, to a quarter).  The range now takes in the markers as they are drawn, whatever their size: such an end moves out to the next tick (points 0 ... 10 give -2 ... 12), on a logarithmic axis to the next power.  A curve without markers, points clear of the ends and a range typed in are left as they were. |
 | 1.10.0 | 2026-11-30 | **Sorting the rows with two buttons**: in the first row of the toolbar, after the column tools, `Sort increasing` (an arrow down beside `1` over `9`) and `Sort decreasing` (`9` over `1`) put the rows in order - also in the right click menu of a cell.  One cell selected sorts the whole sheet by the X column; a block of several rows sorts only those rows, by the column of the block (whole rows: by X).  Whole rows move, so X keeps its Y values; numbers come first, then words, and empty cells stay at the bottom both ways.  Formulas, left out values and colours go with their rows, and the references of the formulas follow the values they read (`=A3*2` moved to row 5 becomes `=A5*2`).  One `Undo` step takes a sort back.  **`Sort Ascending / Descending` of a column heading fixed**: a column with many words or empty cells put the empty rows at the top, the formulas kept reading their old rows, and a sort took two `Undo` steps; it now sorts as the buttons do.  **The paint bucket and the `#` button changed places**: the bucket stands under `Add row`, the `#` button right of it. |
@@ -37411,6 +38809,45 @@ The numbers follow Semantic Versioning, `MAJOR.MINOR.PATCH` - see
 """
 
 
+def process_alive(pid):
+    """True while the process `pid` is running (crash-recovery snapshots of
+    other APlot windows are left alone while their program runs)."""
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return False
+    if pid <= 0:
+        return False
+    if pid == os.getpid():
+        return True
+    if sys.platform == "win32":
+        # os.kill(pid, 0) would *terminate* the process on Windows
+        try:
+            import ctypes
+            kernel32 = ctypes.windll.kernel32
+            handle = kernel32.OpenProcess(0x1000, False, pid)   # QUERY_LIMITED
+            if not handle:
+                return False
+            try:
+                code = ctypes.c_ulong()
+                if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                    return False
+                return code.value == 259                       # STILL_ACTIVE
+            finally:
+                kernel32.CloseHandle(handle)
+        except Exception:
+            return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True                   # it exists, it is someone else's
+    except OSError:
+        return False
+    return True
+
+
 def shortcuts_text():
     """Organized keyboard shortcuts & diagram interaction quick reference."""
     m = ACCEL_NAME
@@ -37453,6 +38890,8 @@ Spreadsheet Navigation
 Diagram Direct Manipulation
   One click          Select title, axis label, legend, note, shape, arrow, colour bar, or axis line
   Slow second click  Edit title, axis label, legend, note, or colour bar label in place
+  While writing      Enter: new line; Esc / {m}+Enter / click elsewhere: finish
+  {m}+B / {m}+I      Bold / italic for the selected part (or for what is typed next)
   Double-click       Open properties (curve, legend, axis, title, frame, shape, arrow, colour bar)
   Drag curve/axis    Move the whole graph on the page
   Drag background    Marquee-select multiple objects (Shift+click toggles an object)
@@ -40084,9 +41523,48 @@ class App:
         self._recent_menus = alive
 
     # -- crash-recovery autosave -------------------------------------------
+    def recovery_folder(self):
+        """The folder of the crash-recovery snapshots."""
+        return self.settings.path.parent / "recovery"
+
     def recovery_path(self):
-        """Where periodic crash-recovery snapshots are stored."""
-        return self.settings.path.parent / "recovery" / "autosave.json"
+        """Where this program's crash-recovery snapshots are stored.
+
+        Every running APlot has a file of its own (named by its process
+        number): `Open in new window` starts a second program, and one file
+        for both would let the one overwrite - and, on a clean quit, delete
+        - the snapshot of the other.
+        """
+        return self.recovery_folder() / f"autosave-{os.getpid()}.json"
+
+    @staticmethod
+    def _recovery_owner(path):
+        """The process number in the name of a snapshot (None: unknown)."""
+        match = re.fullmatch(r"autosave-(\d+)\.json", Path(path).name)
+        return int(match.group(1)) if match else None
+
+    def orphan_recoveries(self):
+        """Snapshots left behind by an APlot that is not running any more,
+        the newest first (the old single `autosave.json` counts as one)."""
+        folder = self.recovery_folder()
+        try:
+            found = [one for one in folder.glob("autosave*.json")
+                     if one.is_file()]
+        except OSError:
+            return []
+        orphans = []
+        for one in found:
+            owner = self._recovery_owner(one)
+            if owner == os.getpid():
+                continue
+            if owner is not None and process_alive(owner):
+                continue              # another APlot window is still working
+            orphans.append(one)
+        try:
+            orphans.sort(key=lambda one: one.stat().st_mtime, reverse=True)
+        except OSError:
+            pass
+        return orphans
 
     def _schedule_autosave(self):
         self._cancel_autosave()
@@ -40113,7 +41591,12 @@ class App:
             return
         try:
             if self._dirty and self.is_modified():
-                self.write_recovery_snapshot()
+                # a large sheet is written only when it changed since the
+                # last snapshot, not again every minute
+                signature = self.project_signature()
+                if signature != getattr(self, "_recovery_signature", None):
+                    if self.write_recovery_snapshot():
+                        self._recovery_signature = signature
         except Exception:
             pass
         self._schedule_autosave()
@@ -40136,10 +41619,12 @@ class App:
         except Exception:
             return False
 
-    def _clear_recovery(self):
-        """Remove any leftover recovery snapshot after a save or clean exit."""
+    def _clear_recovery(self, path=None):
+        """Remove this program's snapshot (or `path`) after a save or a
+        clean exit - never the snapshot of another APlot that is running."""
+        self._recovery_signature = None
         try:
-            target = self.recovery_path()
+            target = Path(path) if path is not None else self.recovery_path()
             if target.is_file():
                 target.unlink()
         except OSError:
@@ -40149,18 +41634,19 @@ class App:
         """Offer to restore unsaved work left behind by an unexpected exit."""
         if self.hidden or getattr(self, "_skip_recovery", False):
             return False
-        target = self.recovery_path()
-        if not target.is_file():
+        orphans = self.orphan_recoveries()
+        if not orphans:
             return False
+        target = orphans[0]
         try:
             with open(target, "r", encoding="utf-8") as handle:
                 payload = json.load(handle)
         except (OSError, ValueError):
-            self._clear_recovery()
+            self._clear_recovery(target)
             return False
         document = payload.get("document") if isinstance(payload, dict) else None
         if not isinstance(document, dict) or document.get("format") != "aplot":
-            self._clear_recovery()
+            self._clear_recovery(target)
             return False
         when = payload.get("saved_at")
         stamp = (time.strftime("%Y-%m-%d %H:%M", time.localtime(when))
@@ -40172,7 +41658,7 @@ class App:
             f"APlot found an unsaved recovery snapshot from {stamp}{about}.\n\n"
             "Would you like to restore it?",
             parent=self.root)
-        self._clear_recovery()
+        self._clear_recovery(target)
         if not restore:
             return False
         ok = self.load_document(document, path=None)

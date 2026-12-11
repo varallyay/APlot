@@ -389,6 +389,7 @@ is old and comes with an old Tk that macOS itself calls deprecated.
 
     sudo apt install python3-tk python3-numpy python3-pandas python3-matplotlib
     sudo apt install python3-pil python3-pil.imagetk python3-openpyxl    # optional
+    sudo apt install tkdnd             # optional: dropping files onto APlot
 
 then `python3 aplot.py` - its first start offers to install it, with its
 menu entry (see `Installing APlot`).
@@ -2731,11 +2732,20 @@ formatting and symbol insertion:
   * Hovering over any button shows its full Unicode name; clicking inserts
     at the cursor without closing the palette so multi-symbol expressions can
     be composed smoothly.
-* **Superscript (`x²`) & Subscript (`x₂`)**: wraps selected text in
-  Matplotlib mathtext (`$^{...}$` / `$_{...}$`), or inserts an empty pair
-  and places the cursor inside the braces when nothing is selected.
+* **Superscript (`x²`) & Subscript (`x₂`)**: turn the selected characters
+  into the **Unicode superscript / subscript characters** - `m2` → `m²`,
+  `s-1` → `s⁻¹`, `vmax` → `vₘₐₓ` - the same kind of characters the symbol
+  palette offers, so they are ordinary letters of the text that can be
+  edited, styled and copied like any other.  Pressed again on such
+  characters they become plain again.  Where Unicode (or the font of the
+  diagram) has no such character - a space, a `q`, a Greek letter - the
+  selection is wrapped in Matplotlib mathtext (`$^{...}$` / `$_{...}$`)
+  instead; with nothing selected an empty pair is put in with the cursor
+  inside the braces.
 * **Bold, Italic & Multi-line Alignment**: toggle **Bold** and **Italic** on
-  titles, axis labels, legend boxes, and free text boxes; free text boxes
+  titles, axis labels, legend boxes, and free text boxes - the whole text, or
+  only the part selected while writing it (`Cmd/Ctrl+B` / `Cmd/Ctrl+I`, see
+  `Writing a text in place`); free text boxes
   provide a multi-line editor (`Enter` adds a line, `Cmd/Ctrl+Enter` applies)
   with **Left / Center / Right** multi-line alignment.  All styles are saved
   in `.aplt` files, copied by `Copy graph style`, and emitted in exported
@@ -2780,8 +2790,10 @@ exactly like renaming a file in the Finder of macOS or in a file manager:
    half seconds after the first click, clearly slower than a double click,
 3. a small white box appears over the text with a **blinking blue cursor
    where the pointer was**, and the text can be edited there,
-4. `Enter` keeps the new text, `Esc` keeps the old one; clicking anywhere
-   else also keeps what was written.
+4. `Enter` starts a **new line**, as in any text field (the editor grows
+   taller with it); `Esc`, `Cmd/Ctrl+Enter` or a click anywhere else
+   **finishes** the writing and keeps what was written - `Undo` takes it
+   back in one step.
 
 | Click | What happens |
 | --- | --- |
@@ -2811,8 +2823,7 @@ be **released** on the same spot, so pressing on a selected text and
 
 While the little editor is open the arrow keys, `Delete`, `Ctrl/Cmd+C` and
 `Ctrl/Cmd+V` belong to the **text**, not to the selected object, so the
-text is edited the way any text field is edited.  `Shift+Enter` starts a
-new line inside a text box.  Only the text is changed; the font size, the
+text is edited the way any text field is edited.  Only the text is changed; the font size, the
 colour, the position, the distance from the axis, the frame and the
 background all stay as they were.
 
@@ -2823,6 +2834,41 @@ Two texts are special, in the same way as in their dialogs:
   empty text does in the legend dialog,
 * writing **nothing** into the label of a colour bar takes the label away;
   `Colour bar label` of the curve properties brings it back.
+
+**A part of the text can be bold or italic**: select it in the editor (with
+the mouse or `Shift+arrows`) and press `Cmd/Ctrl+B` or `Cmd/Ctrl+I`, or `B` /
+`I` of the second toolbar row.  Only the selected part changes - **it is
+shown bold or italic right in the editor**, just as it will be drawn - and
+pressed again it is plain again; `B` and `I` light up when the selected
+part is bold or italic.  Letters typed right after a bold word go on in
+bold, as in a word processor; `Cmd/Ctrl+B` / `Cmd/Ctrl+I` with nothing
+selected switch the style of what is typed next.  The second row's `B` and
+`I` with nothing selected style the whole text, as before (as do the
+`Bold` and `Italic` boxes of the property windows).
+
+Matplotlib draws a text in a single font, so when the writing is finished
+a styled part is stored in its mathtext - `$\mathbf{...}$` (bold),
+`$\mathit{...}$` (italic), `$\mathbfit{...}$` (both) - which is also what an
+exported matplotlib script holds:
+
+    Electric $\mathbf{field\ strength}$ $\mathit{E}$ (V/m)
+
+The editor never shows this markup, but **mathtext written by hand still
+works**: whatever is typed between `$` signs - `$^{2}$`, `$\alpha$`, or a
+`$\mathbf{...}$` of one's own - is kept exactly as written, and a hand-written
+bold or italic part is shown in its font the next time.  A text that is
+only opened and closed is kept exactly as it was.
+
+The styled parts are drawn in the font of the diagram, not in the font of
+the formulas, so they fit into the rest of the text; in a title that is
+bold (or italic) as a whole, its formulas and exponents are bold (or
+italic) as well.  The characters `" # ' \ ^ ~` keep their plain look.  The
+text fields of the property windows (title, axis labels, legend boxes,
+colour bar labels and text boxes) show bold and italic parts the same way
+and take the same keys.  These fields grow with the lines written into
+them (up to six), so a title or label of two lines is seen whole when its
+window opens: `Enter` starts a new line there too, `Cmd/Ctrl+Enter`
+applies and `Tab` moves to the next field.
 
 Writing in place is a command like any other: `Undo` takes it back.  A
 property window that is open at the same time shows the new text at once
@@ -3854,9 +3900,12 @@ and the name of the file is shown in the title bar of the table window.
 been changed since the last save (moving or resizing a window does not
 count), marks the title bar with a **`•`** while unsaved edits are present
 (and the native unsaved dot on macOS), and writes a lightweight **crash-recovery
-snapshot** every minute to `~/.aplot/recovery/autosave.json` (removed
-automatically on save or clean exit, and offered for recovery if APlot
-restarts after an unexpected crash).  If edits are unsaved, closing the diagram
+snapshot** to `~/.aplot/recovery/` - every minute, while there are unsaved
+edits that changed since the last snapshot.  Every running APlot (a graph
+opened with `Open in new window` runs in a program of its own) has its own
+snapshot, so one never overwrites or removes another's.  The snapshot is
+removed on save or clean exit, and offered for recovery when APlot starts
+again after an unexpected crash.  If edits are unsaved, closing the diagram
 or leaving the program asks first (and when nothing has been changed, it simply closes):
 
 > This graph has been edited and not saved.  Save it now?
