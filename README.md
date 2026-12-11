@@ -35,7 +35,7 @@ It also answers a few questions on the command line:
 
 ## Version
 
-This is **APlot 1.10.2 (2026-12-09)**.  The number is written in one place
+This is **APlot 1.11.0 (2026-12-11)**.  The number is written in one place
 only, `APP_VERSION` near the top of `aplot.py` (with `APP_VERSION_DATE`
 beside it); the About window, `python3 aplot.py --version`, APlot.app on a
 Mac and every saved `.aplt` file (`application_version` in
@@ -207,9 +207,9 @@ Installing them:
   (once) - or in Terminal `xattr -dr com.apple.quarantine
   /Applications/APlot.app`.  "Read me first.txt" in the disk image says
   this, and the Quick Look extensions are in it as an optional `.zip`.
-* **.deb**: `sudo apt install ./aplot_1.10.2_amd64.deb` (a double click
+* **.deb**: `sudo apt install ./aplot_1.11.0_amd64.deb` (a double click
   opens it in the software installer too).  **.rpm**: `sudo dnf install
-  ./aplot-1.10.2-1.x86_64.rpm` (openSUSE: `sudo zypper install
+  ./aplot-1.11.0-1.x86_64.rpm` (openSUSE: `sudo zypper install
   --allow-unsigned-rpm ...`).  APlot is then in the applications menu,
   `aplot` starts it in a terminal, and the graph files have their icon and
   picture; it lives in `/usr/lib/aplot`, and even the thumbnailer runs on
@@ -273,8 +273,8 @@ updated with the newest `aplot.py` of the `main` branch, as always.
   the `.rpm` on Fedora and the `.msi` on Windows and tests each, and only
   then publishes the release with every package at once:
 
-        git tag -a v1.10.2 -m "APlot 1.10.2"
-        git push origin v1.10.2
+        git tag -a v1.11.0 -m "APlot 1.11.0"
+        git push origin v1.11.0
 
   (`Actions > Packages > Run workflow` builds and tests everything without
   a release; the packages are then downloads of that run.)  The releases
@@ -694,10 +694,11 @@ sheets together:
 
 | Button | Row | What it does |
 | --- | --- | --- |
-| Plot (split button) | first | The word `Plot` beside a picture of the style it will draw. Clicking it opens a NEW diagram with that style; clicking the arrow on its right opens the style menu to choose among 15 styles. |
-| Update | first | Sends the current data to the diagrams that are already open, keeping every style setting.  The diagrams come to the front, and the one used last **gets the keyboard** as well - the arrow keys move its selected object at once (a click into the sheet gives the keyboard back to the sheet). |
+| Plot (split button) | first | The word `Plot` beside a picture of the style it will draw. Clicking it (or pressing `Cmd/Ctrl+P`) opens a NEW diagram with that style; clicking the arrow on its right opens the style menu to choose among 15 styles. |
+| Update (green circular arrows icon) | first | Sends the current data to the diagrams that are already open, keeping every style setting (`Cmd/Ctrl+U`).  The diagrams come to the front, and the one used last **gets the keyboard** as well - the arrow keys move its selected object at once (a click into the sheet gives the keyboard back to the sheet). |
+| Auto (switch) | first, beside `Update` | When switched on (the default), open diagrams follow edits to the sheet, axis ticks, `#` exclusions and `Plot with previous tab` automatically after a short pause (without stealing keyboard focus from the sheet or opening new diagrams).  Remembered in `Settings > Plot`. |
 | Open graph (folder icon) | first | Opens a `.aplt` file: the data and every diagram in it.  `Cmd/Ctrl+O`. |
-| Import data (arrow icon) | first | Reads a text data file (CSV, TXT, DAT) into the sheet.  `Cmd/Ctrl+I`. |
+| Import data (arrow icon) | first | Reads one or more data files (CSV, TXT, DAT, TSV, ASC, XLSX) into the sheet - opening new tabs whenever the active sheet already holds data.  `Cmd/Ctrl+I` (files can also be dragged and dropped directly onto APlot). |
 | Save graph (disc icon) | first | Writes the whole graph - the sheets and the diagrams - into the `.aplt` file.  `Cmd/Ctrl+S`. |
 | (the Plot icon) | first | A picture of the style that will be drawn - it changes with the style chosen from the arrow. |
 | Add row (icon, split button) | first | Inserts an empty row **around the selected cell** and starts editing it. The arrow chooses the place: above, below, or at the end of the sheet. |
@@ -706,8 +707,8 @@ sheets together:
 | Delete column (icon) | first | Deletes **every column the highlighted block touches** - one cell selected, its column; a block over three columns, all three - after a question (see `Questions that can be switched off`), in one step that `Undo` takes back.  One column always stays. |
 | **Sort increasing / decreasing** (arrow down beside `1` over `9` / `9` over `1`) | first, after `Delete column` | **Puts the rows in order** - increasing (`1 → 9`) or decreasing (`9 → 1`).  One cell selected: the whole sheet, by the X column; a block of several rows: only those rows, by the column of the block.  Whole rows move, so every X keeps its Y values.  See `Sorting the rows`. |
 | Gear (Settings) | first | Opens the settings editor (see section 5). |
-| **Regression** | second | Fits a curve to the columns of this sheet - see section 1.2.  `Ctrl/Cmd+R`, or `Plot > Regression...`. |
-| **Plot with previous tab** | second | Glues this sheet to the one before it, so that they are drawn in the same diagram (see `Sheets that are drawn together`).  Ticking it redraws nothing by itself: the next `Update` or `Plot` uses it.  It stands beside `Regression` on every sheet; on the first one there is nothing before it, so it cannot be ticked. |
+| **Plot with previous tab** | second, under `Plot` | Glues this sheet to the one before it, so that they are drawn in the same diagram (see `Sheets that are drawn together`).  On the first sheet there is nothing before it, so it cannot be ticked. |
+| **Regression** (scatter & fit-line icon) | second, beside `Plot with previous tab` | Fits a curve to the columns of this sheet - see section 1.2.  `Ctrl/Cmd+R`, or `Plot > Regression...`. |
 | **Paint bucket** (split button) | second, under `Add row` | **Colours the selected cells** - pale yellow to begin with; the arrow at its right chooses another pale colour or `No color`.  Pressed again on cells of its colour, it takes the colour away.  See `Colouring cells (the paint bucket)`. |
 | **`#` (Exclude values)** | second, beside the paint bucket | Leaves the selected values **out of the diagrams and the analysis** - they stay in the sheet, written `#value` in grey italics.  Pressed again on them, it takes them back in.  See `Leaving values out (the # button)`. |
 
@@ -1380,6 +1381,9 @@ Right-clicking inside the table opens a context menu:
   `Cell Color` (the colours of the paint bucket and `No color`),
   `Sort Increasing (1 → 9)`, `Sort Decreasing (9 → 1)` (see
   `Sorting the rows`),
+  `Use Row N as Column Names` (promotes that row to column headings and cleans away leading comment/header rows in one undoable step),
+  `Insert Row Above`, `Insert Row Below`, `Delete Row(s)`.
+* On any **row number**: `Use Row N as Column Names`, `Cut`, `Copy`, `Paste`,
   `Insert Row Above`, `Insert Row Below`, `Delete Row(s)`.
 * On any **column header**: `Calculate Column '<name>'...`, `Sort Ascending`,
   `Sort Descending`, `Fill Down`, `Insert Column Before...`,
@@ -2647,6 +2651,29 @@ So copying an ellipse here, then a picture in another program, and pressing
 so until something is copied here again, which puts the object back in
 front.
 
+### Scientific colour palettes and quick colour picker
+
+APlot includes built-in publication-ready colour palettes alongside a fast
+quick-swatch colour popover:
+
+* **Built-in palettes**: *Default (Matplotlib)*, *Okabe-Ito (Colorblind-safe)*,
+  *Nature (NPG)*, *Science (AAAS)*, *Paul Tol Bright*, *Paul Tol Muted*,
+  *Viridis (Discrete)*, and *Grayscale (Print)*.
+* **One-click recolouring**: **Right click on the background** of any diagram
+  and choose **`Apply colour palette`** (or open **`Title and fonts`** and
+  use the **Curve colour palette** selector + **`Apply to curves`**).  Every
+  curve (lines, markers, bars, histograms, error bars, stairs, wireframes, and
+  curve-following fills) updates together in one **`Undo`** step, and the
+  chosen palette is saved with the `.aplt` file and carried by
+  `Copy graph style`.
+* **Default palette for new diagrams**: set **`Settings > Plot > Curve colour
+  palette`**.
+* **Quick-swatch popover**: clicking any colour swatch or **`Choose...`**
+  button across property dialogs opens a compact popover showing the active
+  palette's swatches, essential grayscale & publication colours, recently used
+  colours, a direct `#RRGGBB` hex input, and a **`More...`** button for the
+  native system colour chooser.
+
 ### Copying the style of a graph to another one
 
 When many diagrams have to look alike, one of them is set up and its look
@@ -2673,6 +2700,73 @@ beyond the curves of the copied graph keeps its own style; the message line
 says how many curves took the copied one.  `Paste graph style` is greyed
 out until a style was copied, it can be pasted onto any number of graphs,
 and `Undo` takes a paste back in one step.
+
+### Scientific text formatting, Greek alphabet & symbol palette
+
+A dedicated **second toolbar row** at the top of every diagram window — as
+well as every text dialog (plot title, axis labels, colour bar labels,
+legend boxes, and free text boxes) — provides instant scientific text
+formatting and symbol insertion:
+
+* **Diagram formatting row (Row 2)**: click any title, axis label, legend, or
+  text box (or while editing text in place) and use **`B`** (Bold), **`I`**
+  (Italic), **`Align:`** (Left / Center / Right for multi-line titles and text
+  boxes), **`Edit text...`** (opens the multi-line editor, or creates a new
+  text box), **`Ω Symbols ▾`**, **`x²`**, **`x₂`**, and one-click quick
+  symbols (`±`, `°`, `μ`, `λ`, `Δ`, `α`, `β`, `Ω`).  Clicking **`Ω Symbols ▾`**
+  or a quick symbol while nothing is selected creates a new text box right on
+  the diagram ready for typing.
+
+* **`Ω Symbols ▾` palette**: opens a tabbed symbol picker containing:
+  * **Greek**: all 24 lowercase (`α`–`ω`) plus math variants (`ς ϑ ϕ ϖ ϱ ϵ`)
+    and all 24 uppercase (`Α`–`Ω`) Greek letters.
+  * **Alphabet**: full Latin uppercase (`A`–`Z`), lowercase (`a`–`z`), and
+    scientific/accented letters (`Å`, `Ø`, `ø`, `ß`, `Æ`, accented vowels).
+  * **Math**: arithmetic & relational operators (`±`, `×`, `·`, `≠`, `≈`,
+    `≤`, `≥`), calculus & logic (`∞`, `∂`, `∇`, `∆`, `∑`, `∫`, `√`), and
+    arrows & geometry (`→`, `↔`, `⇌`, `⊥`, `∥`, `∠`, `°`, `′`, `″`).
+  * **Units & Scripts**: physical/typographic units (`℃`, `℉`, `Å`, `Ω`,
+    `µ`, `‰`, `ℏ`, `ℓ`, `ℝ`, `ℂ`, `—`) plus one-click Unicode superscripts
+    (`⁰`–`⁹`, `⁺`, `⁻`, `ⁿ`) and subscripts (`₀`–`₉`, `₊`, `₋`, `ₐ`, `ₓ`).
+  * Hovering over any button shows its full Unicode name; clicking inserts
+    at the cursor without closing the palette so multi-symbol expressions can
+    be composed smoothly.
+* **Superscript (`x²`) & Subscript (`x₂`)**: wraps selected text in
+  Matplotlib mathtext (`$^{...}$` / `$_{...}$`), or inserts an empty pair
+  and places the cursor inside the braces when nothing is selected.
+* **Bold, Italic & Multi-line Alignment**: toggle **Bold** and **Italic** on
+  titles, axis labels, legend boxes, and free text boxes; free text boxes
+  provide a multi-line editor (`Enter` adds a line, `Cmd/Ctrl+Enter` applies)
+  with **Left / Center / Right** multi-line alignment.  All styles are saved
+  in `.aplt` files, copied by `Copy graph style`, and emitted in exported
+  Matplotlib Python scripts.
+
+### Precision diagram layout (Align, Distribute, Smart Snap, Lock & Group)
+
+Row 2 of every diagram window and the object right-click menu include
+precision layout tools for publication-quality annotations and diagrams:
+
+* **Align & Distribute (`Align ▾`)**: select two or more objects (drag a
+  selection box on the background or **`Shift+click`** objects) and choose
+  **Align Left / Center / Right / Top / Middle / Bottom**, or select three or
+  more objects and choose **Distribute Horizontally / Vertically**.  With a
+  single object selected, **Align** aligns it cleanly against the plot axes
+  box.  Every alignment or distribution is undone in one **`Undo`** step.
+* **Smart Snap Guides (`Snap`)**: enabled by default on Row 2.  Dragging any
+  shape, arrow, text box, legend, title, axis label, or multi-selection
+  snaps within 6 pixels to the plot axes edges/centers and other objects'
+  edges/centers, displaying crisp dashed magenta guide lines while dragging
+  (automatically cleared on release and excluded from exported figures).
+* **Object Locking (`Lock` / `Cmd/Ctrl+L`)**: locks selected object(s)
+  against accidental dragging, resizing, rotating, arrow-key nudging, or
+  deletion (locked items display an amber dashed border in groups and a
+  `🔒 Locked` status hint).  Unlock any object with `Cmd/Ctrl+L`, the Row 2
+  `Locked` button, the right-click menu, or right-click paper → **`Unlock
+  all objects`**.
+* **Persistent Grouping (`Cmd/Ctrl+G` / `Shift+Cmd/Ctrl+G`)**: groups two or
+  more selected objects persistently so clicking any member selects and moves
+  the whole group together.  Locks and persistent groups are saved in `.aplt`
+  files and support `Undo`/`Redo`.
 
 ### Writing a text in place
 
@@ -3612,9 +3706,14 @@ the pointer becomes a hand over the frame.
 ### The menu bar of the diagram window
 
 A diagram window carries the same menu bar as the spreadsheet window
-(`APlot`, `File`, `Edit`, `Plot`, `Help`), so files can be opened and saved
-and the settings and the documentation can be reached without going back to
-the main window.  The `Edit` menu acts on the window it was opened from, so
+(`APlot`, `File`, `Edit`, `Plot`, `Window`, `Help`), so files can be opened and
+saved, open windows can be switched (`Window`, or `F6` to cycle between the
+spreadsheet and open diagrams), and the settings, keyboard shortcuts
+(`Help > Keyboard shortcuts`, or the `?` button at the bottom right of any
+diagram) and documentation can be reached without going back to the main
+window.  Each diagram window is titled `Graph N — <Title or Tab Name>` so
+multiple open diagrams are easy to tell apart, and its bottom status bar shows
+a concise context-sensitive hint for whichever object or tool is active.  The `Edit` menu acts on the window it was opened from, so
 the very same `Cut`, `Copy`, `Paste` and `Duplicate` work on the selected
 object here and on the block of cells there (section 3).  This matters on macOS, where the menu bar always belongs to
 the window that has the focus.  In a diagram window the `Plot` menu holds
@@ -3725,10 +3824,12 @@ belong to the characters of that text, exactly as everywhere else.
 
 | Menu item | Key | What it does |
 | --- | --- | --- |
+| New graph | `Cmd/Ctrl+N` | Starts a fresh, empty workbook (asks about unsaved edits first). |
 | Open graph (.aplt) | `Cmd/Ctrl+O` | Loads a complete APlot document: the data and the diagrams.  This is the **folder button** of the toolbar. |
+| Open Recent | | Reopens recently opened/saved `.aplt` graphs or recently imported data files (with `Clear Recent Files` at the bottom). |
 | Save graph (.aplt) | `Cmd/Ctrl+S` | Saves the data together with every diagram that is open.  This is the **disc button** of the toolbar. |
 | Save graph as... | | The same, always asking for a new name. |
-| Import data (CSV, TXT, DAT)... | `Cmd/Ctrl+I` | Reads a text data file into the sheet; the separator is recognised automatically.  This is the **arrow button** of the toolbar. |
+| Import data (CSV, TXT, DAT)... | `Cmd/Ctrl+I` | Reads one or more data files (CSV, TXT, DAT, TSV, ASC, XLSX); opens new tabs when the active sheet already holds data.  This is the **arrow button** of the toolbar (files can also be dragged and dropped onto the window). |
 | Export data (CSV, TXT, DAT)... | `Shift+Cmd/Ctrl+S` | Writes the sheet into a text data file (`.csv`, `.txt`, `.dat`). |
 | Export figure (image)... | `Cmd/Ctrl+E` | Writes the graph as a picture (PNG, PDF, SVG, ...), cut out of the page. |
 | Export as matplotlib script... | `Shift+Cmd/Ctrl+E` | Writes the diagram as a Python program. |
@@ -3751,8 +3852,12 @@ and the name of the file is shown in the title bar of the table window.
 
 **Nothing is lost by accident.**  The program knows whether anything has
 been changed since the last save (moving or resizing a window does not
-count).  If it has, then closing the diagram or leaving the program asks
-first (and when nothing has been changed, it simply closes):
+count), marks the title bar with a **`•`** while unsaved edits are present
+(and the native unsaved dot on macOS), and writes a lightweight **crash-recovery
+snapshot** every minute to `~/.aplot/recovery/autosave.json` (removed
+automatically on save or clean exit, and offered for recovery if APlot
+restarts after an unexpected crash).  If edits are unsaved, closing the diagram
+or leaving the program asks first (and when nothing has been changed, it simply closes):
 
 > This graph has been edited and not saved.  Save it now?
 
@@ -4069,7 +4174,7 @@ less room than a title.
 | --- | --- |
 | Windows | Start size of the main window and of the diagram windows, whether the property windows stay above the diagram, and the size of the text in the windows (85 % on a Mac, 100 % elsewhere). |
 | Spreadsheet | Number of rows and column names at start, column width, font size, automatic row adding. |
-| Plot | **Page size** (the size of the diagram itself - see `The page`) and resolution, the title pattern (`{x}` is the name of the X column), default Y label, default line style and width, the marker of the first curve and whether every curve gets a different one, marker size and edge width, hollow markers, legend visibility, starting corner, frame and background of the legend boxes, the default fill under the curves (colour, opacity, pattern, baseline), and whether the axes of a new diagram begin and end on a tick (`Axes begin and end on a tick`, on - see `Axes properties`). |
+| Plot | **Page size** (the size of the diagram itself - see `The page`) and resolution, the title pattern (`{y} vs {x}` by default - `"Data vs x"` when no axis labels are given, exchanging `Data` with the Y label and `x` with the X label), default Y label, default line style and width, the marker of the first curve and whether every curve gets a different one, marker size and edge width, hollow markers, legend visibility, starting corner, frame and background of the legend boxes, the default fill under the curves (colour, opacity, pattern, baseline), whether the axes of a new diagram begin and end on a tick (`Axes begin and end on a tick`, on - see `Axes properties`), and whether open diagrams update automatically when the sheet changes (`Auto` switch beside `Update`, on). |
 | Fonts | **The font of the diagrams** (first line), then the size and colour of the title, the axis labels, the axis numbers and the legend boxes, and the starting distance (in pixels) of the title, the axis labels and the axis numbers. |
 | Grid | Default grid: major and minor lines, colour, style, width, number of minor ticks. |
 | Frame | Default frame style, thickness, colour, tick lengths, background colours, and the default size and origin of the axes (as fractions of the page). |
@@ -4078,7 +4183,7 @@ less room than a title.
 | Arrows | The head type the arrow tool starts with, whether new arrows have heads at both ends (`Arrow heads at`), the head size in pixels, and the line style, thickness and colour of new arrows. |
 | Data files | Field separator and decimal sign of text data files (`auto` recognises them). |
 | Updates | Whether APlot looks for a new version on GitHub once a week, at the start (see `Updates`). |
-| Questions | Whether APlot asks before deleting rows and before deleting columns - each can be switched off in its own question window too (see `Questions that can be switched off`). |
+| Questions | Whether APlot asks before deleting rows and before deleting columns - each can be switched off in its own question window too (see `Questions that can be switched off`) - and what to do when a `.aplt` graph file is dropped onto a window that already holds another graph (`Ask every time`, `Open in new window`, `Add to current graph (merge)`, or `Replace current graph`). |
 
 Window sizes and plot defaults are used by windows opened after saving;
 diagrams that are already open keep their settings.

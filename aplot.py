@@ -128,7 +128,7 @@ BatchExportDialog        File > Batch export from template...
 
 Version
 -------
-1.10.2 (2026-12-09) - see `APP_VERSION` below and VERSION_HISTORY.md (the
+1.11.0 (2026-12-11) - see `APP_VERSION` below and VERSION_HISTORY.md (the
 same text as VERSION_HISTORY in this file).  Numbers follow Semantic Versioning: MAJOR.MINOR.PATCH.
 
 Developer
@@ -156,6 +156,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 import warnings
 import zipfile
 from pathlib import Path
@@ -339,8 +340,8 @@ APP_WM_CLASS = "Aplot"
 # Each release also gets a line in VERSION_HISTORY (and VERSION_HISTORY.md), the
 # date below, the same number in the description at the top of this file -
 # and, with git, a tag: `git tag -a v1.0.0 -m "APlot 1.0.0"`.
-APP_VERSION = "1.10.2"
-APP_VERSION_DATE = "2026-12-09"
+APP_VERSION = "1.11.0"
+APP_VERSION_DATE = "2026-12-11"
 __version__ = APP_VERSION
 # The Quick Look extensions of a Mac (the APlotQuickLook folder) have their
 # own number: it is raised only when that folder changes, so an update of
@@ -801,6 +802,12 @@ MENU_WAKE_MS = 80
 # spending all its time painting frames nobody sees.
 ZOOM_SETTLE_MS = 15
 ZOOM_SETTLE_MAX_MS = 120
+# when `Auto` beside `Update` is ticked, edits arriving within this many
+# milliseconds are gathered into a single refresh of the open diagrams
+AUTO_UPDATE_DELAY_MS = 250
+# recent files kept in File > Open Recent, and periodic crash-recovery autosave
+RECENT_FILES_MAX = 12
+AUTOSAVE_INTERVAL_MS = 60_000
 ZOOM_BUTTON_STEP = 1.25     # one press of - or + on the toolbar
 ZOOM_PRESETS = (50, 75, 100, 150, 200, 300)
 PLOT_RESIZE_STEP = 0.10     # `Resize graph`: one step is ten per cent
@@ -1067,6 +1074,104 @@ PASTE_HINT = "Cmd+V" if sys.platform == "darwin" else "Ctrl+V"
 ACCEL_NAME = "Cmd" if sys.platform == "darwin" else "Ctrl"
 
 PALETTE_FALLBACK = "#1f77b4"
+
+# Curated publication-ready scientific colour palettes (each entry is
+# (display name, tuple of hex colours)).  `DEFAULT_PALETTE` matches
+# matplotlib's standard tab10 cycle so existing graphs keep identical colours.
+DEFAULT_PALETTE = "Default (Matplotlib)"
+
+COLOR_PALETTES = [
+    ("Default (Matplotlib)",
+     ("#1f77b4", "#ff7f0e", "#2ca02c", "#d62728", "#9467bd",
+      "#8c564b", "#e377c2", "#7f7f7f", "#bcbd22", "#17becf")),
+    ("Okabe-Ito (Colorblind-safe)",
+     ("#0072B2", "#E69F00", "#009E73", "#D55E00", "#CC79A7",
+      "#56B4E9", "#F0E442", "#000000")),
+    ("Nature (NPG)",
+     ("#E64B35", "#4DBBD5", "#00A087", "#3C5488", "#F39B7F",
+      "#8491B4", "#91D1C2", "#DC0000", "#7E6148", "#B09C85")),
+    ("Science (AAAS)",
+     ("#3B4992", "#EE0000", "#008B45", "#631879", "#008280",
+      "#BB0021", "#5F559B", "#A20056", "#808180", "#1B1919")),
+    ("Paul Tol Bright",
+     ("#4477AA", "#EE6677", "#228833", "#CCBB44", "#66CCEE",
+      "#AA3377", "#BBBBBB")),
+    ("Paul Tol Muted",
+     ("#332288", "#88CCEE", "#44AA99", "#117733", "#999933",
+      "#DDCC77", "#CC6677", "#882255", "#AA4499")),
+    ("Viridis (Discrete)",
+     ("#440154", "#3B528B", "#21918C", "#5EC962", "#FDE725",
+      "#472D7B", "#2C728E", "#28AE80")),
+    ("Grayscale (Print)",
+     ("#000000", "#4D4D4D", "#808080", "#A6A6A6", "#262626",
+      "#666666", "#999999", "#BFBFBF")),
+]
+
+# Essential neutrals + publication accents always shown in the quick-swatch
+# colour popover underneath the active palette row.
+QUICK_SWATCH_ROWS = (
+    ("#000000", "#333333", "#555555", "#777777",
+     "#999999", "#bbbbbb", "#e0e0e0", "#ffffff"),
+    ("#d62728", "#e64b35", "#ff7f0e", "#2ca02c",
+     "#009e73", "#1f77b4", "#3b4992", "#9467bd"),
+)
+
+
+def resolve_palette_name(name):
+    """Canonical palette name from COLOR_PALETTES, defaulting cleanly."""
+    text = str(name or "").strip()
+    for pname, _colors in COLOR_PALETTES:
+        if pname == text:
+            return pname
+    low = text.lower()
+    for pname, _colors in COLOR_PALETTES:
+        if pname.lower() == low:
+            return pname
+    return DEFAULT_PALETTE
+
+
+def palette_colors(name=None):
+    """Hex colour tuple belonging to a named scientific palette."""
+    resolved = resolve_palette_name(name)
+    for pname, colors in COLOR_PALETTES:
+        if pname == resolved:
+            return colors
+    return COLOR_PALETTES[0][1]
+
+
+def palette_strip_icon(colors, width=60, height=12, master=None):
+    """Small horizontal swatch strip image for menus (Pillow or pure Tk)."""
+    colors = list(colors or (PALETTE_FALLBACK,))[:6]
+    n = max(1, len(colors))
+    if Image is not None and ImageDraw is not None and ImageTk is not None:
+        try:
+            scale = 2
+            W, H = int(width * scale), int(height * scale)
+            img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+            draw = ImageDraw.Draw(img)
+            gap = 2
+            tile_w = max(2, (W - gap * (n - 1)) / n)
+            for i, col in enumerate(colors):
+                x0 = int(round(i * (tile_w + gap)))
+                x1 = int(round(x0 + tile_w)) - 1
+                rgb = tuple(int(round(c * 255)) for c in to_rgba(safe_hex(col))[:3])
+                draw.rounded_rectangle(
+                    (x0, 1, max(x0 + 1, x1), H - 2),
+                    radius=3, fill=rgb + (255,),
+                    outline=(120, 120, 120, 160), width=1,
+                )
+            img = img.resize((int(width), int(height)), Image.LANCZOS)
+            return ImageTk.PhotoImage(img, master=master)
+        except Exception:
+            pass
+    icon = tk.PhotoImage(width=int(width), height=int(height), master=master)
+    tile_w = max(2, int(width) // n)
+    for i, col in enumerate(colors):
+        x0 = i * tile_w
+        x1 = int(width) if i == n - 1 else min(int(width), x0 + tile_w - 1)
+        if x1 > x0:
+            icon.put(safe_hex(col), to=(x0, 1, x1, max(2, int(height) - 1)))
+    return icon
 
 
 def names(table):
@@ -1458,6 +1563,20 @@ def to_int(text, default=0):
 
 WHITESPACE_SEP = r"\s+"
 COMMENT_MARKERS = ("#", "%", "!", "//")
+DATA_SUFFIXES = (".csv", ".txt", ".dat", ".tsv", ".asc", ".xlsx")
+NON_DATA_DROP_SUFFIXES = (
+    ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".tif", ".tiff", ".webp",
+    ".ico", ".icns", ".svg", ".pdf", ".eps", ".ps", ".zip", ".gz",
+    ".tar", ".dmg", ".msi", ".deb", ".rpm", ".exe", ".app", ".py",
+)
+
+DROP_PROJECT_MODES = [
+    ("Ask every time", "ask"),
+    ("Open in new window", "new_window"),
+    ("Add to current graph (merge)", "merge"),
+    ("Replace current graph", "replace"),
+]
+
 DATA_PATTERNS = [("Data files", "*.csv *.txt *.dat *.tsv *.asc *.xlsx"),
                  ("Excel files", "*.xlsx"),
                  ("CSV files", "*.csv"), ("Text files", "*.txt"),
@@ -1665,7 +1784,7 @@ DEFAULTS = {
     },
     # not shown either: which edition of these settings the file holds
     "about": {
-        "settings_version": 2,
+        "settings_version": 3,
     },
     "updates": {
         "auto_check": True,          # look on GitHub once a week, at start
@@ -1674,6 +1793,7 @@ DEFAULTS = {
     # switched off in its own window ("Don't ask me again") and on here
     "confirm": {
         "delete_rows": True, "delete_columns": True,
+        "drop_project": "Ask every time",
     },
     # not shown: what the looking for new versions remembers
     "update_state": {
@@ -1681,6 +1801,10 @@ DEFAULTS = {
         "skipped": "",               # a version the user does not want
         "updated_from": "",          # set by an update, for the new start
         "notes": "",                 # what the new start has to say
+    },
+    # not shown: recently opened graphs (.aplt) and imported data files
+    "recent": {
+        "files": [],
     },
     "table": {
         "rows": 1000,
@@ -1691,8 +1815,9 @@ DEFAULTS = {
     },
     "plot": {
         "fig_width": 29.7, "fig_height": 21.0, "dpi": 100,
-        "title_template": "Data visualization as a function of {x}",
+        "title_template": "{y} vs {x}",
         "y_label": "Y values",
+        "palette": DEFAULT_PALETTE,
         "line_style": "Solid", "line_width": 1.5,
         "marker": "Circle", "marker_cycle": True, "marker_size": 8.0,
         "marker_edge_width": 1.0, "hollow_markers": False,
@@ -1706,6 +1831,8 @@ DEFAULTS = {
         # the automatic range of every axis begins and ends on a major
         # tick, with its number, as diagrams for print are drawn
         "ends_on_ticks": True,
+        # automatically refresh open diagrams as soon as the sheet changes
+        "auto_update": True,
     },
     "fonts": {
         "family": DEFAULT_FONT_FAMILY,
@@ -1773,8 +1900,9 @@ SETTINGS_SPEC = [
         [("fig_width", "Page width [cm]", "float"),
          ("fig_height", "Page height [cm]", "float")],
         ("dpi", "Resolution [dpi]", "int"),
-        ("title_template", "Title ({x} = name of the X column)", "text"),
+        ("title_template", "Title ({y} = Y label, {x} = X label)", "text"),
         ("y_label", "Default Y axis label", "text"),
+        ("palette", "Curve colour palette", "choice", names(COLOR_PALETTES)),
         [("line_style", "Line style", "choice", names(LINE_STYLES)),
          ("line_width", "Line width", "float")],
         [("marker", "Marker (of the first curve)", "choice", names(MARKERS)),
@@ -1795,6 +1923,7 @@ SETTINGS_SPEC = [
         ("fill_pattern", "Fill pattern", "choice", names(HATCH_PATTERNS)),
         ("fill_base", "Fill down to", "choice", names(FILL_BASES)),
         ("ends_on_ticks", "Axes begin and end on a tick (new diagrams)", "bool"),
+        ("auto_update", "Update open diagrams automatically when the sheet changes", "bool"),
     ]),
     ("fonts", "Fonts", [
         ("family", "Font of the diagrams", "font"),
@@ -1869,6 +1998,8 @@ SETTINGS_SPEC = [
     ("confirm", "Questions", [
         ("delete_rows", "Ask before deleting rows", "bool"),
         ("delete_columns", "Ask before deleting columns", "bool"),
+        ("drop_project", "When dropping a .aplt graph onto an open graph",
+         "choice", names(DROP_PROJECT_MODES)),
     ]),
 ]
 
@@ -1906,6 +2037,10 @@ class Config:
     # keeps every value, so the old default would otherwise stay for ever)
     OLD_DEFAULTS = {
         2: {("table", "rows"): 40},          # 1.1.0: 1000 rows instead of 40
+        3: {                                 # shorter title; auto-update on
+            ("plot", "title_template"): "Data visualization as a function of {x}",
+            ("plot", "auto_update"): False,
+        },
     }
 
     @classmethod
@@ -3589,13 +3724,120 @@ def ask_yes_no_again(parent, title, message):
     return result["answer"], not skip.get()
 
 
+def ask_drop_project_action(parent, filename, on_choice=None):
+    """Smart prompt when a `.aplt` file is dropped onto a non-empty workspace.
+
+    When `on_choice` is given, the dialog is non-blocking (avoids nested
+    `wait_window()` / `grab_set()` deadlocks with macOS Cocoa drag-and-drop)
+    and invokes `on_choice(action, remember)` when the user picks a button.
+    Without `on_choice`, waits and returns `(action, remember)`.
+    """
+    window = tk.Toplevel(parent)
+    window.withdraw()
+    window.title("Open dropped graph")
+    window.resizable(False, False)
+    try:
+        window.transient(parent.winfo_toplevel())
+    except (tk.TclError, AttributeError):
+        pass
+    result = {"action": None, "done": False}
+    remember = tk.BooleanVar(master=window, value=False)
+    body = ttk.Frame(window, padding=(18, 16, 18, 14))
+    body.pack(fill="both", expand=True)
+    ttk.Label(
+        body,
+        text=(f"'{filename}' was dropped onto {APP_NAME} while another graph "
+              "is already open.\n\nHow would you like to open it?"),
+        justify="left", wraplength=440).pack(anchor="w")
+
+    def choose(action):
+        if result["done"]:
+            return
+        result["done"] = True
+        result["action"] = action
+        keep = bool(remember.get())
+        try:
+            window.grab_release()
+        except tk.TclError:
+            pass
+        try:
+            window.destroy()
+        except tk.TclError:
+            pass
+        if on_choice is not None:
+            try:
+                parent.after(10, lambda a=action, r=keep: on_choice(a, r))
+            except tk.TclError:
+                on_choice(action, keep)
+
+    choices = ttk.Frame(body)
+    choices.pack(fill="x", pady=(14, 0))
+    btn_new = ttk.Button(choices, text="Open in new window", default="active",
+                         command=lambda: choose("new_window"))
+    btn_merge = ttk.Button(choices, text="Add to current graph",
+                           command=lambda: choose("merge"))
+    btn_replace = ttk.Button(choices, text="Replace current graph",
+                             command=lambda: choose("replace"))
+    btn_new.pack(side="left")
+    btn_merge.pack(side="left", padx=(8, 0))
+    btn_replace.pack(side="left", padx=(8, 0))
+
+    footer = ttk.Frame(body)
+    footer.pack(fill="x", pady=(12, 0))
+    ttk.Checkbutton(
+        footer,
+        text="Remember my choice (change anytime in Settings > Questions)",
+        variable=remember).pack(side="left")
+    ttk.Button(footer, text="Cancel", command=lambda: choose(None)).pack(
+        side="right", padx=(12, 0))
+
+    window.bind("<Return>", lambda _e: choose("new_window"))
+    window.bind("<KP_Enter>", lambda _e: choose("new_window"))
+    window.bind("<Escape>", lambda _e: choose(None))
+    window.protocol("WM_DELETE_WINDOW", lambda: choose(None))
+    window.update_idletasks()
+    try:
+        owner = parent.winfo_toplevel()
+        x = owner.winfo_rootx() + (owner.winfo_width()
+                                   - window.winfo_reqwidth()) // 2
+        y = owner.winfo_rooty() + (owner.winfo_height()
+                                   - window.winfo_reqheight()) // 3
+        window.geometry(f"+{max(0, x)}+{max(0, y)}")
+    except (tk.TclError, AttributeError):
+        pass
+    window.deiconify()
+    window.lift()
+    if on_choice is not None:
+        # brief topmost pulse brings the prompt cleanly in front of Finder
+        try:
+            window.attributes("-topmost", True)
+            window.after(80, lambda: window.winfo_exists()
+                         and window.attributes("-topmost", False))
+        except tk.TclError:
+            pass
+        try:
+            window.focus_force()
+            btn_new.focus_set()
+        except tk.TclError:
+            pass
+        return window
+    try:
+        window.grab_set()
+    except tk.TclError:
+        pass
+    btn_new.focus_set()
+    window.wait_window()
+    return result["action"], bool(remember.get())
+
+
 class Tooltip:
     """A small yellow hint that appears while the pointer rests on a widget."""
 
-    def __init__(self, widget, text, delay=TOOLTIP_DELAY):
+    def __init__(self, widget, text, delay=TOOLTIP_DELAY, placement="below"):
         self.widget = widget
         self.text = str(text)
         self.delay = int(delay)
+        self.placement = str(placement or "below")
         self._timer = None
         self._window = None
         widget.tooltip = self          # the hint of a button can be asked for
@@ -3629,24 +3871,37 @@ class Tooltip:
         return bool(self._window is not None and self._window.winfo_exists())
 
     def show(self):
-        """Show the hint right below the widget; returns the little window."""
+        """Show the hint above or below the widget; returns the little window."""
         self._timer = None
         if self.visible() or not self.text:
             return self._window
         try:
             if not self.widget.winfo_exists():
                 return None
-            x = self.widget.winfo_rootx()
-            y = self.widget.winfo_rooty() + self.widget.winfo_height() + 3
             if self._pointer_elsewhere():
                 return None          # the pointer has already moved on
             window = tk.Toplevel(self.widget)
+            window.withdraw()
             window.wm_overrideredirect(True)
-            window.wm_geometry(f"+{x}+{y}")
             label = tk.Label(window, text=self.text, justify="left",
                              background=TOOLTIP_BACKGROUND, foreground="#000000",
                              relief="solid", borderwidth=1, padx=5, pady=2)
             label.pack()
+            window.update_idletasks()
+            tw = max(1, window.winfo_reqwidth())
+            th = max(1, window.winfo_reqheight())
+            sw = max(100, self.widget.winfo_screenwidth())
+            x = self.widget.winfo_rootx()
+            if self.placement == "above":
+                y = self.widget.winfo_rooty() - th - 4
+                if y < 4:
+                    y = self.widget.winfo_rooty() + self.widget.winfo_height() + 4
+            else:
+                y = self.widget.winfo_rooty() + self.widget.winfo_height() + 3
+            x = max(4, min(x, sw - tw - 4))
+            window.wm_geometry(f"+{int(x)}+{int(y)}")
+            window.deiconify()
+            window.lift()
             self._window = window
             self.label = label
             self._poll_leave()
@@ -3706,20 +3961,76 @@ class Tooltip:
 
 
 class ColorSwatch(ttk.Frame):
-    """Colour preview + 'Choose...' button. Cross platform (uses a Canvas)."""
+    """Colour preview + quick-swatch popover picker with OS colour fallback.
+
+    Clicking the preview square or `Choose...` opens a fast non-blocking
+    popover showing the active scientific palette, essential grayscale and
+    publication swatches, recently used colours, a direct `#RRGGBB` hex field,
+    and a `More...` button for the native OS colour chooser.
+    """
+
+    _default_palette = DEFAULT_PALETTE
+    _recent_colors: list[str] = []
+    _max_recent = 8
+    _open_popover = None          # (owner_swatch, popup_toplevel)
 
     def __init__(self, master, color=PALETTE_FALLBACK, command=None):
         super().__init__(master)
         self._color = safe_hex(color)
         self._command = command
+        self._popover = None
 
         self.preview = tk.Canvas(self, width=32, height=18, cursor="hand2",
                                  highlightthickness=1, highlightbackground="#777")
         self.preview.pack(side="left")
         self.preview.bind("<Button-1>", lambda _e: self.choose())
-        ttk.Button(self, text="Choose...", width=6, command=self.choose).pack(
-            side="left", padx=(5, 0))
+        self.button = ttk.Button(self, text="Choose...", width=6,
+                                 command=self.choose)
+        self.button.pack(side="left", padx=(5, 0))
+        self.bind("<Destroy>", lambda _e: self.close_popover(), add="+")
         self._redraw()
+
+    @classmethod
+    def record_recent(cls, color):
+        """Remember a recently chosen hex colour (shared across dialogs)."""
+        hex_val = safe_hex(color, None)
+        if not hex_val:
+            return
+        hex_val = hex_val.lower()
+        cls._recent_colors = [c for c in cls._recent_colors if c != hex_val]
+        cls._recent_colors.insert(0, hex_val)
+        del cls._recent_colors[cls._max_recent:]
+
+    @classmethod
+    def close_any_popover(cls):
+        """Dismiss whichever quick-swatch popover is currently open."""
+        active = cls._open_popover
+        cls._open_popover = None
+        if active is None:
+            return
+        owner, popup = active
+        try:
+            owner._popover = None
+        except Exception:
+            pass
+        try:
+            if popup is not None and popup.winfo_exists():
+                popup.destroy()
+        except tk.TclError:
+            pass
+
+    def close_popover(self):
+        """Close this swatch's popover if it is open."""
+        popup = self._popover
+        self._popover = None
+        if (ColorSwatch._open_popover is not None
+                and ColorSwatch._open_popover[0] is self):
+            ColorSwatch._open_popover = None
+        try:
+            if popup is not None and popup.winfo_exists():
+                popup.destroy()
+        except tk.TclError:
+            pass
 
     @property
     def color(self):
@@ -3732,13 +4043,861 @@ class ColorSwatch(ttk.Frame):
             self._command(self._color)
 
     def _redraw(self):
-        self.preview.configure(background=self._color)
+        try:
+            self.preview.configure(background=self._color)
+        except tk.TclError:
+            pass
+
+    def _active_palette_name(self):
+        """Find the palette of the owning diagram dialog, or the app default."""
+        try:
+            top = self.winfo_toplevel()
+            plot = getattr(top, "plot", None)
+            if plot is not None and getattr(plot, "palette_name", None):
+                return resolve_palette_name(plot.palette_name)
+        except tk.TclError:
+            pass
+        return resolve_palette_name(ColorSwatch._default_palette)
+
+    def _pick_and_close(self, hex_value):
+        """Select a colour from the popover, record it, and close."""
+        chosen = safe_hex(hex_value, None)
+        if not chosen:
+            return False
+        self.record_recent(chosen)
+        self.close_popover()
+        self.set_color(chosen, notify=True)
+        return True
+
+    def choose_os(self):
+        """Open the native OS colour chooser dialog directly."""
+        self.close_popover()
+        try:
+            parent = self.winfo_toplevel()
+        except tk.TclError:
+            parent = self
+        _rgb, hex_value = colorchooser.askcolor(color=self._color,
+                                                parent=parent)
+        if hex_value:
+            self.record_recent(hex_value)
+            self.set_color(hex_value, notify=True)
+            return self._color
+        return None
 
     def choose(self):
-        _rgb, hex_value = colorchooser.askcolor(color=self._color,
-                                                parent=self.winfo_toplevel())
-        if hex_value:
-            self.set_color(hex_value, notify=True)
+        """Toggle the quick-swatch colour popover below this swatch."""
+        was_mine = (
+            self._popover is not None
+            and ColorSwatch._open_popover is not None
+            and ColorSwatch._open_popover[0] is self
+        )
+        ColorSwatch.close_any_popover()
+        if was_mine:
+            return None
+        return self._open_quick_popover()
+
+    @staticmethod
+    def _parse_hex_input(text):
+        """Accept '#RRGGBB', 'RRGGBB', '#RGB', or standard colour names."""
+        raw = str(text or "").strip()
+        if not raw:
+            return None
+        if (not raw.startswith("#")
+                and len(raw) in (3, 6)
+                and all(ch in "0123456789abcdefABCDEF" for ch in raw)):
+            raw = "#" + raw
+        return safe_hex(raw, None)
+
+    def _open_quick_popover(self):
+        try:
+            parent = self.winfo_toplevel()
+        except tk.TclError:
+            return None
+        popup = tk.Toplevel(parent)
+        popup.withdraw()
+        popup.transient(parent)
+        popup.resizable(False, False)
+        if sys.platform == "darwin":
+            popup.title("Colour")
+            try:
+                popup.tk.call("::tk::unsupported::MacWindowStyle", "style",
+                              popup._w, "utility", "closeBox")
+            except tk.TclError:
+                pass
+        else:
+            popup.overrideredirect(True)
+
+        border = tk.Frame(popup, bg="#999999", bd=1)
+        border.pack(fill="both", expand=True)
+        body = ttk.Frame(border, padding=8)
+        body.pack(fill="both", expand=True)
+
+        pal_name = self._active_palette_name()
+        pal_colors = palette_colors(pal_name)
+        current_low = safe_hex(self._color).lower()
+
+        header = ttk.Frame(body)
+        header.pack(fill="x", pady=(0, 3))
+        ttk.Label(header, text=pal_name,
+                  font=("", 9, "bold")).pack(side="left")
+        readout = ttk.Label(header, text=current_low, foreground="#555555",
+                            font=("", 9))
+        readout.pack(side="right", padx=(8, 0))
+
+        def make_tile_row(container, hex_list, cols=8):
+            grid = ttk.Frame(container)
+            grid.pack(anchor="w", pady=(0, 5))
+            tiles = []
+            for idx, col in enumerate(hex_list):
+                hx = safe_hex(col).lower()
+                is_cur = (hx == current_low)
+                tile = tk.Canvas(
+                    grid, width=22, height=18, bg=hx, cursor="hand2",
+                    highlightthickness=2 if is_cur else 1,
+                    highlightbackground=("#111111" if is_cur else "#888888"),
+                )
+                tile.grid(row=idx // cols, column=idx % cols, padx=2, pady=2)
+                tile.bind("<Button-1>",
+                          lambda _e, c=hx: self._pick_and_close(c))
+                tile.bind(
+                    "<Enter>",
+                    lambda _e, t=tile, c=hx: (
+                        t.configure(highlightbackground="#000000",
+                                    highlightthickness=2),
+                        readout.configure(text=c, foreground="#222222"),
+                    ),
+                )
+                tile.bind(
+                    "<Leave>",
+                    lambda _e, t=tile, cur=is_cur: (
+                        t.configure(
+                            highlightbackground=("#111111" if cur else "#888888"),
+                            highlightthickness=2 if cur else 1),
+                        readout.configure(text=current_low,
+                                          foreground="#555555"),
+                    ),
+                )
+                tiles.append(tile)
+            return tiles
+
+        popup._palette_tiles = make_tile_row(body, pal_colors,
+                                             cols=min(10, max(8, len(pal_colors))))
+
+        ttk.Label(body, text="Basic & grayscale",
+                  foreground="#555555", font=("", 9)).pack(anchor="w")
+        basic_all = [c for row in QUICK_SWATCH_ROWS for c in row]
+        popup._basic_tiles = make_tile_row(body, basic_all, cols=8)
+
+        popup._recent_tiles = []
+        if ColorSwatch._recent_colors:
+            ttk.Label(body, text="Recent",
+                      foreground="#555555", font=("", 9)).pack(anchor="w")
+            popup._recent_tiles = make_tile_row(
+                body, ColorSwatch._recent_colors, cols=8)
+
+        ttk.Separator(body, orient="horizontal").pack(fill="x", pady=(2, 6))
+        footer = ttk.Frame(body)
+        footer.pack(fill="x")
+        ttk.Label(footer, text="Hex:").pack(side="left")
+        hex_var = tk.StringVar(value=current_low)
+        hex_entry = ttk.Entry(footer, textvariable=hex_var, width=9)
+        hex_entry.pack(side="left", padx=(4, 4))
+
+        def apply_hex(_event=None):
+            parsed = self._parse_hex_input(hex_var.get())
+            if parsed is None:
+                readout.configure(text="Invalid hex", foreground="#c62828")
+                return "break"
+            self._pick_and_close(parsed)
+            return "break"
+
+        hex_entry.bind("<Return>", apply_hex)
+        ttk.Button(footer, text="OK", width=4,
+                   command=apply_hex).pack(side="left")
+        ttk.Button(footer, text="More...", width=7,
+                   command=self.choose_os).pack(side="right", padx=(8, 0))
+
+        popup.hex_var = hex_var
+        popup.hex_entry = hex_entry
+        popup.apply_hex = apply_hex
+        popup.bind("<Escape>", lambda _e: (self.close_popover(), "break")[1])
+        popup.protocol("WM_DELETE_WINDOW", self.close_popover)
+
+        # Position cleanly below the preview square, clamped to the screen.
+        popup.update_idletasks()
+        pw = max(210, popup.winfo_reqwidth())
+        ph = max(140, popup.winfo_reqheight())
+        left, top, right, bottom = usable_screen(self)
+        rx = self.preview.winfo_rootx()
+        ry = self.preview.winfo_rooty() + self.preview.winfo_height() + 4
+        if ry + ph > bottom:
+            ry = max(top, self.preview.winfo_rooty() - ph - 4)
+        rx = max(left, min(rx, right - pw))
+        popup.geometry(f"+{int(rx)}+{int(ry)}")
+        popup.deiconify()
+        popup.lift()
+
+        def check_focus_out(_event=None):
+            def _later():
+                if self._popover is not popup:
+                    return
+                try:
+                    if not popup.winfo_exists():
+                        return
+                    focused = popup.focus_get()
+                    if focused is None:
+                        self.close_popover()
+                        return
+                    if focused.winfo_toplevel() is not popup:
+                        self.close_popover()
+                except tk.TclError:
+                    self.close_popover()
+            try:
+                popup.after(90, _later)
+            except tk.TclError:
+                pass
+
+        self._popover = popup
+        ColorSwatch._open_popover = (self, popup)
+
+        def _arm_focus():
+            try:
+                if self._popover is popup and popup.winfo_exists():
+                    popup.focus_set()
+                    popup.after(
+                        180,
+                        lambda: (
+                            self._popover is popup
+                            and popup.winfo_exists()
+                            and popup.bind("<FocusOut>", check_focus_out)
+                        ),
+                    )
+            except tk.TclError:
+                pass
+
+        try:
+            popup.after_idle(_arm_focus)
+        except tk.TclError:
+            pass
+        return popup
+
+
+# --------------------------------------------------------------------------
+# Scientific text formatting, Greek/Latin alphabet & special symbol palette
+# --------------------------------------------------------------------------
+
+TEXT_ALIGNMENTS = (
+    ("Left", "left"),
+    ("Center", "center"),
+    ("Right", "right"),
+)
+
+# Full Greek alphabet (all 24 lowercase + 6 math variants + all 24 uppercase),
+# full Latin alphabet (A-Z, a-z + scientific/accented letters), math/operators,
+# units, arrows, and Unicode super/subscripts.
+SCIENTIFIC_SYMBOL_TABS = (
+    ("Greek", (
+        ("Lowercase (α–ω + variants)",
+         "αβγδεζηθικλμνξοπρστυφχψωςϑϕϖϱϵ"),
+        ("Uppercase (Α–Ω)",
+         "ΑΒΓΔΕΖΗΘΙΚΛΜΝΞΟΠΡΣΤΥΦΧΨΩ"),
+    )),
+    ("Alphabet", (
+        ("Uppercase (A–Z)",
+         "ABCDEFGHIJKLMNOPQRSTUVWXYZ"),
+        ("Lowercase (a–z)",
+         "abcdefghijklmnopqrstuvwxyz"),
+        ("Scientific & accented",
+         "ÅØøßÆæÇçÑñÁÉÍÓÚÖÜŐŰáéíóúöüőű"),
+    )),
+    ("Math", (
+        ("Operators & relations",
+         "±∓×·÷−=≠≈≡∝∼≃≅<>≤≥≪≫"),
+        ("Calculus & logic",
+         "∞∂∇∆∑∏∫∬∮√∛∈∉⊂⊃⊆⊇∪∩∅∀∃∧∨¬⇒⇔"),
+        ("Arrows & geometry",
+         "→←↑↓↔⇄⇌↦↗↘⊥∥∠°′″"),
+    )),
+    ("Units & Scripts", (
+        ("Units & special",
+         "°℃℉ÅΩ℧µ‰‱ℏℓℕℤℝℂℙℚ№§†‡•…—–⋆∗"),
+        ("Superscripts",
+         "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾ⁿⁱ"),
+        ("Subscripts",
+         "₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎ₐₑₒₓᵢⱼₖₙₘₚₜ"),
+    )),
+)
+
+QUICK_SCIENTIFIC_SYMBOLS = ("±", "°", "μ", "λ", "Δ")
+
+
+def normalize_weight(value, fallback="normal"):
+    """Return 'bold' or 'normal'."""
+    text = str(value or "").strip().lower()
+    if text in ("bold", "heavy", "semibold", "demibold", "black"):
+        return "bold"
+    if text in ("normal", "regular", "medium", "light"):
+        return "normal"
+    return fallback
+
+
+def normalize_fontstyle(value, fallback="normal"):
+    """Return 'italic' or 'normal'."""
+    text = str(value or "").strip().lower()
+    if text in ("italic", "oblique"):
+        return "italic"
+    if text in ("normal", "regular", "upright"):
+        return "normal"
+    return fallback
+
+
+def normalize_align(value, fallback="left"):
+    """Return 'left', 'center', or 'right'."""
+    text = str(value or "").strip().lower()
+    if text in ("left", "center", "right"):
+        return text
+    if text == "centre":
+        return "center"
+    return fallback
+
+
+def symbol_description(ch):
+    """Readable Unicode name for one symbol (e.g. 'λ  Greek small letter lambda')."""
+    if not ch:
+        return ""
+    raw = unicodedata.name(ch, "")
+    if not raw:
+        return f"{ch}  U+{ord(ch):04X}"
+    nice = raw.capitalize().replace("lamda", "lambda")
+    return f"{ch}  {nice}"
+
+
+def insert_into_text_widget(widget, text, on_change=None):
+    """Insert `text` at the cursor (replacing any selection) in Entry or Text."""
+    if widget is None:
+        return False
+    try:
+        if not widget.winfo_exists():
+            return False
+    except tk.TclError:
+        return False
+    try:
+        if isinstance(widget, tk.Text):
+            try:
+                widget.delete("sel.first", "sel.last")
+            except tk.TclError:
+                pass
+            widget.insert("insert", text)
+            widget.see("insert")
+        else:
+            if widget.selection_present():
+                widget.delete("sel.first", "sel.last")
+            pos = widget.index("insert")
+            widget.insert(pos, text)
+            widget.icursor(pos + len(text))
+    except tk.TclError:
+        return False
+    if on_change is not None:
+        on_change()
+    return True
+
+
+def wrap_script_in_widget(widget, kind="sup", on_change=None):
+    """Wrap selection in Matplotlib mathtext superscript ($^{...}$) or subscript ($_{...}$).
+
+    With no selection, inserts '$^{}$' or '$_{}$' and places the cursor inside
+    the braces so the user can type immediately.
+    """
+    if widget is None:
+        return False
+    try:
+        if not widget.winfo_exists():
+            return False
+    except tk.TclError:
+        return False
+    op = "^" if kind == "sup" else "_"
+    try:
+        if isinstance(widget, tk.Text):
+            sel = ""
+            try:
+                sel = widget.get("sel.first", "sel.last")
+                widget.delete("sel.first", "sel.last")
+            except tk.TclError:
+                sel = ""
+            if sel:
+                widget.insert("insert", f"${op}{{{sel}}}$")
+            else:
+                widget.insert("insert", f"${op}{{}}$")
+                widget.mark_set("insert", "insert-2c")
+            widget.see("insert")
+            widget.focus_set()
+        else:
+            sel = ""
+            if widget.selection_present():
+                first = widget.index("sel.first")
+                last = widget.index("sel.last")
+                sel = widget.get()[first:last]
+                widget.delete(first, last)
+                pos = first
+            else:
+                pos = widget.index("insert")
+            if sel:
+                snippet = f"${op}{{{sel}}}$"
+                widget.insert(pos, snippet)
+                widget.icursor(pos + len(snippet))
+            else:
+                snippet = f"${op}{{}}$"
+                widget.insert(pos, snippet)
+                widget.icursor(pos + 3)
+            widget.focus_set()
+    except tk.TclError:
+        return False
+    if on_change is not None:
+        on_change()
+    return True
+
+
+class MultilineText(tk.Text):
+    """Compact multi-line text field synced with a StringVar & supporting Cmd/Ctrl+A."""
+
+    def __init__(self, master, textvariable=None, width=32, height=3,
+                 on_change=None, **kwargs):
+        defaults = dict(
+            width=width, height=height, wrap="word", undo=True,
+            relief="solid", borderwidth=1, highlightthickness=1,
+            highlightbackground="#bbbbbb", highlightcolor=SELECT_COLOR,
+            padx=4, pady=3,
+        )
+        defaults.update(kwargs)
+        super().__init__(master, **defaults)
+        self.textvariable = textvariable
+        self._on_change = on_change
+        self._syncing = False
+        if textvariable is not None:
+            initial = textvariable.get()
+            if initial:
+                self.insert("1.0", initial)
+            self._var_trace = textvariable.trace_add("write", self._from_var)
+        else:
+            self._var_trace = None
+        self.bind("<KeyRelease>", self._to_var, add="+")
+        self.bind("<<Paste>>", lambda _e: self.after_idle(self._to_var), add="+")
+        self.bind("<<Cut>>", lambda _e: self.after_idle(self._to_var), add="+")
+        self.bind(f"<{MODIFIER}-a>", self._select_all)
+        self.bind(f"<{MODIFIER}-A>", self._select_all)
+        self.bind("<Destroy>", self._cleanup, add="+")
+
+    def get_text(self):
+        try:
+            return self.get("1.0", "end-1c")
+        except tk.TclError:
+            return ""
+
+    def set_text(self, value):
+        text = str(value or "")
+        if self.get_text() == text:
+            return
+        self._syncing = True
+        try:
+            self.delete("1.0", "end")
+            if text:
+                self.insert("1.0", text)
+            if self.textvariable is not None and self.textvariable.get() != text:
+                self.textvariable.set(text)
+        except tk.TclError:
+            pass
+        finally:
+            self._syncing = False
+
+    def _to_var(self, _event=None):
+        if self._syncing:
+            return
+        text = self.get_text()
+        self._syncing = True
+        try:
+            if self.textvariable is not None and self.textvariable.get() != text:
+                self.textvariable.set(text)
+        except tk.TclError:
+            pass
+        finally:
+            self._syncing = False
+        if self._on_change is not None:
+            self._on_change()
+
+    def _from_var(self, *_args):
+        if self._syncing or self.textvariable is None:
+            return
+        self.set_text(self.textvariable.get())
+
+    def _select_all(self, _event=None):
+        try:
+            self.tag_add("sel", "1.0", "end-1c")
+            self.mark_set("insert", "end-1c")
+        except tk.TclError:
+            pass
+        return "break"
+
+    def _cleanup(self, event=None):
+        if event is not None and event.widget is not self:
+            return
+        if self._var_trace is not None and self.textvariable is not None:
+            try:
+                self.textvariable.trace_remove("write", self._var_trace)
+            except tk.TclError:
+                pass
+            self._var_trace = None
+
+
+class SymbolPickerPopover:
+    """Floating tabbed symbol palette (Greek, Full Alphabet, Math, Units/Scripts)."""
+
+    _active = None          # (owner_bar, popup_toplevel)
+
+    @classmethod
+    def close_active(cls):
+        active = cls._active
+        cls._active = None
+        if active is None:
+            return
+        owner, popup = active
+        try:
+            owner._symbol_popup = None
+        except Exception:
+            pass
+        try:
+            if popup is not None and popup.winfo_exists():
+                popup.destroy()
+        except tk.TclError:
+            pass
+
+    @classmethod
+    def open_for(cls, owner_bar, anchor_widget, target_widget=None,
+                 on_insert=None, on_symbol=None):
+        was_mine = (
+            getattr(owner_bar, "_symbol_popup", None) is not None
+            and cls._active is not None
+            and cls._active[0] is owner_bar
+        )
+        cls.close_active()
+        if was_mine:
+            return None
+        try:
+            parent = anchor_widget.winfo_toplevel()
+        except tk.TclError:
+            return None
+
+        popup = tk.Toplevel(parent)
+        popup.withdraw()
+        popup.transient(parent)
+        popup.resizable(False, False)
+        popup.title("Scientific Symbols")
+        if sys.platform == "darwin":
+            try:
+                popup.tk.call("::tk::unsupported::MacWindowStyle", "style",
+                              popup._w, "utility", "closeBox")
+            except tk.TclError:
+                pass
+
+        outer = ttk.Frame(popup, padding=8)
+        outer.pack(fill="both", expand=True)
+
+        book = ttk.Notebook(outer)
+        book.pack(fill="both", expand=True)
+        popup.notebook = book
+
+        status_var = tk.StringVar(
+            value="Click any letter or symbol to insert at the cursor")
+        popup.status_var = status_var
+
+        def do_insert(ch):
+            if on_symbol is not None:
+                on_symbol(ch)
+            else:
+                insert_into_text_widget(target_widget, ch, on_change=on_insert)
+            status_var.set(f"Inserted  {symbol_description(ch)}")
+
+        popup.insert_symbol = do_insert
+        popup.symbol_buttons = {}
+        cols = 13
+
+        for tab_title, groups in SCIENTIFIC_SYMBOL_TABS:
+            page = ttk.Frame(book, padding=6)
+            book.add(page, text=tab_title)
+            for g_idx, (heading, chars) in enumerate(groups):
+                ttk.Label(page, text=heading, foreground="#555555",
+                          font=("", 9, "bold")).pack(
+                    anchor="w", pady=(0 if g_idx == 0 else 6, 2))
+                grid = ttk.Frame(page)
+                grid.pack(anchor="w")
+                for idx, ch in enumerate(chars):
+                    btn = tk.Label(
+                        grid, text=ch, width=2, padx=3, pady=2,
+                        font=("", 13), bg="#f8f8f8", fg="#111111",
+                        relief="flat", highlightthickness=1,
+                        highlightbackground="#cccccc", cursor="hand2",
+                    )
+                    btn.grid(row=idx // cols, column=idx % cols,
+                             padx=1, pady=1)
+                    btn.bind("<Button-1>", lambda _e, c=ch, b=btn: (
+                        b.configure(bg="#b5d4ff"),
+                        do_insert(c),
+                    ))
+                    btn.bind("<ButtonRelease-1>", lambda _e, b=btn: (
+                        b.configure(bg="#d8e8ff") if b.winfo_exists() else None
+                    ))
+                    btn.bind(
+                        "<Enter>",
+                        lambda _e, c=ch, b=btn: (
+                            b.configure(bg="#d8e8ff",
+                                        highlightbackground="#4a8fe7"),
+                            status_var.set(symbol_description(c)),
+                        ),
+                    )
+                    btn.bind(
+                        "<Leave>",
+                        lambda _e, b=btn: b.configure(
+                            bg="#f8f8f8", highlightbackground="#cccccc"),
+                    )
+                    popup.symbol_buttons.setdefault(ch, btn)
+
+        footer = ttk.Frame(outer)
+        footer.pack(fill="x", pady=(6, 0))
+        ttk.Label(footer, textvariable=status_var,
+                  foreground="#444444", font=("", 9)).pack(
+            side="left", fill="x", expand=True)
+        ttk.Button(footer, text="Close", width=6,
+                   command=cls.close_active).pack(side="right", padx=(8, 0))
+
+        popup.bind("<Escape>", lambda _e: (cls.close_active(), "break")[1])
+        popup.protocol("WM_DELETE_WINDOW", cls.close_active)
+
+        popup.update_idletasks()
+        pw = max(360, popup.winfo_reqwidth())
+        ph = max(210, popup.winfo_reqheight())
+        left, top, right, bottom = usable_screen(anchor_widget)
+        rx = anchor_widget.winfo_rootx()
+        ry = anchor_widget.winfo_rooty() + anchor_widget.winfo_height() + 4
+        if ry + ph > bottom:
+            ry = max(top, anchor_widget.winfo_rooty() - ph - 4)
+        rx = max(left, min(rx, right - pw))
+        popup.geometry(f"+{int(rx)}+{int(ry)}")
+        popup.deiconify()
+        popup.lift()
+
+        owner_bar._symbol_popup = popup
+        cls._active = (owner_bar, popup)
+        return popup
+
+
+class ScientificTextBar(ttk.Frame):
+    """Compact scientific text helper bar attached to an Entry or Text field.
+
+    Provides:
+      * `Ω Symbols ▾` popover (all Greek lowercase & uppercase, full Latin
+        alphabet A-Z / a-z + accented, math/operators, units & super/subscripts)
+      * `x²` superscript & `x₂` subscript helpers ($^{...}$ / $_{...}$)
+      * Optional quick-access buttons (±, °, μ, λ, Δ)
+      * Optional Bold (`B`), Italic (`I`), and Multi-line Alignment controls
+    """
+
+    def __init__(self, master, target_widget, on_change=None,
+                 bold_var=None, italic_var=None, align_var=None,
+                 on_format=None, quick_symbols=True):
+        super().__init__(master)
+        self.target = target_widget
+        self._on_change = on_change
+        self._on_format = on_format
+        self._symbol_popup = None
+
+        self.symbol_btn = ttk.Button(
+            self, text="Ω Symbols ▾", width=11, command=self.open_symbols)
+        self.symbol_btn.pack(side="left")
+        Tooltip(self.symbol_btn,
+                "Insert Greek letters (α–ω, Α–Ω), full alphabet, math & special symbols")
+
+        self.sup_btn = ttk.Button(
+            self, text="x²", width=3,
+            command=lambda: wrap_script_in_widget(
+                self.target, "sup", on_change=self._on_change))
+        self.sup_btn.pack(side="left", padx=(4, 0))
+        Tooltip(self.sup_btn, "Superscript ($^{...}$)")
+
+        self.sub_btn = ttk.Button(
+            self, text="x₂", width=3,
+            command=lambda: wrap_script_in_widget(
+                self.target, "sub", on_change=self._on_change))
+        self.sub_btn.pack(side="left", padx=(2, 0))
+        Tooltip(self.sub_btn, "Subscript ($_{...}$)")
+
+        self.quick_buttons = []
+        if quick_symbols:
+            ttk.Separator(self, orient="vertical").pack(
+                side="left", fill="y", padx=5, pady=1)
+            for ch in QUICK_SCIENTIFIC_SYMBOLS:
+                btn = ttk.Button(
+                    self, text=ch, width=2,
+                    command=lambda c=ch: insert_into_text_widget(
+                        self.target, c, on_change=self._on_change))
+                btn.pack(side="left", padx=(0, 2))
+                Tooltip(btn, symbol_description(ch))
+                self.quick_buttons.append(btn)
+
+        if bold_var is not None or italic_var is not None or align_var is not None:
+            fmt_row = ttk.Frame(self)
+            fmt_row.pack(side="left", padx=(6, 0))
+            if bold_var is not None:
+                self.bold_check = ttk.Checkbutton(
+                    fmt_row, text="Bold", variable=bold_var,
+                    command=self._fire_format)
+                self.bold_check.pack(side="left")
+            if italic_var is not None:
+                self.italic_check = ttk.Checkbutton(
+                    fmt_row, text="Italic", variable=italic_var,
+                    command=self._fire_format)
+                self.italic_check.pack(side="left", padx=(4, 0))
+            if align_var is not None:
+                ttk.Label(fmt_row, text="Align:").pack(side="left", padx=(8, 3))
+                self.align_combo = ttk.Combobox(
+                    fmt_row, textvariable=align_var, state="readonly",
+                    values=names(TEXT_ALIGNMENTS), width=7)
+                self.align_combo.pack(side="left")
+                self.align_combo.bind(
+                    "<<ComboboxSelected>>", lambda _e: self._fire_format())
+
+        self.bind("<Destroy>", self._on_destroy, add="+")
+
+    def _fire_format(self):
+        if self._on_format is not None:
+            self._on_format()
+
+    def open_symbols(self):
+        return SymbolPickerPopover.open_for(
+            self, self.symbol_btn, self.target, on_insert=self._on_change)
+
+    def _on_destroy(self, event=None):
+        if event is not None and event.widget is not self:
+            return
+        if (SymbolPickerPopover._active is not None
+                and SymbolPickerPopover._active[0] is self):
+            SymbolPickerPopover.close_active()
+
+
+class ToggleSwitch(ttk.Label):
+    """A sliding pill switch (ON / OFF) drawn on a transparent background.
+
+    Rendered 4x supersampled with Pillow so the pill blends seamlessly onto
+    any OS theme (macOS dark/light, Linux, Windows), with a pure-Tk fallback
+    when Pillow is not installed.  Clicking the switch or its label (or
+    pressing Space / Enter while focused) toggles `variable` and calls
+    `command`.
+    """
+
+    ON_TRACK = "#2f7de1"
+    ON_EDGE = "#2262b5"
+    OFF_TRACK = "#9a9fa8"
+    OFF_EDGE = "#7b8089"
+    KNOB_FILL = "#ffffff"
+    KNOB_ON_EDGE = "#c2d6f2"
+    KNOB_OFF_EDGE = "#b4b8c0"
+
+    def __init__(self, master, text="", variable=None, command=None,
+                 width=34, height=18):
+        self.variable = variable if variable is not None else tk.BooleanVar(value=False)
+        self._command = command
+        self._sw_width = int(width)
+        self._sw_height = int(height)
+        self._img_on = self._make_image(True)
+        self._img_off = self._make_image(False)
+        label = f" {text}" if text else ""
+        super().__init__(master, text=label, compound="left", cursor="hand2",
+                         takefocus=True)
+        self._trace_id = self.variable.trace_add("write", lambda *_: self._refresh())
+        self.bind("<Button-1>", self._clicked)
+        self.bind("<space>", self._clicked)
+        self.bind("<Return>", self._clicked)
+        self.bind("<Destroy>", self._cleanup, add="+")
+        self._refresh()
+
+    def _make_image(self, on):
+        w, h = self._sw_width, self._sw_height
+        track = self.ON_TRACK if on else self.OFF_TRACK
+        edge = self.ON_EDGE if on else self.OFF_EDGE
+        knob_edge = self.KNOB_ON_EDGE if on else self.KNOB_OFF_EDGE
+        if Image is not None and ImageDraw is not None and ImageTk is not None:
+            scale = ICON_SCALE
+            W, H = w * scale, h * scale
+            pad = scale
+            img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+            draw = ImageDraw.Draw(img)
+            radius = (H - 2 * pad) // 2
+            draw.rounded_rectangle(
+                [pad, pad, W - pad - 1, H - pad - 1],
+                radius=radius, fill=track, outline=edge, width=scale)
+            knob_pad = pad + int(round(1.8 * scale))
+            knob_d = H - 2 * knob_pad
+            kx = (W - knob_pad - knob_d) if on else knob_pad
+            draw.ellipse(
+                [kx, knob_pad, kx + knob_d - 1, knob_pad + knob_d - 1],
+                fill=self.KNOB_FILL, outline=knob_edge, width=max(1, scale - 1))
+            img = img.resize((w, h), Image.Resampling.LANCZOS)
+            photo = ImageTk.PhotoImage(img)
+            photo.source = img
+            return photo
+        # Pure-Tk fallback without Pillow: transparent PhotoImage pill
+        photo = tk.PhotoImage(width=w, height=h)
+        cy = (h - 1) / 2.0
+        r = (h - 2) / 2.0
+        lx, rx = 1.0 + r, (w - 2) - r
+        kr = max(2.0, r - 2.0)
+        kcx = rx if on else lx
+        for y in range(h):
+            dy = y - cy
+            row = []
+            for x in range(w):
+                dx = max(lx - x, 0.0, x - rx)
+                d_track = math.hypot(dx, dy)
+                d_knob = math.hypot(x - kcx, dy)
+                if d_knob <= kr:
+                    row.append(self.KNOB_FILL)
+                elif d_track <= r:
+                    row.append(edge if d_track > r - 1.0 else track)
+                else:
+                    row.append("")
+            # write non-transparent spans
+            start = None
+            for x, col in enumerate(row + [""]):
+                if col and start is None:
+                    start = x
+                elif not col and start is not None:
+                    photo.put("{" + " ".join(row[start:x]) + "}", to=(start, y))
+                    start = None
+        return photo
+
+    def _refresh(self):
+        try:
+            on = bool(self.variable.get())
+            img = self._img_on if on else self._img_off
+            self._current_img = img
+            self.configure(image=img)
+        except tk.TclError:
+            pass
+
+    def _clicked(self, _event=None):
+        self.variable.set(not bool(self.variable.get()))
+        if self._command is not None:
+            self._command()
+        return "break"
+
+    def _cleanup(self, event=None):
+        if event is not None and event.widget is not self:
+            return
+        trace = getattr(self, "_trace_id", None)
+        self._trace_id = None
+        if trace is not None:
+            try:
+                self.variable.trace_remove("write", trace)
+            except tk.TclError:
+                pass
 
 
 class SwatchField:
@@ -4007,7 +5166,8 @@ class PlotSplitButton(ttk.Button):
         else:                                # no Pillow: a plain text button
             self.configure(text=self.LABEL + self.ARROW)
         style_desc = dict((code, label) for label, code, *_ in PLOT_STYLES).get(style, "Plot")
-        self.tooltip.set_text(f"Plot: {style_desc} (click arrow to change)")
+        self.tooltip.set_text(
+            f"Plot: {style_desc} ({ACCEL_NAME}+P; click arrow to change)")
         return picture
 
 
@@ -4353,6 +5513,49 @@ def _paint_settings(draw, box):
                  width=max(1, int(round(0.026 * box))))
 
 
+def _paint_update(draw, box):
+    """Two curved green arrows chasing each other's tails: update diagrams."""
+    cx, cy = 0.50 * box, 0.50 * box
+    r_out, r_in = 0.40 * box, 0.255 * box
+    r_mid = 0.5 * (r_out + r_in)
+    wing_out, wing_in = 0.475 * box, 0.175 * box
+    edge = max(1, int(round(0.028 * box)))
+    outline = _darker(ICON_SAGE, 0.62)
+
+    def pt(radius, deg):
+        rad = math.radians(deg)
+        return (cx + radius * math.cos(rad), cy + radius * math.sin(rad))
+
+    steps = 18
+    for start_deg, end_deg, tip_deg in ((205.0, 326.0, 354.0),
+                                        (25.0, 146.0, 174.0)):
+        outer = [pt(r_out, start_deg + (end_deg - start_deg) * i / steps)
+                 for i in range(steps + 1)]
+        inner = [pt(r_in, end_deg - (end_deg - start_deg) * i / steps)
+                 for i in range(steps + 1)]
+        head = [pt(wing_out, end_deg - 4.0),
+                pt(r_mid, tip_deg),
+                pt(wing_in, end_deg - 4.0)]
+        draw.polygon(outer + head + inner, fill=ICON_SAGE, outline=outline,
+                     width=edge)
+
+
+def _paint_regression(draw, box):
+    """Scattered data points bisected by a fitted trend line: regression."""
+    _bar(draw, box, 0.06, 0.06, 0.94, 0.94, ICON_PAPER, ICON_EDGE, 0.026,
+         radius=0.08)
+    # subtle axes framing the plot
+    _path(draw, box, [(0.19, 0.17), (0.19, 0.81), (0.85, 0.81)],
+          ICON_EDGE, 0.04)
+    # data points straddling the fitted line (above and below)
+    _dots(draw, box,
+          [(0.28, 0.58), (0.43, 0.69), (0.53, 0.36),
+           (0.70, 0.47), (0.77, 0.20)],
+          color=ICON_BLUE, radius=0.075, outline=ICON_ADD_EDGE)
+    # fitted regression line cutting cleanly through the cloud
+    _path(draw, box, [(0.22, 0.74), (0.84, 0.22)], ICON_ROSE, 0.08)
+
+
 def _paint_exclude(draw, box):
     """A hash mark on a sheet: the values left out of plots and analysis."""
     _bar(draw, box, 0.06, 0.06, 0.94, 0.94, ICON_PAPER, ICON_EDGE, 0.026,
@@ -4475,6 +5678,8 @@ def color_swatch_icon(color, size=14):
 
 FILE_ICON_PAINTERS = {"open": _paint_open, "save": _paint_save,
                       "import": _paint_import, "settings": _paint_settings,
+                      "update": _paint_update,
+                      "regression": _paint_regression,
                       "exclude": _paint_exclude, "bucket": _paint_bucket,
                       "sort_increasing": _paint_sort_increasing,
                       "sort_decreasing": _paint_sort_decreasing}
@@ -4578,6 +5783,37 @@ def _paint_picture(draw, box):
     _bar(draw, box, 0.06, 0.14, 0.94, 0.86, None, ICON_EDGE, 0.03, radius=0.07)
 
 
+def _paint_align_tool(draw, box):
+    """Universal Align icon: a vertical alignment rail with two bars aligned to it."""
+    rail_w = max(1, int(round(0.09 * box)))
+    rx = 0.14 * box
+    draw.line([(rx, 0.10 * box), (rx, 0.90 * box)], fill=ICON_EDGE, width=rail_w)
+    _bar(draw, box, 0.27, 0.20, 0.92, 0.44, ICON_BLUE, ICON_ADD_EDGE,
+         0.06, radius=0.07)
+    _bar(draw, box, 0.27, 0.56, 0.68, 0.80, ICON_BLUE, ICON_ADD_EDGE,
+         0.06, radius=0.07)
+
+
+def align_tool_icon(size=18, master=None):
+    """Crisp Align icon for the diagram layout toolbar (Pillow or pure Tk)."""
+    if Image is not None and ImageDraw is not None and ImageTk is not None:
+        photo = _icon_photo(_paint_align_tool, int(size))
+        if photo is not None:
+            return photo
+    s = max(12, int(size))
+    icon = tk.PhotoImage(width=s, height=s, master=master)
+    rail_x0 = max(1, int(round(0.11 * s)))
+    rail_x1 = max(rail_x0 + 1, int(round(0.20 * s)))
+    icon.put("#333333", to=(rail_x0, max(1, int(round(0.10 * s))),
+                            rail_x1, min(s - 1, int(round(0.90 * s)))))
+    bx0 = rail_x1 + 2
+    icon.put("#4a8fe7", to=(bx0, int(round(0.22 * s)),
+                            s - 1, int(round(0.44 * s))))
+    icon.put("#4a8fe7", to=(bx0, int(round(0.56 * s)),
+                            int(round(0.70 * s)), int(round(0.78 * s))))
+    return icon
+
+
 def picture_tool_icon(size=ICON_SIZE):
     """The icon of the "insert picture" button of a diagram window."""
     return _icon_photo(_paint_picture, size)
@@ -4587,7 +5823,7 @@ PLOT_TOOL_PAINTERS = {
     "home": _paint_home, "back": _paint_back, "forward": _paint_forward,
     "pan": _paint_pan, "zoom": _paint_zoom, "subplots": _paint_subplots,
     "save": _paint_save, "text": _paint_text_tool,
-    "picture": _paint_picture,
+    "picture": _paint_picture, "align": _paint_align_tool,
 }
 # the names matplotlib gives its own buttons, and the icons that replace them
 TOOLBAR_ICONS = {"Home": "home", "Back": "back", "Forward": "forward",
@@ -5999,7 +7235,18 @@ def dropped_names(data):
             piece, _sep, rest = rest.partition(" ")
             if piece:
                 names.append(piece)
-    return [one for one in names if one]
+    cleaned = []
+    for one in names:
+        if not one:
+            continue
+        if one.startswith("file://"):
+            import urllib.parse
+            path = urllib.parse.unquote(one[7:])
+            if sys.platform == "win32" and len(path) >= 3 and path[0] == "/" and path[2] == ":":
+                path = path[1:]
+            one = path
+        cleaned.append(one)
+    return cleaned
 
 
 def enable_file_drop(widget, handler):
@@ -7120,34 +8367,68 @@ class BarLocator:
 
 
 class TextStyleDialog(DiagramMirror, ToolDialog):
-    """One text with its font size and colour: `on_apply(text, size, colour)`.
+    """One text with its font size, colour and optional weight/style/alignment.
 
     `source`, when given, tells what the diagram says now - (text, size,
-    colour, distance) - so that the window follows the text while open.
+    colour, distance) or (text, size, colour, distance, style_dict) - so
+    that the window follows the text while open.
     """
 
     def __init__(self, master, title, text, size, on_apply,
                  color="#000000", distance=None, distance_label="Distance [px]:",
-                 hint=None, on_close=None, source=None):
+                 hint=None, on_close=None, source=None,
+                 weight=None, fontstyle=None, align=None, on_style=None):
         super().__init__(master, title, on_close=on_close)
         self.on_apply = on_apply
+        self.on_style = on_style
         self.source = source
         self.text_var = tk.StringVar(value=text)
         self.size_var = tk.StringVar(value=str(int(size)))
         self.distance_var = (tk.StringVar(value=f"{float(distance):g}")
                              if distance is not None else None)
+        self.bold_var = (tk.BooleanVar(value=(normalize_weight(weight) == "bold"))
+                         if weight is not None else None)
+        self.italic_var = (tk.BooleanVar(value=(normalize_fontstyle(fontstyle) == "italic"))
+                           if fontstyle is not None else None)
+        self.align_var = (tk.StringVar(value=name_of(TEXT_ALIGNMENTS,
+                                                     normalize_align(align, "center"),
+                                                     "Center"))
+                          if align is not None else None)
 
         box = ttk.Frame(self.body)
         box.pack(fill="x")
         entry = self.field(box, 0, "Text:",
                            ttk.Entry(box, textvariable=self.text_var, width=34))
-        self.field(box, 1, "Font size:",
+        self.text_entry = entry
+        self.symbol_bar = ScientificTextBar(box, entry, quick_symbols=True)
+        self.symbol_bar.grid(row=1, column=1, sticky="w", pady=(0, 4))
+        row = 2
+        if self.bold_var is not None or self.italic_var is not None or self.align_var is not None:
+            fmt = ttk.Frame(box)
+            if self.bold_var is not None:
+                ttk.Checkbutton(fmt, text="Bold", variable=self.bold_var,
+                                command=self.apply).pack(side="left")
+            if self.italic_var is not None:
+                ttk.Checkbutton(fmt, text="Italic", variable=self.italic_var,
+                                command=self.apply).pack(side="left", padx=(6, 0))
+            if self.align_var is not None:
+                ttk.Label(fmt, text="Align:").pack(side="left", padx=(10, 4))
+                acombo = ttk.Combobox(
+                    fmt, textvariable=self.align_var, state="readonly",
+                    values=names(TEXT_ALIGNMENTS), width=7)
+                acombo.pack(side="left")
+                acombo.bind("<<ComboboxSelected>>", lambda _e: self.apply())
+            self.field(box, row, "Style:", fmt)
+            row += 1
+        self.field(box, row, "Font size:",
                    ttk.Spinbox(box, from_=4, to=72, increment=1, width=8,
                                textvariable=self.size_var, command=self.apply))
+        row += 1
         self.color = ColorSwatch(box, color, command=lambda _c: self.apply())
-        self.field(box, 2, "Font colour:", self.color)
+        self.field(box, row, "Font colour:", self.color)
+        row += 1
         if self.distance_var is not None:
-            self.field(box, 3, distance_label,
+            self.field(box, row, distance_label,
                        ttk.Spinbox(box, from_=-200, to=400, increment=1, width=8,
                                    textvariable=self.distance_var,
                                    command=self.apply))
@@ -7168,16 +8449,41 @@ class TextStyleDialog(DiagramMirror, ToolDialog):
     def _diagram_fields(self):
         if self.source is None:
             return {}
-        text, size, color, distance = self.source()
+        raw = self.source()
+        text, size, color, distance = raw[:4]
+        style_info = raw[4] if len(raw) > 4 and isinstance(raw[4], dict) else {}
         fields = {"text": (self.text_var, str(text)),
                   "size": (self.size_var, field_number(size, None)),
                   "color": (SwatchField(self.color), safe_hex(color, "#000000"))}
         if self.distance_var is not None and distance is not None:
             fields["distance"] = (self.distance_var, field_number(distance, None))
+        if self.bold_var is not None and "weight" in style_info:
+            fields["bold"] = (self.bold_var,
+                              normalize_weight(style_info["weight"]) == "bold")
+        if self.italic_var is not None and "style" in style_info:
+            fields["italic"] = (self.italic_var,
+                                normalize_fontstyle(style_info["style"]) == "italic")
+        if self.align_var is not None and "align" in style_info:
+            fields["align"] = (self.align_var,
+                               name_of(TEXT_ALIGNMENTS,
+                                       normalize_align(style_info["align"], "center"),
+                                       "Center"))
         return fields
+
+    def style_values(self):
+        out = {}
+        if self.bold_var is not None:
+            out["weight"] = "bold" if self.bold_var.get() else "normal"
+        if self.italic_var is not None:
+            out["style"] = "italic" if self.italic_var.get() else "normal"
+        if self.align_var is not None:
+            out["align"] = code_of(TEXT_ALIGNMENTS, self.align_var.get(), "center")
+        return out
 
     def apply(self):
         self.mirror()           # catch up with the diagram first
+        if self.on_style is not None:
+            self.on_style(self.style_values())
         distance = (to_float(self.distance_var.get(), 0.0)
                     if self.distance_var is not None else None)
         self.on_apply(self.text_var.get(), to_int(self.size_var.get(), 10),
@@ -7233,13 +8539,17 @@ class ColorBarDialog(DiagramMirror, ToolDialog):
 
         text = ttk.Frame(self.body)
         text.pack(fill="x", pady=(10, 0))
-        self.field(text, 0, "Label:",
-                   ttk.Entry(text, textvariable=self.label_var, width=28))
+        self.label_entry = self.field(
+            text, 0, "Label:",
+            ttk.Entry(text, textvariable=self.label_var, width=28))
+        self.symbol_bar = ScientificTextBar(text, self.label_entry,
+                                            quick_symbols=False)
+        self.symbol_bar.grid(row=1, column=1, sticky="w", pady=(0, 4))
         # the colour of the label: applied the moment it is chosen
         self.label_color = ColorSwatch(
             text, safe_hex(now.get("color"), "#000000"),
             command=lambda _c: self.apply())
-        self.field(text, 1, "Label colour:", self.label_color)
+        self.field(text, 2, "Label colour:", self.label_color)
         ttk.Label(self.body, foreground="#666", justify="left",
                   text="The whole colour scale is laid over this range.\n"
                        "The label is dragged on the diagram, on its own.").pack(
@@ -7641,10 +8951,15 @@ class SeriesStyleDialog(DiagramMirror, PairedFields, ToolDialog):
         # an empty text gets the name of the column - when the field is
         # left so, not while a new text is being written over the old one
         self.label_entry.bind("<FocusOut>", self._label_left, add="+")
+        self.legend_symbol_bar = ScientificTextBar(
+            box, self.label_entry, on_change=self._label_written,
+            quick_symbols=False)
+        self.legend_symbol_bar.grid(row=1, column=1, columnspan=3, sticky="w",
+                                    pady=(0, 4))
         # the size of the text and its colour stand side by side
         self.legend_color = ColorSwatch(box, self._legend_color,
                                         command=lambda _c: self._apply())
-        self._pair(box, 1,
+        self._pair(box, 2,
                    "Font size:",
                    ttk.Spinbox(box, from_=4, to=72, increment=1, width=SPIN_WIDTH,
                                textvariable=self.legend_size_var,
@@ -7653,7 +8968,7 @@ class SeriesStyleDialog(DiagramMirror, PairedFields, ToolDialog):
         self.legend_size_var.trace_add("write", self._apply)
         self.legend_hint = ttk.Label(
             box, text=self.LEGEND_HINT, foreground="#666", justify="left")
-        self._wide(self.legend_hint, 2, pady=(4, 0))
+        self._wide(self.legend_hint, 3, pady=(4, 0))
 
     def _build_line_box(self, line_color):
         box = self._section("Line", self.line_on_var, pady=(10, 0))
@@ -8852,6 +10167,10 @@ class AxisTab(DiagramMirror, PairedFields, ttk.Frame):
         grid = cfg["grid"]
 
         self.label_var = tk.StringVar(value=plot.axis_label(which))
+        self.label_bold_var = tk.BooleanVar(
+            value=(normalize_weight(cfg.get("label_weight")) == "bold"))
+        self.label_italic_var = tk.BooleanVar(
+            value=(normalize_fontstyle(cfg.get("label_style")) == "italic"))
         self.label_size_var = tk.StringVar(value=str(cfg["label_size"]))
         self.tick_size_var = tk.StringVar(value=str(cfg["tick_size"]))
         self._label_color = cfg["label_color"]
@@ -8907,6 +10226,10 @@ class AxisTab(DiagramMirror, PairedFields, ttk.Frame):
         step = cfg.get("step")
         return {
             "label": (self.label_var, str(plot.axis_label(which))),
+            "label_bold": (self.label_bold_var,
+                           normalize_weight(cfg.get("label_weight")) == "bold"),
+            "label_italic": (self.label_italic_var,
+                             normalize_fontstyle(cfg.get("label_style")) == "italic"),
             "label_size": (self.label_size_var,
                            field_number(cfg.get("label_size"), None)),
             "tick_size": (self.tick_size_var,
@@ -9077,16 +10400,22 @@ class AxisTab(DiagramMirror, PairedFields, ttk.Frame):
                                                 padx=(0, 8), pady=3)
         # the text field reaches across the whole section, so the colour of
         # the row below it does not get pushed to the far right
-        ttk.Entry(box, textvariable=self.label_var, width=30).grid(
-            row=0, column=1, columnspan=3, sticky="ew", pady=3)
+        self.label_entry = ttk.Entry(box, textvariable=self.label_var, width=30)
+        self.label_entry.grid(row=0, column=1, columnspan=3, sticky="ew", pady=3)
+        self.label_symbol_bar = ScientificTextBar(
+            box, self.label_entry,
+            bold_var=self.label_bold_var, italic_var=self.label_italic_var,
+            quick_symbols=False)
+        self.label_symbol_bar.grid(row=1, column=1, columnspan=3, sticky="w",
+                                   pady=(0, 4))
         # the size and the colour of the label stand side by side
         self.label_color = ColorSwatch(box, self._label_color)
-        self._pair(box, 1,
+        self._pair(box, 2,
                    "Label font size:",
                    ttk.Spinbox(box, from_=4, to=48, increment=1, width=SPIN_WIDTH,
                                textvariable=self.label_size_var),
                    "Colour:", self.label_color)
-        ToolDialog.field(box, 2, "Label offset [px]:",
+        ToolDialog.field(box, 3, "Label offset [px]:",
                          ttk.Spinbox(box, from_=-200, to=400, increment=1,
                                      width=SPIN_WIDTH,
                                      textvariable=self.label_pad_var))
@@ -9244,6 +10573,8 @@ class AxisTab(DiagramMirror, PairedFields, ttk.Frame):
             "step": to_float(self.step_var.get(), None),
             "minor": max(0, to_int(self.minor_var.get(), 0)),
             "label": self.label_var.get(),
+            "label_weight": "bold" if self.label_bold_var.get() else "normal",
+            "label_style": "italic" if self.label_italic_var.get() else "normal",
             "label_size": to_int(self.label_size_var.get(), 11),
             "tick_size": to_int(self.tick_size_var.get(), 10),
             "label_color": self.label_color.color,
@@ -9610,7 +10941,7 @@ class AxesDialog(ToolDialog):
 
 
 class TextBoxDialog(DiagramMirror, ToolDialog):
-    """A legend box or a free text box: text, font, frame and background.
+    """A legend box or a free text box: text, font, style, frame and background.
 
     `source`, when given, tells what the diagram says now - (text, state),
     or None once the box is gone - so the window follows the box while
@@ -9619,17 +10950,29 @@ class TextBoxDialog(DiagramMirror, ToolDialog):
     """
 
     def __init__(self, master, title, text, state, on_apply, on_close=None,
-                 hint=None, on_delete=None, rotation=False, source=None):
+                 hint=None, on_delete=None, rotation=False, source=None,
+                 multiline=False):
         super().__init__(master, title, on_close=on_close)
         self.on_apply = on_apply
         self.source = source
         self.on_delete = on_delete
         self.rotation = rotation
+        self.multiline = bool(multiline)
         self.angle_var = tk.StringVar(
             value=f"{float(state.get('angle', 0.0) or 0.0):g}")
 
         self.text_var = tk.StringVar(value=text)
         self.size_var = tk.StringVar(value=str(int(state.get("size", 10))))
+        self.bold_var = tk.BooleanVar(
+            value=(normalize_weight(state.get("weight")) == "bold"))
+        self.italic_var = tk.BooleanVar(
+            value=(normalize_fontstyle(state.get("style")) == "italic"))
+        self.align_var = (
+            tk.StringVar(value=name_of(
+                TEXT_ALIGNMENTS, normalize_align(state.get("align"), "left"),
+                "Left"))
+            if self.multiline else None
+        )
         edge = state.get("edge", "#000000")
         face = state.get("face", "#ffffff")
         self.frame_var = tk.BooleanVar(value=edge != "none")
@@ -9637,17 +10980,50 @@ class TextBoxDialog(DiagramMirror, ToolDialog):
 
         box = ttk.LabelFrame(self.body, text="Text", padding=8)
         box.pack(fill="x")
-        entry = self.field(box, 0, "Text:",
-                           ttk.Entry(box, textvariable=self.text_var, width=32))
-        self.field(box, 1, "Font size:",
+        if self.multiline:
+            ttk.Label(box, text="Text:").grid(row=0, column=0, sticky="nw",
+                                              padx=(0, 8), pady=3)
+            entry = MultilineText(box, textvariable=self.text_var,
+                                  width=32, height=3)
+            entry.grid(row=0, column=1, sticky="ew", pady=3)
+            self.text_widget = entry
+            self.symbol_bar = ScientificTextBar(
+                box, entry, on_change=entry._to_var, quick_symbols=True)
+        else:
+            entry = self.field(box, 0, "Text:",
+                               ttk.Entry(box, textvariable=self.text_var, width=32))
+            self.text_widget = entry
+            self.symbol_bar = ScientificTextBar(box, entry, quick_symbols=True)
+        self.symbol_bar.grid(row=1, column=1, sticky="w", pady=(0, 4))
+
+        fmt = ttk.Frame(box)
+        ttk.Checkbutton(fmt, text="Bold", variable=self.bold_var,
+                        command=self.apply).pack(side="left")
+        ttk.Checkbutton(fmt, text="Italic", variable=self.italic_var,
+                        command=self.apply).pack(side="left", padx=(6, 0))
+        if self.align_var is not None:
+            ttk.Label(fmt, text="Align:").pack(side="left", padx=(10, 4))
+            acombo = ttk.Combobox(
+                fmt, textvariable=self.align_var, state="readonly",
+                values=names(TEXT_ALIGNMENTS), width=7)
+            acombo.pack(side="left")
+            acombo.bind("<<ComboboxSelected>>", lambda _e: self.apply())
+        self.field(box, 2, "Style:", fmt)
+
+        self.field(box, 3, "Font size:",
                    ttk.Spinbox(box, from_=4, to=72, increment=1, width=8,
                                textvariable=self.size_var, command=self.apply))
         self.color = ColorSwatch(box, state.get("color", "#000000"),
                                  command=lambda _c: self.apply())
-        self.field(box, 2, "Font colour:", self.color)
-        ttk.Label(box, text=hint or "An empty text hides this box.",
+        self.field(box, 4, "Font colour:", self.color)
+        default_hint = (
+            "Enter adds a new line; "
+            f"{ACCEL_NAME}+Enter applies. Empty text deletes this box."
+            if self.multiline else "An empty text hides this box."
+        )
+        ttk.Label(box, text=hint or default_hint,
                   foreground="#666", justify="left").grid(
-            row=3, column=0, columnspan=2, sticky="w", pady=(4, 0))
+            row=5, column=0, columnspan=2, sticky="w", pady=(4, 0))
 
         # the name of the section is its own check button: no frame when off
         frame_box = ttk.LabelFrame(self.body, padding=8)
@@ -9696,9 +11072,15 @@ class TextBoxDialog(DiagramMirror, ToolDialog):
                                                                       padx=(6, 0))
         ttk.Button(bar, text="Close", command=self.close).pack(side="right")
         ttk.Button(bar, text="OK", command=self._ok).pack(side="right", padx=(0, 6))
-        self.bind("<Return>", lambda _e: self.apply())
+        if self.multiline:
+            self.bind(f"<{MODIFIER}-Return>", lambda _e: (self.apply(), "break")[1])
+        else:
+            self.bind("<Return>", lambda _e: self.apply())
         entry.focus_set()
-        entry.select_range(0, "end")
+        if self.multiline:
+            entry._select_all()
+        else:
+            entry.select_range(0, "end")
         self.mirror(force=True)
 
     def _diagram_fields(self):
@@ -9711,6 +11093,10 @@ class TextBoxDialog(DiagramMirror, ToolDialog):
         fields = {
             "text": (self.text_var, str(text)),
             "size": (self.size_var, field_number(state.get("size"), None)),
+            "bold": (self.bold_var,
+                     normalize_weight(state.get("weight")) == "bold"),
+            "italic": (self.italic_var,
+                       normalize_fontstyle(state.get("style")) == "italic"),
             "color": (SwatchField(self.color),
                       safe_hex(state.get("color"), None)),
             "frame": (self.frame_var, edge != "none"),
@@ -9720,19 +11106,29 @@ class TextBoxDialog(DiagramMirror, ToolDialog):
             "face": (SwatchField(self.face_color),
                      None if face == "none" else safe_hex(face, None)),
         }
+        if self.align_var is not None:
+            fields["align"] = (self.align_var, name_of(
+                TEXT_ALIGNMENTS, normalize_align(state.get("align"), "left"),
+                "Left"))
         if self.rotation:
             fields["angle"] = (self.angle_var, field_number(
                 float(state.get("angle", 0.0) or 0.0) % 360.0, None))
         return fields
 
     def values(self):
+        text_value = (self.text_widget.get_text()
+                      if self.multiline else self.text_var.get())
         values = {
-            "text": self.text_var.get(),
+            "text": text_value,
             "size": to_int(self.size_var.get(), 10),
+            "weight": "bold" if self.bold_var.get() else "normal",
+            "style": "italic" if self.italic_var.get() else "normal",
             "color": self.color.color,
             "edge": self.edge_color.color if self.frame_var.get() else "none",
             "face": "none" if self.transparent_var.get() else self.face_color.color,
         }
+        if self.align_var is not None:
+            values["align"] = code_of(TEXT_ALIGNMENTS, self.align_var.get(), "left")
         if self.rotation:
             values["angle"] = to_float(self.angle_var.get(), 0.0) % 360.0
         return values
@@ -9763,28 +11159,52 @@ class TitleTab(DiagramMirror, ttk.Frame):
         self.plot = plot
 
         self.title_var = tk.StringVar(value=plot.ax.get_title())
+        self.title_bold_var = tk.BooleanVar(
+            value=(normalize_weight(plot.fonts.get("title_weight")) == "bold"))
+        self.title_italic_var = tk.BooleanVar(
+            value=(normalize_fontstyle(plot.fonts.get("title_style")) == "italic"))
+        self.title_align_var = tk.StringVar(
+            value=name_of(TEXT_ALIGNMENTS,
+                          normalize_align(plot.fonts.get("title_align"), "center"),
+                          "Center"))
         self.title_size_var = tk.StringVar(value=str(plot.fonts["title"]))
         self.legend_size_var = tk.StringVar(value=str(plot.fonts["legend"]))
         self.legend_loc_var = tk.StringVar(value=plot.legend_loc)
         self.legend_visible_var = tk.BooleanVar(value=plot.legend_visible)
         self.title_pad_var = tk.StringVar(value=f"{plot.fonts['title_pad']:g}")
+        self.palette_var = tk.StringVar(
+            value=resolve_palette_name(getattr(plot, "palette_name", None)))
 
         field = ToolDialog.field
         box = ttk.LabelFrame(self, text="Title", padding=8)
         box.pack(fill="x")
-        field(box, 0, "Text:", ttk.Entry(box, textvariable=self.title_var,
-                                         width=34))
-        field(box, 1, "Font size:",
+        self.title_entry = field(box, 0, "Text:",
+                                 ttk.Entry(box, textvariable=self.title_var,
+                                           width=34))
+        self.title_symbol_bar = ScientificTextBar(
+            box, self.title_entry, quick_symbols=False)
+        self.title_symbol_bar.grid(row=1, column=1, sticky="w", pady=(0, 4))
+        title_fmt = ttk.Frame(box)
+        ttk.Checkbutton(title_fmt, text="Bold",
+                        variable=self.title_bold_var).pack(side="left")
+        ttk.Checkbutton(title_fmt, text="Italic",
+                        variable=self.title_italic_var).pack(side="left", padx=(6, 0))
+        ttk.Label(title_fmt, text="Align:").pack(side="left", padx=(10, 4))
+        ttk.Combobox(title_fmt, textvariable=self.title_align_var,
+                     state="readonly", values=names(TEXT_ALIGNMENTS),
+                     width=7).pack(side="left")
+        field(box, 2, "Style:", title_fmt)
+        field(box, 3, "Font size:",
               ttk.Spinbox(box, from_=4, to=48, increment=1, width=SPIN_WIDTH,
                           textvariable=self.title_size_var))
         self.title_color = ColorSwatch(
             box, safe_hex(plot.fonts["title_color"], "#000000"))
-        field(box, 2, "Font colour:", self.title_color)
-        field(box, 3, "Distance from the axes [px]:",
+        field(box, 4, "Font colour:", self.title_color)
+        field(box, 5, "Distance from the axes [px]:",
               ttk.Spinbox(box, from_=-200, to=400, increment=1, width=SPIN_WIDTH,
                           textvariable=self.title_pad_var))
         ttk.Button(box, text="Reset dragged texts",
-                   command=plot.reset_text_offsets).grid(row=4, column=1,
+                   command=plot.reset_text_offsets).grid(row=6, column=1,
                                                          sticky="w",
                                                          pady=(6, 0))
 
@@ -9806,7 +11226,24 @@ class TitleTab(DiagramMirror, ttk.Frame):
         ttk.Button(legend_box, text="Reset positions",
                    command=self._reset_positions).grid(row=4, column=1,
                                                        sticky="w", pady=(6, 0))
-        self.title_box, self.legend_box = box, legend_box
+
+        pal_box = ttk.LabelFrame(self, text="Curve colour palette", padding=8)
+        pal_box.pack(fill="x", pady=(10, 0))
+        pal_row = ttk.Frame(pal_box)
+        pal_row.pack(fill="x")
+        self.palette_combo = ttk.Combobox(
+            pal_row, textvariable=self.palette_var, state="readonly",
+            values=names(COLOR_PALETTES), width=26)
+        self.palette_combo.pack(side="left")
+        ttk.Button(pal_row, text="Apply to curves",
+                   command=self._apply_palette).pack(side="left", padx=(8, 0))
+        self.palette_strip = tk.Canvas(
+            pal_box, height=18, highlightthickness=0, bd=0)
+        self.palette_strip.pack(fill="x", pady=(6, 0))
+        self.palette_var.trace_add("write", lambda *_a: self._draw_palette_strip())
+        self._draw_palette_strip()
+
+        self.title_box, self.legend_box, self.palette_box = box, legend_box, pal_box
         # "(all)" means all the legend boxes - when the user sets it here.
         # Which of the two was set is noted, so that an Apply made for
         # anything else does not flatten the sizes given in curve windows.
@@ -9832,6 +11269,14 @@ class TitleTab(DiagramMirror, ttk.Frame):
         fonts = plot.fonts
         return {
             "title": (self.title_var, str(plot.ax.get_title())),
+            "title_bold": (self.title_bold_var,
+                           normalize_weight(fonts.get("title_weight")) == "bold"),
+            "title_italic": (self.title_italic_var,
+                             normalize_fontstyle(fonts.get("title_style")) == "italic"),
+            "title_align": (self.title_align_var,
+                            name_of(TEXT_ALIGNMENTS,
+                                    normalize_align(fonts.get("title_align"), "center"),
+                                    "Center")),
             "title_size": (self.title_size_var,
                            field_number(fonts.get("title"), None)),
             "title_color": (SwatchField(self.title_color),
@@ -9845,6 +11290,8 @@ class TitleTab(DiagramMirror, ttk.Frame):
             "legend_loc": (self.legend_loc_var, str(plot.legend_loc)),
             "legend_visible": (self.legend_visible_var,
                                bool(plot.legend_visible)),
+            "palette": (self.palette_var,
+                        resolve_palette_name(getattr(plot, "palette_name", None))),
         }
 
     def apply(self):
@@ -9852,6 +11299,10 @@ class TitleTab(DiagramMirror, ttk.Frame):
         plot.fonts["title"] = to_int(self.title_size_var.get(),
                                      plot.fonts["title"])
         plot.fonts["title_color"] = self.title_color.color
+        plot.fonts["title_weight"] = "bold" if self.title_bold_var.get() else "normal"
+        plot.fonts["title_style"] = "italic" if self.title_italic_var.get() else "normal"
+        plot.fonts["title_align"] = code_of(
+            TEXT_ALIGNMENTS, self.title_align_var.get(), "center")
         size = to_int(self.legend_size_var.get(), plot.fonts["legend"])
         color = self.legend_color.color
         # one size and one colour for all the legend boxes - when they are
@@ -9871,19 +11322,37 @@ class TitleTab(DiagramMirror, ttk.Frame):
                 state["color"] = color
         plot.legend_loc = self.legend_loc_var.get()
         plot.legend_visible = self.legend_visible_var.get()
+        plot.palette_name = resolve_palette_name(self.palette_var.get())
         plot.fonts["title_pad"] = to_float(self.title_pad_var.get(),
                                            plot.fonts["title_pad"])
-        plot.ax.set_title(self.title_var.get(), fontsize=plot.fonts["title"],
-                          color=plot.fonts["title_color"],
-                          pad=plot.page_points(plot.fonts["title_pad"]))
-        plot.ax.title.set_picker(True)
+        plot.apply_title_artist(self.title_var.get())
         plot.apply_text_offset("title")
+        plot.refresh_window_title()
         plot.refresh_legend()
         return True
 
     def _reset_positions(self):
         self.plot.legend_loc = self.legend_loc_var.get()
         self.plot.reset_legend_positions()
+
+    def _draw_palette_strip(self):
+        try:
+            canvas = self.palette_strip
+            canvas.delete("all")
+            colors = palette_colors(self.palette_var.get())
+            n = max(1, len(colors))
+            tile_w, gap, h = 24, 3, 14
+            for i, col in enumerate(colors):
+                x0 = i * (tile_w + gap)
+                canvas.create_rectangle(
+                    x0, 2, x0 + tile_w, 2 + h,
+                    fill=safe_hex(col), outline="#777777", width=1,
+                )
+        except tk.TclError:
+            pass
+
+    def _apply_palette(self):
+        self.plot.apply_color_palette(self.palette_var.get())
 
 
 class TitleFontDialog(ToolDialog):
@@ -9892,8 +11361,9 @@ class TitleFontDialog(ToolDialog):
     # the fields the window lends from its page, so that everything that
     # knows the window keeps working
     SHARED = ("title_var", "title_size_var", "title_pad_var", "title_color",
+              "title_bold_var", "title_italic_var", "title_align_var",
               "legend_size_var", "legend_loc_var", "legend_visible_var",
-              "legend_color")
+              "legend_color", "palette_var")
 
     def __init__(self, master, plot, on_close=None):
         super().__init__(master, "Title and fonts", on_close=on_close)
@@ -12207,6 +13677,8 @@ class DataTable(ttk.Frame):
         self.row_tree.bind("<Button-1>", self._on_row_tree_click)
         self.row_tree.bind("<B1-Motion>", self._on_row_tree_drag)
         self.row_tree.bind("<ButtonRelease-1>", self._on_row_tree_release)
+        for seq in ("<Button-2>", "<Button-3>", "<Control-Button-1>"):
+            self.row_tree.bind(seq, self._show_row_context_menu)
         self.row_tree.bind("<MouseWheel>", self._on_row_tree_wheel)
         self.row_tree.bind("<Button-4>", self._on_row_tree_wheel)
         self.row_tree.bind("<Button-5>", self._on_row_tree_wheel)
@@ -16266,6 +17738,137 @@ class DataTable(ttk.Frame):
             pass
         return done
 
+    def promote_row_to_headers(self, row=None):
+        """Use the values of `row` as column names and remove the header row.
+
+        When every row above `row` holds only text, comments or empty cells
+        (typical of instrument metadata preambles), those leading rows are
+        removed together with `row`.  If numeric data stands above `row`,
+        only `row` itself is removed.  One `Undo` step takes the whole change
+        back.
+        """
+        self._commit_edit()
+        total = len(self.df)
+        ncols = len(self.df.columns)
+        if not total or not ncols:
+            return False
+        if row is None:
+            row = self.cursor[0] if self.cursor else 0
+        row = int(row)
+        if not (0 <= row < total):
+            return False
+
+        raw = [("" if self._blank(v) else " ".join(str(v).split()))
+               for v in self.df.iloc[row]]
+        if not any(raw):
+            try:
+                self.status_label.configure(
+                    text=f"Row {row + 1} is empty - nothing to use as column names")
+            except (tk.TclError, AttributeError):
+                pass
+            return False
+
+        def is_numeric_row(r_idx):
+            values = [v for v in self.df.iloc[r_idx] if not self._blank(v)]
+            if not values:
+                return False
+            return all(looks_numeric(v, ".") or looks_numeric(v, ",")
+                       for v in values)
+
+        if row > 0 and not any(is_numeric_row(r) for r in range(row)):
+            removed = list(range(row + 1))
+        else:
+            removed = [row]
+
+        removed_set = set(removed)
+        keep = [i for i in range(total) if i not in removed_set]
+
+        columns = [str(one) for one in self.df.columns]
+        final = list(columns)
+        changed = []
+        for idx, name in enumerate(raw):
+            if not name or name == final[idx]:
+                continue
+            others = set(final[:idx] + final[idx + 1:])
+            wanted, number = name, 1
+            while name in others:
+                number += 1
+                name = f"{wanted}.{number}"
+            changed.append((idx, columns[idx], name))
+            final[idx] = name
+
+        notify, self.on_change = self.on_change, None
+        try:
+            for _idx, old, new in changed:
+                if old in self.column_widths:
+                    self.column_widths[new] = self.column_widths.pop(old)
+                if old in self.axis_vars:
+                    self.axis_vars[new] = self.axis_vars.pop(old)
+            self.block = None
+            self.remap_row_formulas(keep)
+            self.renumber_formulas(rows=(min(removed) + 1, -len(removed)))
+            if keep:
+                frame = self.df.iloc[keep].copy()
+            else:
+                frame = pd.DataFrame([["" for _ in range(ncols)]],
+                                     columns=final)
+            frame.columns = final
+            self.set_dataframe(frame, check_all=False, keep_formulas=True)
+            self.recalculate_all()
+        finally:
+            self.on_change = notify
+
+        if changed:
+            self.current_column = changed[0][2]
+            if self.on_rename:
+                for idx, old, new in changed:
+                    self.on_rename(old, new, idx)
+        if len(self.df):
+            self.select_cell(0, 0)
+        self._draw_excluded(force=True)
+        self._changed()
+        count = len(removed)
+        extra = (f" (removed {count} leading rows)" if count > 1 else "")
+        try:
+            self.status_label.configure(
+                text=f"Used row {row + 1} as column names{extra} - "
+                     "Undo takes it back")
+        except (tk.TclError, AttributeError):
+            pass
+        return True
+
+    def _show_row_context_menu(self, event):
+        """Right-click menu on the row-number strip on the left."""
+        row_id = self.row_tree.identify_row(event.y)
+        if not row_id:
+            return
+        try:
+            row = int(row_id)
+        except ValueError:
+            return
+        rows = self.selected_rows()
+        if row not in rows:
+            self.select_block(row, 0, row, max(0, len(self.df.columns) - 1),
+                              anchor=(row, 0), cursor=(row, 0))
+        menu = tk.Menu(self, tearoff=0)
+        menu.add_command(
+            label=f"Use Row {row + 1} as Column Names",
+            command=lambda r=row: self.promote_row_to_headers(r))
+        menu.add_separator()
+        menu.add_command(label=f"Cut ({MODIFIER}+X)", command=self.cut_block)
+        menu.add_command(label=f"Copy ({MODIFIER}+C)", command=self.copy_block)
+        menu.add_command(label=f"Paste ({MODIFIER}+V)", command=self.paste_block)
+        menu.add_separator()
+        menu.add_command(label="Insert Row Above",
+                         command=lambda r=row: self.insert_row(r))
+        menu.add_command(label="Insert Row Below",
+                         command=lambda r=row: self.insert_row(r + 1))
+        menu.add_command(label="Delete Row(s)", command=self.delete_selected_rows)
+        try:
+            menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            menu.grab_release()
+
     def _show_context_menu(self, event):
         region = self.tree.identify_region(event.x, event.y)
         column_id = self.tree.identify_column(event.x)
@@ -16311,6 +17914,10 @@ class DataTable(ttk.Frame):
         menu.add_command(label="Sort Decreasing (9 \u2192 1)",
                          command=lambda: self.sort_selection(False))
         menu.add_separator()
+        cur_row = self.cursor[0] if self.cursor else 0
+        menu.add_command(
+            label=f"Use Row {cur_row + 1} as Column Names",
+            command=lambda r=cur_row: self.promote_row_to_headers(r))
         menu.add_command(label="Insert Row Above",
                          command=lambda: self.insert_row(self.cursor[0]))
         menu.add_command(label="Insert Row Below",
@@ -16609,6 +18216,7 @@ class PlotWindow(tk.Toplevel):
         # the left Y scale drawn on the right side too (see `y_mirrored`)
         self.y_both = self.layout["y_both"]
         self.series_axis: dict = {}     # Y column name -> "left" / "right"
+        self.palette_name = resolve_palette_name(plot_cfg.get("palette"))
         self._color_index = 0           # one colour per curve, on both axes
         self.ax2 = None                 # the right hand Y axis, when it is used
         self.legend_state: dict = {}    # Y column name -> {pos, loc, size, ...}
@@ -16649,6 +18257,10 @@ class PlotWindow(tk.Toplevel):
         # several objects chosen at once with a rectangle drawn on the
         # background: they are marked together and move together
         self.group = []                 # [(kind, key), ...]
+        self.object_groups = []         # persistent user groups: [[(kind, key), ...], ...]
+        self.locked_texts = set()       # locked title / axis labels
+        self.snap_guides_enabled = True # live alignment guides while dragging
+        self._snap_guides = []          # temporary smart guide artists
         self._group_marks = []          # the blue boxes drawn around them
         self._group_hidden = False      # ...left off a picture that is saved
         self._group_drag = None         # dragging all of them at once
@@ -16695,6 +18307,9 @@ class PlotWindow(tk.Toplevel):
         self._dpi = float(plot_cfg["dpi"])
         self._dialogs: dict = {}
         self.fonts = config.section("fonts")
+        self.fonts.setdefault("title_weight", "normal")
+        self.fonts.setdefault("title_style", "normal")
+        self.fonts.setdefault("title_align", "center")
         self.legend_loc = plot_cfg["legend_location"]
         self.legend_visible = bool(plot_cfg["legend_visible"])
 
@@ -16708,6 +18323,8 @@ class PlotWindow(tk.Toplevel):
             which: {"auto": True, "step": None,
                     "minor": max(0, int(grid_cfg["minor_ticks"])),
                     "label_size": int(self.fonts["axis_label"]),
+                    "label_weight": "normal",
+                    "label_style": "normal",
                     "tick_size": int(self.fonts["tick_label"]),
                     "label_color": safe_hex(self.fonts["axis_label_color"], "#000000"),
                     "tick_color": safe_hex(self.fonts["tick_label_color"], "#000000"),
@@ -16791,6 +18408,105 @@ class PlotWindow(tk.Toplevel):
         self.protocol("WM_DELETE_WINDOW", self.close_window)
         self.draw()
 
+    def window_label(self):
+        """A descriptive title for this diagram window and the Window menu."""
+        number = None
+        source = ""
+        if self.app is not None:
+            windows = self.app.open_windows()
+            if self in windows:
+                number = windows.index(self) + 1
+            try:
+                tab_idx = self.app.window_tab(self)
+                names = self.app.tab_names()
+                if 0 <= tab_idx < len(names):
+                    source = names[tab_idx].strip()
+            except Exception:
+                source = ""
+        raw_title = ""
+        if hasattr(self, "ax") and self.ax is not None:
+            try:
+                raw_title = str(self.ax.get_title() or "").strip()
+            except Exception:
+                raw_title = ""
+        if raw_title:
+            first_line = next((line.strip() for line in raw_title.splitlines()
+                               if line.strip()), "")
+            desc = first_line
+        else:
+            desc = source
+        if len(desc) > 48:
+            desc = desc[:47].rstrip() + "\u2026"
+        prefix = f"Graph {number}" if number is not None else "Interactive Graph"
+        return f"{prefix} \u2014 {desc}" if desc else prefix
+
+    def refresh_window_title(self):
+        """Sync the window title bar and the Window switcher menu."""
+        try:
+            self.title(self.window_label())
+        except tk.TclError:
+            pass
+        if self.app is not None:
+            self.app.refresh_window_menus()
+
+    def context_hint(self):
+        """A concise single-line hint matching the current tool or selection."""
+        if getattr(self, "_pending_text", False):
+            return "Click anywhere on the diagram to place a text box  \u00b7  Esc to cancel"
+        if getattr(self, "_pending_shape", False):
+            return "Drag on the diagram to draw the shape (click for default size)  \u00b7  Esc to cancel"
+        if getattr(self, "_pending_arrow", False):
+            return "Drag from tail to tip to draw an arrow (Shift: 45\u00b0 steps)  \u00b7  Esc to cancel"
+        if len(getattr(self, "group", ())) > 1:
+            locked_n = sum(1 for k, v in self.group if self.is_object_locked(k, v))
+            lock_note = f" ({locked_n} locked)" if locked_n else ""
+            return (f"{len(self.group)} objects selected{lock_note}  \u00b7  "
+                    f"Drag or arrow keys to move  \u00b7  {ACCEL_NAME}+G group  \u00b7  "
+                    f"{ACCEL_NAME}+L lock  \u00b7  Align ▾ on toolbar")
+        sel = getattr(self, "selection", None)
+        if sel is not None:
+            kind = sel[0]
+            if self.is_object_locked(kind, sel[1]):
+                return (f"\U0001f512 Locked  \u00b7  {ACCEL_NAME}+L or Lock button "
+                        "to unlock  \u00b7  Double-click for properties")
+            if kind in ("text", "note", "legend", "barlabel"):
+                extra = "  \u00b7  Del removes" if kind == "note" else ""
+                return ("Drag or arrow keys to move (Shift: 10 px)  \u00b7  "
+                        "Slow second click edits text in place  \u00b7  "
+                        f"Double-click for properties{extra}")
+            if kind == "shape":
+                return ("Drag to move  \u00b7  Drag handles to resize (Shift: aspect)  "
+                        "\u00b7  Double-click for properties  \u00b7  Del removes")
+            if kind == "arrow":
+                return ("Drag to move  \u00b7  Drag ends to resize (Shift: 45\u00b0 steps)  "
+                        "\u00b7  Double-click for properties  \u00b7  Del removes")
+            if kind == "axis":
+                return ("Drag axis line to move graph  \u00b7  Drag end handles to resize  "
+                        "\u00b7  Arrow keys nudge  \u00b7  Double-click for frame")
+            if kind == "colorbar":
+                return ("Drag to move  \u00b7  Drag handles to resize (wide = horizontal)  "
+                        "\u00b7  Double-click for colour scale & range")
+        if hasattr(self, "ax3d") and self.ax3d is not None:
+            return ("Drag surface to rotate  \u00b7  Click axis to resize  \u00b7  "
+                    "Double-click surface or axis for properties  \u00b7  "
+                    f"{ACCEL_NAME}+wheel to zoom")
+        return ("Click to select  \u00b7  Double-click curve or axis for properties  \u00b7  "
+                "Drag background to multi-select  \u00b7  Right-click paper for options")
+
+    def update_status_hint(self):
+        """Update the single-line context hint at the bottom of the diagram."""
+        label = getattr(self, "hint_label", None)
+        if label is None:
+            return
+        try:
+            label.configure(text=self.context_hint())
+        except tk.TclError:
+            pass
+
+    def show_shortcuts_hint(self):
+        """Standalone shortcut cheat sheet when opened without App."""
+        HelpWindow(self, shortcuts_text(), title=f"{APP_NAME} keyboard shortcuts")
+
     # -- construction ------------------------------------------------------
     def _build_widgets(self):
         if self.app is not None:
@@ -16851,10 +18567,9 @@ class PlotWindow(tk.Toplevel):
                                      relief="flat", borderwidth=1,
                                      highlightthickness=0)
         self.text_button.pack(side="left", padx=2, pady=2)
-        self.text_button.bind(
-            "<Enter>", lambda _e: toolbar.set_message(
-                "Add text: click in the diagram to place a text box"))
-        self.text_button.bind("<Leave>", lambda _e: toolbar.set_message(""))
+        Tooltip(self.text_button,
+                "Add text: click in the diagram to place a text box",
+                placement="above")
 
         button_background = toolbar.cget("background")
         self.shape_button = ShapeToolButton(
@@ -16863,12 +18578,10 @@ class PlotWindow(tk.Toplevel):
             on_draw=lambda: self.arm_shape_drawing(armed=True),
             on_menu=self.show_shape_menu)
         self.shape_button.pack(side="left", padx=(4, 2), pady=2)
-        self.shape_button.bind(
-            "<Enter>", lambda _e: toolbar.set_message(
+        Tooltip(self.shape_button,
                 "Draw: click the icon and drag in the diagram, "
-                "the arrow selects the shape"), add="+")
-        self.shape_button.bind("<Leave>", lambda _e: toolbar.set_message(""),
-                               add="+")
+                "the arrow selects the shape",
+                placement="above")
 
         self.arrow_button = ShapeToolButton(
             toolbar, kind=self.arrow_head, family="arrow",
@@ -16878,12 +18591,10 @@ class PlotWindow(tk.Toplevel):
         if self.arrow_both:
             self.arrow_button.set_shape(self.arrow_head, both=True)
         self.arrow_button.pack(side="left", padx=(4, 2), pady=2)
-        self.arrow_button.bind(
-            "<Enter>", lambda _e: toolbar.set_message(
+        Tooltip(self.arrow_button,
                 "Arrow: click the icon and drag in the diagram, "
-                "the small arrow selects the head"), add="+")
-        self.arrow_button.bind("<Leave>", lambda _e: toolbar.set_message(""),
-                               add="+")
+                "the small arrow selects the head",
+                placement="above")
 
         self._picture_icon = picture_tool_icon()
         self.picture_button = tk.Button(
@@ -16892,11 +18603,10 @@ class PlotWindow(tk.Toplevel):
             command=self.insert_picture_file, relief="flat", borderwidth=1,
             highlightthickness=0)
         self.picture_button.pack(side="left", padx=(6, 2), pady=2)
-        self.picture_button.bind(
-            "<Enter>", lambda _e: toolbar.set_message(
+        Tooltip(self.picture_button,
                 "Picture: choose a file - or paste one, or drop one "
-                "into the diagram"))
-        self.picture_button.bind("<Leave>", lambda _e: toolbar.set_message(""))
+                "into the diagram",
+                placement="above")
         self._build_zoom_buttons(toolbar)
 
         try:            # the standard Save button must not save the marks
@@ -16915,8 +18625,21 @@ class PlotWindow(tk.Toplevel):
                                          lambda _e: self.cancel_tools())
         self._bind_keys()
         toolbar.pack(side="top", fill="x")
-        ttk.Label(self, text=self.HINT, anchor="center", justify="center",
-                  padding=4, foreground="#444").pack(side="bottom", fill="x")
+        self._build_format_toolbar()
+        status = ttk.Frame(self, padding=(8, 3))
+        status.pack(side="bottom", fill="x")
+        self._status_bar = status
+        self.hint_label = ttk.Label(status, text="", anchor="w",
+                                    foreground="#555")
+        self.hint_label.pack(side="left", fill="x", expand=True)
+        help_btn = ttk.Button(
+            status, text="?", width=2, style=TOOLBAR_STYLE,
+            command=(self.app.show_shortcuts if self.app is not None
+                     else self.show_shortcuts_hint))
+        help_btn.pack(side="right", padx=(6, 0))
+        self.shortcuts_btn = help_btn
+        Tooltip(help_btn, "Keyboard shortcuts and diagram tips")
+        self.update_status_hint()
         self._place_page()
 
     # -- the page: a canvas of its own size, on a desk that scrolls --------
@@ -17518,9 +19241,7 @@ class PlotWindow(tk.Toplevel):
                                borderwidth=1, highlightthickness=0,
                                command=command)
             button.pack(side="left", padx=1, pady=2)
-            button.bind("<Enter>",
-                        lambda _e, words=hint: toolbar.set_message(words))
-            button.bind("<Leave>", lambda _e: toolbar.set_message(""))
+            Tooltip(button, hint, placement="above")
             return button
 
         self.zoom_out_button = small(
@@ -17530,16 +19251,385 @@ class PlotWindow(tk.Toplevel):
             toolbar, text="100%", width=6, relief="flat", borderwidth=1,
             highlightthickness=0, command=self.show_zoom_menu)
         self.zoom_label.pack(side="left", padx=1, pady=2)
-        self.zoom_label.bind(
-            "<Enter>", lambda _e: toolbar.set_message(
+        Tooltip(self.zoom_label,
                 f"The zoom of the view - click for the usual ones "
-                f"({ACCEL_NAME}+0 is the true size of the page)"))
-        self.zoom_label.bind("<Leave>", lambda _e: toolbar.set_message(""))
+                f"({ACCEL_NAME}+0 is the true size of the page)",
+                placement="above")
         self.zoom_in_button = small(
             "+", lambda: self.zoom_gesture(ZOOM_BUTTON_STEP),
             f"Zoom in ({ACCEL_NAME}+plus, or {ACCEL_NAME} and the wheel)")
         self._show_zoom()
         return toolbar
+
+    # -- second toolbar row: scientific text formatting & symbols ----------
+    def _build_format_toolbar(self):
+        """Second toolbar row on the graph window: Bold, Italic, Alignment,
+        multi-line text editor, full Greek/Latin/Math symbol palette, and
+        superscript / subscript helpers."""
+        sep = ttk.Separator(self, orient="horizontal")
+        sep.pack(side="top", fill="x")
+        row = ttk.Frame(self, padding=(6, 3))
+        row.pack(side="top", fill="x")
+        self.format_toolbar = row
+        self._format_symbol_popup = None
+
+        def tool_chip(parent, text, command, hint, font_spec=None,
+                      padx=6, min_w=0, image=None):
+            opts = dict(
+                text=text,
+                font=font_spec or ("", 10),
+                bg="#f3f3f3", fg="#111111",
+                padx=padx, pady=2,
+                relief="flat", highlightthickness=1,
+                highlightbackground="#c4c4c4", cursor="hand2",
+            )
+            if image is not None:
+                opts["image"] = image
+                opts["compound"] = "left"
+            chip = tk.Label(parent, **opts)
+            if min_w:
+                chip.configure(width=min_w)
+            chip._active = False
+
+            def _enter(_e, c=chip):
+                if not c._active:
+                    c.configure(bg="#e4eefc", highlightbackground="#5b93e6")
+
+            def _leave(_e, c=chip):
+                if c._active:
+                    c.configure(bg="#cfe3ff", highlightbackground="#2f7de1")
+                else:
+                    c.configure(bg="#f3f3f3", highlightbackground="#c4c4c4")
+
+            chip.bind("<Enter>", _enter)
+            chip.bind("<Leave>", _leave)
+            chip.bind("<Button-1>", lambda _e, fn=command: (fn(), "break")[1])
+            Tooltip(chip, hint, placement="above")
+            return chip
+
+        self.bold_button = tool_chip(
+            row, "B", self.toggle_selected_bold,
+            "Bold text (selected title, axis label, legend or text box)",
+            font_spec=("", 10, "bold"), padx=6, min_w=2)
+        self.bold_button.pack(side="left", padx=(0, 3))
+
+        self.italic_button = tool_chip(
+            row, "I", self.toggle_selected_italic,
+            "Italic text (selected title, axis label, legend or text box)",
+            font_spec=("", 10, "italic"), padx=6, min_w=2)
+        self.italic_button.pack(side="left", padx=(0, 8))
+
+        ttk.Label(row, text="Align:").pack(side="left", padx=(0, 4))
+        self.align_toolbar_var = tk.StringVar(value="Left")
+        self.align_toolbar_combo = ttk.Combobox(
+            row, textvariable=self.align_toolbar_var, state="readonly",
+            values=names(TEXT_ALIGNMENTS), width=7)
+        self.align_toolbar_combo.pack(side="left", padx=(0, 8))
+        self.align_toolbar_combo.bind(
+            "<<ComboboxSelected>>",
+            lambda _e: self.set_selected_align(self.align_toolbar_var.get()))
+        Tooltip(self.align_toolbar_combo,
+                "Multi-line text alignment (selected title or text box)",
+                placement="above")
+
+        self.edit_text_button = tool_chip(
+            row, "Edit text...", self.edit_selected_text,
+            "Open multi-line text & formatting editor (or add a new text box)",
+            padx=7)
+        self.edit_text_button.pack(side="left", padx=(0, 6))
+
+        ttk.Separator(row, orient="vertical").pack(
+            side="left", fill="y", padx=6, pady=1)
+
+        self.symbols_button = tool_chip(
+            row, "Ω Symbols ▾", self.open_toolbar_symbols,
+            "Open Greek (α–ω, Α–Ω), full alphabet, math & special symbols palette",
+            font_spec=("", 10, "bold"), padx=8)
+        self.symbols_button.pack(side="left", padx=(0, 4))
+
+        self.sup_toolbar_button = tool_chip(
+            row, "x²", lambda: self.insert_script_from_toolbar("sup"),
+            "Superscript ($^{...}$) in active or selected text",
+            padx=6, min_w=2)
+        self.sup_toolbar_button.pack(side="left", padx=(0, 3))
+
+        self.sub_toolbar_button = tool_chip(
+            row, "x₂", lambda: self.insert_script_from_toolbar("sub"),
+            "Subscript ($_{...}$) in active or selected text",
+            padx=6, min_w=2)
+        self.sub_toolbar_button.pack(side="left", padx=(0, 6))
+
+        ttk.Separator(row, orient="vertical").pack(
+            side="left", fill="y", padx=6, pady=1)
+
+        self.quick_symbol_buttons = []
+        for ch in ("±", "°", "μ", "λ", "Δ", "α", "β", "Ω"):
+            chip = tool_chip(
+                row, ch, lambda c=ch: self.insert_symbol_from_toolbar(c),
+                f"Insert {symbol_description(ch)}",
+                font_spec=("", 11), padx=5, min_w=2)
+            chip.pack(side="left", padx=(0, 2))
+            self.quick_symbol_buttons.append(chip)
+
+        ttk.Separator(row, orient="vertical").pack(
+            side="left", fill="y", padx=6, pady=1)
+
+        self._align_icon = align_tool_icon(size=18, master=self)
+        self.align_menu_button = tool_chip(
+            row, " ▾", self.show_align_menu,
+            "Align, distribute, group or ungroup selected objects",
+            padx=5, image=self._align_icon)
+        self.align_menu_button.pack(side="left", padx=(0, 4))
+
+        self.snap_button = tool_chip(
+            row, "Snap", self.toggle_snap_guides,
+            "Toggle live smart alignment snap guides while dragging objects",
+            padx=6)
+        self.snap_button.pack(side="left", padx=(0, 3))
+
+        self.lock_button = tool_chip(
+            row, "Lock", self.toggle_lock_selection,
+            f"Lock or unlock selected object(s) against moving or deleting ({ACCEL_NAME}+L)",
+            padx=6)
+        self.lock_button.pack(side="left", padx=(0, 2))
+
+        row.bind("<Destroy>", self._close_toolbar_symbols, add="+")
+        self._sync_format_toolbar()
+        return row
+
+    def _close_toolbar_symbols(self, event=None):
+        if event is not None and event.widget is not getattr(self, "format_toolbar", None):
+            return
+        if (SymbolPickerPopover._active is not None
+                and SymbolPickerPopover._active[0] is self):
+            SymbolPickerPopover.close_active()
+
+    def _selected_text_target(self):
+        """(kind, key) of the active inline editor or selected text object."""
+        if self._inline is not None:
+            return self._inline["kind"], self._inline["key"]
+        kind, key = self.selection or (None, None)
+        if kind in ("text", "legend", "note"):
+            return kind, key
+        return None, None
+
+    @staticmethod
+    def _set_chip_active(chip, active):
+        if chip is None:
+            return
+        chip._active = bool(active)
+        try:
+            if chip._active:
+                chip.configure(bg="#cfe3ff", highlightbackground="#2f7de1")
+            else:
+                chip.configure(bg="#f3f3f3", highlightbackground="#c4c4c4")
+        except tk.TclError:
+            pass
+
+    def _sync_format_toolbar(self):
+        """Reflect the currently selected text's Bold, Italic & Align on Row 2."""
+        if not hasattr(self, "bold_button"):
+            return
+        kind, key = self._selected_text_target()
+        bold, italic, align = False, False, None
+        if kind == "text" and key == "title":
+            bold = normalize_weight(self.fonts.get("title_weight")) == "bold"
+            italic = normalize_fontstyle(self.fonts.get("title_style")) == "italic"
+            align = normalize_align(self.fonts.get("title_align"), "center")
+        elif kind == "text" and key in self.axis_cfg:
+            cfg = self.axis_cfg[key]
+            bold = normalize_weight(cfg.get("label_weight")) == "bold"
+            italic = normalize_fontstyle(cfg.get("label_style")) == "italic"
+        elif kind == "legend" and key in self.legend_state:
+            st = self.legend_state[key]
+            bold = normalize_weight(st.get("weight")) == "bold"
+            italic = normalize_fontstyle(st.get("style")) == "italic"
+        elif kind == "note" and key in self.note_state:
+            st = self.note_state[key]
+            bold = normalize_weight(st.get("weight")) == "bold"
+            italic = normalize_fontstyle(st.get("style")) == "italic"
+            align = normalize_align(st.get("align"), "left")
+        self._set_chip_active(self.bold_button, bold)
+        self._set_chip_active(self.italic_button, italic)
+        if align is not None:
+            self.align_toolbar_var.set(name_of(TEXT_ALIGNMENTS, align, "Left"))
+        if hasattr(self, "snap_button"):
+            self._set_chip_active(self.snap_button, bool(self.snap_guides_enabled))
+        if hasattr(self, "lock_button"):
+            targets = self._layout_targets()
+            locked = bool(targets) and all(
+                self.is_object_locked(k, v) for k, v in targets)
+            self.lock_button._active = locked
+            try:
+                if locked:
+                    self.lock_button.configure(
+                        text="Locked", bg="#fde68a",
+                        highlightbackground="#d97706")
+                else:
+                    self.lock_button.configure(
+                        text="Lock", bg="#f3f3f3",
+                        highlightbackground="#c4c4c4")
+            except tk.TclError:
+                pass
+
+    def _apply_selected_text_style(self, *, toggle_bold=False,
+                                   toggle_italic=False, align_code=None):
+        kind, key = self._selected_text_target()
+        if kind is None:
+            self.flash("Click a title, axis label, legend or text box first "
+                       "(or click Edit text...)")
+            return False
+
+        def _flip_weight(cur):
+            return "normal" if normalize_weight(cur) == "bold" else "bold"
+
+        def _flip_style(cur):
+            return "normal" if normalize_fontstyle(cur) == "italic" else "italic"
+
+        if kind == "text" and key == "title":
+            with self.changed("title style"):
+                if toggle_bold:
+                    self.fonts["title_weight"] = _flip_weight(self.fonts.get("title_weight"))
+                if toggle_italic:
+                    self.fonts["title_style"] = _flip_style(self.fonts.get("title_style"))
+                if align_code is not None:
+                    self.fonts["title_align"] = normalize_align(align_code, "center")
+                self.apply_title_artist()
+                self.apply_text_offset("title")
+                self.draw()
+        elif kind == "text" and key in self.axis_cfg:
+            if align_code is not None and not (toggle_bold or toggle_italic):
+                self.flash("Alignment applies to multi-line titles and text boxes")
+                return False
+            with self.changed("axis label style"):
+                cfg = dict(self.axis_cfg[key])
+                if toggle_bold:
+                    cfg["label_weight"] = _flip_weight(cfg.get("label_weight"))
+                if toggle_italic:
+                    cfg["label_style"] = _flip_style(cfg.get("label_style"))
+                self.apply_axis(key, cfg)
+        elif kind == "legend" and key in self.legend_state:
+            if align_code is not None and not (toggle_bold or toggle_italic):
+                self.flash("Alignment applies to multi-line titles and text boxes")
+                return False
+            with self.changed("legend style"):
+                st = self.legend_state[key]
+                if toggle_bold:
+                    st["weight"] = _flip_weight(st.get("weight"))
+                if toggle_italic:
+                    st["style"] = _flip_style(st.get("style"))
+                self.refresh_legend()
+                self.draw()
+        elif kind == "note" and key in self.note_state:
+            with self.changed("text box style"):
+                st = self.note_state[key]
+                if toggle_bold:
+                    st["weight"] = _flip_weight(st.get("weight"))
+                if toggle_italic:
+                    st["style"] = _flip_style(st.get("style"))
+                if align_code is not None:
+                    st["align"] = normalize_align(align_code, "left")
+                self.refresh_note(key)
+                self.draw()
+        else:
+            return False
+
+        # Keep an active inline editor visually in sync as well
+        if self._inline is not None and (self._inline["kind"], self._inline["key"]) == (kind, key):
+            artist = self.inline_target(kind, key)
+            if artist is not None:
+                artist.set_visible(False)
+                new_font = self._inline_font(artist)
+                self._inline["font"] = new_font
+                try:
+                    self._inline["editor"].configure(font=new_font)
+                    self.fit_inline_editor()
+                except tk.TclError:
+                    pass
+                self.draw()
+        self._sync_format_toolbar()
+        return True
+
+    def toggle_selected_bold(self):
+        return self._apply_selected_text_style(toggle_bold=True)
+
+    def toggle_selected_italic(self):
+        return self._apply_selected_text_style(toggle_italic=True)
+
+    def set_selected_align(self, align_name):
+        code = code_of(TEXT_ALIGNMENTS, align_name, "left")
+        return self._apply_selected_text_style(align_code=code)
+
+    def edit_selected_text(self):
+        """Open the multi-line / style editor for the selected text, or create a new text box."""
+        if self._inline is not None:
+            self.commit_inline_edit()
+        kind, key = self._selected_text_target()
+        if kind == "text":
+            if key == "title":
+                return self.edit_title()
+            return self.edit_axis_label(key)
+        if kind == "legend":
+            return self.edit_legend_entry(key)
+        if kind == "note":
+            return self.edit_note(key)
+        new_key = self.add_note((0.5, 0.5), text="Text")
+        self.select_object("note", new_key)
+        return self.edit_note(new_key)
+
+    def open_toolbar_symbols(self):
+        """Toggle the full tabbed Scientific Symbols palette from Row 2."""
+        return SymbolPickerPopover.open_for(
+            self, self.symbols_button,
+            on_symbol=self.insert_symbol_from_toolbar)
+
+    def insert_symbol_from_toolbar(self, ch):
+        """Insert a symbol into the active inline editor, selected text, or a new text box."""
+        if self._inline is not None:
+            editor = self._inline["editor"]
+            insert_into_text_widget(editor, ch)
+            self.fit_inline_editor()
+            return True
+        kind, key = self._selected_text_target()
+        if kind in EDITABLE_KINDS:
+            editor = self.begin_inline_edit(kind, key)
+            if editor is not None:
+                insert_into_text_widget(editor, ch)
+                self.fit_inline_editor()
+                return True
+        new_key = self.add_note((0.5, 0.5), text=ch)
+        self.select_object("note", new_key)
+        editor = self.begin_inline_edit("note", new_key)
+        if editor is not None:
+            self.fit_inline_editor()
+        return True
+
+    def insert_script_from_toolbar(self, kind="sup"):
+        """Insert/wrap superscript ($^{...}$) or subscript ($_{...}$) from Row 2."""
+        if self._inline is not None:
+            editor = self._inline["editor"]
+            wrap_script_in_widget(editor, kind)
+            self.fit_inline_editor()
+            return True
+        sel_kind, sel_key = self._selected_text_target()
+        if sel_kind in EDITABLE_KINDS:
+            editor = self.begin_inline_edit(sel_kind, sel_key)
+            if editor is not None:
+                wrap_script_in_widget(editor, kind)
+                self.fit_inline_editor()
+                return True
+        op = "^" if kind == "sup" else "_"
+        new_key = self.add_note((0.5, 0.5), text=f"${op}{{}}$")
+        self.select_object("note", new_key)
+        editor = self.begin_inline_edit("note", new_key)
+        if editor is not None:
+            try:
+                editor.mark_set("insert", "1.3")
+                editor.focus_set()
+            except tk.TclError:
+                pass
+            self.fit_inline_editor()
+        return True
 
     def _show_zoom(self):
         """Write the zoom of the view on its button."""
@@ -17865,6 +19955,12 @@ class PlotWindow(tk.Toplevel):
             for letter in ("d", "D"):
                 bind_both(f"<{modifier}-{letter}>",
                           wrap(self.duplicate_selection))
+            bind_both(f"<{modifier}-g>", wrap(self.group_selection))
+            bind_both(f"<{modifier}-Shift-G>", wrap(self.ungroup_selection))
+            bind_both(f"<{modifier}-Shift-g>", wrap(self.ungroup_selection))
+            for letter in ("l", "L"):
+                bind_both(f"<{modifier}-{letter}>",
+                          wrap(self.toggle_lock_selection))
             # the view of the page: true size, larger, smaller
             bind_both(f"<{modifier}-Key-0>", wrap(self.reset_zoom))
             for plus in ("plus", "equal", "KP_Add"):
@@ -18509,18 +20605,92 @@ class PlotWindow(tk.Toplevel):
         ax.update_datalim(points, updatex=bool(scalex), updatey=bool(scaley))
         return not np.allclose(before, ax.dataLim.get_points())
 
+    GENERIC_X_LABEL = re.compile(r"^[xX]$")
+    GENERIC_Y_LABEL = re.compile(r"^[yY]\d*$")
+
     def default_y_label(self, plot_cfg=None):
         """The text the Y axis carries until it is given one by hand.
 
-        The text of the settings - except in an x, y, z diagram of a single
-        surface, where the Y axis carries exactly one column of the table
-        and that column has a name.
+        The text of the settings - except when a single column clearly names
+        the Y axis: an x, y, z surface (where the Y column names the Y axis),
+        or a single left-Y curve whose column carries a real name rather than
+        a generic placeholder (`Y1`, `Y2`, ...) while the default Y label is
+        still in use.
         """
         if plot_cfg is None:
             plot_cfg = self.settings.section("plot")
         if self.plot_style in SURFACE_STYLES and len(self.series) == 1:
             return str(next(iter(self.series)))
-        return str(plot_cfg.get("y_label", ""))
+        configured = str(plot_cfg.get("y_label", ""))
+        if (self.plot_style not in ("histogram", "pie")
+                and configured.strip() in ("", "Y values")):
+            left_cols = [name for name in self.series
+                         if self.series_side(name) == "left"]
+            if len(left_cols) == 1:
+                col = str(left_cols[0]).strip()
+                if col and not self.GENERIC_Y_LABEL.match(col):
+                    return col
+        return configured
+
+    def default_title(self, plot_cfg=None, x_label=None, y_label=None):
+        """Automatic plot title built from the Y and X axis labels.
+
+        With the default `{y} vs {x}` template:
+        - if neither axis has a specific label (e.g. generic `X` and
+          `Y values`), returns `"Data vs x"`;
+        - whenever the Y axis label or the X axis label is available, `Data`
+          is replaced by the Y label and `x` by the X label.
+        """
+        if plot_cfg is None:
+            plot_cfg = self.settings.section("plot")
+        template = str(plot_cfg.get("title_template", "{y} vs {x}"))
+        raw_x = (self.axis_label("x") if x_label is None
+                 else str(x_label)).strip()
+        raw_y = (self.axis_label("y") if y_label is None
+                 else str(y_label)).strip()
+        x_part = ("x" if (not raw_x or self.GENERIC_X_LABEL.match(raw_x))
+                  else raw_x)
+        y_part = ("Data" if (not raw_y or raw_y == "Y values"
+                             or self.GENERIC_Y_LABEL.match(raw_y))
+                  else raw_y)
+        try:
+            return template.format(x=x_part, y=y_part)
+        except (KeyError, IndexError, ValueError):
+            return template
+
+    def apply_title_artist(self, text=None):
+        """Draw or refresh the plot title with its size, colour, weight, style & alignment."""
+        if text is None:
+            text = self.ax.get_title()
+        self.ax.set_title(
+            text,
+            fontsize=self.fonts["title"],
+            color=safe_hex(self.fonts["title_color"], "#000000"),
+            fontweight=normalize_weight(self.fonts.get("title_weight")),
+            fontstyle=normalize_fontstyle(self.fonts.get("title_style")),
+            multialignment=normalize_align(self.fonts.get("title_align"), "center"),
+            pad=self.page_points(self.fonts["title_pad"]),
+        )
+        self.ax.title.set_picker(True)
+
+    def _refresh_auto_title(self):
+        """Keep an automatic title in step when the X or Y axis label changes.
+
+        A title the user wrote by hand is never overwritten.
+        """
+        remembered = getattr(self, "_auto_title", None)
+        if remembered is None:
+            return False
+        if str(self.ax.get_title()) != str(remembered):
+            return False
+        wanted = self.default_title()
+        if wanted == remembered:
+            return False
+        self._auto_title = wanted
+        self.apply_title_artist(wanted)
+        self.apply_text_offset("title")
+        self.refresh_window_title()
+        return True
 
     def include_surfaces(self, ax):
         """Make the range reach the outer edge of the cells of a surface.
@@ -18669,14 +20839,72 @@ class PlotWindow(tk.Toplevel):
         return (data["x"].to_numpy(dtype=float),
                 data["y"].to_numpy(dtype=float))
 
-    @staticmethod
-    def _cycle_color(index):
-        """The index-th colour of matplotlib's own colour sequence."""
-        cycle = matplotlib.rcParams.get("axes.prop_cycle")
-        colors = list((cycle.by_key().get("color") if cycle else None) or [])
+    def palette_colors(self):
+        """Colour sequence of this diagram's active scientific palette."""
+        return palette_colors(getattr(self, "palette_name", DEFAULT_PALETTE))
+
+    def _cycle_color(self, index):
+        """The index-th colour of this diagram's active colour palette."""
+        colors = self.palette_colors()
         if not colors:
             return PALETTE_FALLBACK
         return colors[int(index) % len(colors)]
+
+    def apply_color_palette(self, palette_name, record=True):
+        """Apply a named scientific colour palette to every curve in one Undo step."""
+        resolved = resolve_palette_name(palette_name)
+        colors = palette_colors(resolved)
+        if not colors:
+            return False
+
+        def _apply():
+            self.palette_name = resolved
+            for idx, (col, line) in enumerate(self.series.items()):
+                new_col = safe_hex(colors[idx % len(colors)])
+                old_line_col = safe_hex(line.get_color())
+                line.set_color(new_col)
+                # Keep hollow markers hollow while recolouring their edges
+                mfc = str(line.get_markerfacecolor()).lower()
+                if mfc == "none":
+                    line.set_markerfacecolor("none")
+                else:
+                    line.set_markerfacecolor(new_col)
+                line.set_markeredgecolor(new_col)
+
+                st = self.series_style.get(col, self.plot_style)
+                if col in self.bar_cfg or st == "bar":
+                    cfg = self.bar_cfg.get(col)
+                    if cfg is not None:
+                        old_bar = safe_hex(cfg.get("color"), old_line_col)
+                        if safe_hex(cfg.get("edgecolor"), "") == old_bar:
+                            cfg["edgecolor"] = new_col
+                        cfg["color"] = new_col
+                if col in self.histogram_cfg or st == "histogram":
+                    cfg = self.histogram_cfg.get(col)
+                    if cfg is not None:
+                        cfg["color"] = new_col
+                if col in self.error_cfg or st in ERROR_STYLES:
+                    cfg = self.error_cfg.get(col)
+                    if cfg is not None:
+                        cfg["color"] = new_col
+                if col in self.stairs_cfg or st == "stairs":
+                    cfg = self.stairs_cfg.get(col)
+                    if cfg is not None:
+                        cfg["color"] = new_col
+                if st == "wireframe3d" and col in self.surface_cfg:
+                    self.surface_cfg[col]["wire_color"] = new_col
+
+                self.refresh_series_visuals(col)
+            self.refresh_legend()
+            self.draw()
+
+        if record:
+            with self.changed(f"palette '{resolved}'"):
+                _apply()
+        else:
+            _apply()
+        self.flash(f"Applied colour palette: {resolved}")
+        return True
 
     def marker_for_new_curve(self, exclude=None):
         """The marker of a new curve that is drawn with markers.
@@ -20866,6 +23094,7 @@ class PlotWindow(tk.Toplevel):
         stored = self.axis_cfg.get("z") or self.default_z_cfg()
         new = dict(stored)
         for key in ("auto", "min", "max", "step", "minor", "label_size",
+                    "label_weight", "label_style",
                     "tick_size", "label_color", "tick_color", "label_pad",
                     "tick_pad", "tick_shift", "axis_color", "label_on",
                     "ticks_on",
@@ -21163,7 +23392,9 @@ class PlotWindow(tk.Toplevel):
         getattr(ax3d, f"set_{name}label")(
             self.axis_label(name) if label_on else "",
             fontsize=max(1, to_int(cfg.get("label_size"), 12)),
-            color=safe_hex(cfg.get("label_color"), "#000000"))
+            color=safe_hex(cfg.get("label_color"), "#000000"),
+            fontweight=normalize_weight(cfg.get("label_weight")),
+            fontstyle=normalize_fontstyle(cfg.get("label_style")))
         ticks_on = shown and bool(cfg.get("ticks_on", True))
         numbers = ticks_on and bool(cfg.get("tick_labels_on", True))
         try:
@@ -22303,18 +24534,26 @@ class PlotWindow(tk.Toplevel):
             for label in (self.ax.xaxis.label, self.ax.yaxis.label):
                 if label.get_text() == str(old):
                     label.set_text(str(new))
+            self._refresh_auto_title()
         if is_x_column:
             if self.ax.get_xlabel() == old:
                 self.ax.set_xlabel(new)
                 self.ax.xaxis.label.set_picker(True)
             if getattr(self, "_auto_x_label", None) == old:
                 self._auto_x_label = str(new)
+            self._refresh_auto_title()
             self.x_col = new
             if old not in self.series:
                 self.draw()          # that column is only an X axis
                 return
             # a histogram, or a single filled column, draws it as a curve
             # as well: it has to be renamed like any other curve
+        elif (self.ax.get_ylabel() == old
+              and getattr(self, "_auto_y_label", None) == old):
+            self.ax.set_ylabel(str(new))
+            self.ax.yaxis.label.set_picker(True)
+            self._auto_y_label = str(new)
+            self._refresh_auto_title()
         line = self.series.get(old)
         if line is None:
             return
@@ -22791,11 +25030,18 @@ class PlotWindow(tk.Toplevel):
                        f"{AXIS_NAMES.get(which, which)}")
             setter = {"x": "set_xlabel", "y": "set_ylabel",
                       "y2": "set_ylabel"}[which]
-            out.append("%s.%s(%s, fontsize=%s, color=%s, labelpad=%s * PT)"
+            extra_lbl = ""
+            lw = normalize_weight(axis_cfg.get("label_weight"))
+            ls = normalize_fontstyle(axis_cfg.get("label_style"))
+            if lw != "normal":
+                extra_lbl += ", fontweight=%s" % lit(lw)
+            if ls != "normal":
+                extra_lbl += ", fontstyle=%s" % lit(ls)
+            out.append("%s.%s(%s, fontsize=%s, color=%s, labelpad=%s * PT%s)"
                        % (name, setter, lit(self.axis_label(which)),
                           lit(axis_cfg["label_size"]),
                           lit(axis_cfg["label_color"]),
-                          lit(axis_cfg["label_pad"])))
+                          lit(axis_cfg["label_pad"]), extra_lbl))
             if not axis_cfg.get("label_on", True):
                 out.append("%s.%saxis.label.set_visible(False)"
                            % (name, "x" if which == "x" else "y"))
@@ -23596,6 +25842,12 @@ class PlotWindow(tk.Toplevel):
                 out.append("for text in legend.get_texts():")
                 out.append("    text.set_color(%s)"
                            % lit(state.get("color", "#000000")))
+                leg_w = normalize_weight(state.get("weight"))
+                leg_s = normalize_fontstyle(state.get("style"))
+                if leg_w != "normal":
+                    out.append("    text.set_fontweight(%s)" % lit(leg_w))
+                if leg_s != "normal":
+                    out.append("    text.set_fontstyle(%s)" % lit(leg_s))
                 out.append("legend.get_frame().set_edgecolor(%s)" % lit(edge))
                 out.append("legend.get_frame().set_linewidth(%s)"
                            % lit(0.0 if edge == "none" else 0.8))
@@ -23607,12 +25859,23 @@ class PlotWindow(tk.Toplevel):
     def _script_texts(self):
         """The title and the dragged places of the three axis texts."""
         lit = self._literal
+        title_extra = ""
+        tw = normalize_weight(self.fonts.get("title_weight"))
+        ts = normalize_fontstyle(self.fonts.get("title_style"))
+        ta = normalize_align(self.fonts.get("title_align"), "center")
+        if tw != "normal":
+            title_extra += ", fontweight=%s" % lit(tw)
+        if ts != "normal":
+            title_extra += ", fontstyle=%s" % lit(ts)
+        if ta != "center":
+            title_extra += ", multialignment=%s" % lit(ta)
         out = ["", "# ----------------------------------- the title and the texts",
-               "ax.set_title(%s, fontsize=%s, color=%s, pad=%s * PT)"
+               "ax.set_title(%s, fontsize=%s, color=%s, pad=%s * PT%s)"
                % (lit(self.ax.get_title()),
                   lit(float(self.ax.title.get_fontsize())),
                   lit(store_color(self.ax.title.get_color())),
-                  lit(float(self.fonts["title_pad"])))]
+                  lit(float(self.fonts["title_pad"])),
+                  title_extra)]
         artists = {"title": "ax.title", "x": "ax.xaxis.label",
                    "y": "ax.yaxis.label", "y2": "ax2.yaxis.label"}
         for name, artist in artists.items():
@@ -23644,12 +25907,23 @@ class PlotWindow(tk.Toplevel):
         for key, state in self.note_state.items():
             host = self.script_host("note", key)
             edge, face = state.get("edge", "none"), state.get("face", "none")
+            note_extra = ""
+            nw = normalize_weight(state.get("weight"))
+            ns = normalize_fontstyle(state.get("style"))
+            na = normalize_align(state.get("align"), "left")
+            if nw != "normal":
+                note_extra += " fontweight=%s," % lit(nw)
+            if ns != "normal":
+                note_extra += " fontstyle=%s," % lit(ns)
+            if na != "left":
+                note_extra += " multialignment=%s," % lit(na)
             out.append(
                 "%s.text(%s, %s, %s, transform=ax.transAxes, fontsize=%s, "
-                "color=%s, ha='left', va='center', rotation=%s,"
+                "color=%s, ha='left', va='center',%s rotation=%s,"
                 % (host, lit(float(state["pos"][0])), lit(float(state["pos"][1])),
                    lit(str(state["text"])), lit(int(state["size"])),
-                   lit(state["color"]), lit(float(state.get("angle", 0.0) or 0.0))))
+                   lit(state["color"]), note_extra,
+                   lit(float(state.get("angle", 0.0) or 0.0))))
             out.append(
                 "        rotation_mode='anchor', clip_on=False, zorder=%s,"
                 % lit(float(state.get("z") or Z_DEFAULT["note"])))
@@ -23770,6 +26044,8 @@ class PlotWindow(tk.Toplevel):
                 "min": float(low), "max": float(high),
                 "step": cfg["step"], "minor": cfg["minor"],
                 "label_size": cfg["label_size"], "tick_size": cfg["tick_size"],
+                "label_weight": normalize_weight(cfg.get("label_weight")),
+                "label_style": normalize_fontstyle(cfg.get("label_style")),
                 "label_color": cfg["label_color"], "tick_color": cfg["tick_color"],
                 "label_pad": cfg["label_pad"], "tick_pad": cfg["tick_pad"],
                 "tick_shift": to_float(cfg.get("tick_shift"), 0.0),
@@ -23802,9 +26078,12 @@ class PlotWindow(tk.Toplevel):
                 # still where the program put it: it may be stacked again
                 "legend_auto": bool(self.legend_is_auto(state)),
                 "legend_loc": state["loc"], "legend_size": int(state["size"]),
+                "legend_weight": normalize_weight(state.get("weight")),
+                "legend_style": normalize_fontstyle(state.get("style")),
                 "legend_color": safe_hex(state.get("color", "#000000"), "#000000"),
                 "legend_edge": state.get("edge", "#000000"),
                 "legend_face": state.get("face", "#ffffff"),
+                "legend_locked": bool(state.get("locked", False)),
                 "fill": dict(self.fill_state.get(y_col)
                              or self.default_fill_state(self.settings.section("plot"))),
                 "auto_label": line.get_label() == getattr(line, "aplot_series", None),
@@ -23825,12 +26104,16 @@ class PlotWindow(tk.Toplevel):
             # graph opens again scrolled to it
             "view": {"center": self.view_center()},
             "plot_style": self.plot_style,
+            "palette": resolve_palette_name(getattr(self, "palette_name", None)),
             "font_family": self.font_family() or "",
             "figure": {"width": float(self.page_size[0]),
                        "height": float(self.page_size[1]),
                        "dpi": float(self.base_dpi),
                        "zoom": float(self.zoom)},
             "title": {"text": self.ax.get_title(), "size": self.fonts["title"],
+                      "weight": normalize_weight(self.fonts.get("title_weight")),
+                      "style": normalize_fontstyle(self.fonts.get("title_style")),
+                      "align": normalize_align(self.fonts.get("title_align"), "center"),
                       "color": safe_hex(self.fonts["title_color"], "#000000"),
                       "pad": float(self.fonts["title_pad"])},
             "legend": {"visible": self.legend_visible, "location": self.legend_loc,
@@ -23858,15 +26141,24 @@ class PlotWindow(tk.Toplevel):
                         "tip": [float(state["tip"][0]), float(state["tip"][1])],
                         "size": float(state["size"]), "style": state["style"],
                         "width": float(state["width"]), "color": state["color"],
+                        "locked": bool(state.get("locked", False)),
                         "z": float(state.get("z") or Z_DEFAULT["arrow"])}
                        for name, state in self.arrow_state.items()],
             "notes": [{"name": str(name), "text": state["text"],
                        "pos": [float(state["pos"][0]), float(state["pos"][1])],
                        "angle": float(state.get("angle", 0.0) or 0.0),
                        "size": int(state["size"]), "color": state["color"],
+                       "weight": normalize_weight(state.get("weight")),
+                       "style": normalize_fontstyle(state.get("style")),
+                       "align": normalize_align(state.get("align"), "left"),
                        "edge": state["edge"], "face": state["face"],
+                       "locked": bool(state.get("locked", False)),
                        "z": float(state.get("z") or Z_DEFAULT["note"])}
                       for name, state in self.note_state.items()],
+            "locked_texts": sorted(str(t) for t in getattr(self, "locked_texts", ())),
+            "groups": [[[str(k), str(v)] for k, v in grp]
+                       for grp in getattr(self, "object_groups", ())
+                       if len(grp) >= 2],
             "axes": axes,
             "series": series,
             "x_side": self.x_side,
@@ -23901,6 +26193,8 @@ class PlotWindow(tk.Toplevel):
 
         if "plot_style" in state:
             self.plot_style = state["plot_style"]
+        if "palette" in state:
+            self.palette_name = resolve_palette_name(state.get("palette"))
 
         family = known_font_family(state.get("font_family"))
         if family:
@@ -23955,9 +26249,12 @@ class PlotWindow(tk.Toplevel):
                 "pos": tuple(position) if position else saved["pos"],
                 "loc": entry.get("legend_loc", saved["loc"]),
                 "size": int(entry.get("legend_size", saved["size"])),
+                "weight": normalize_weight(entry.get("legend_weight", saved.get("weight"))),
+                "style": normalize_fontstyle(entry.get("legend_style", saved.get("style"))),
                 "color": entry.get("legend_color", saved["color"]),
                 "edge": entry.get("legend_edge", saved["edge"]),
                 "face": entry.get("legend_face", saved["face"]),
+                "locked": bool(entry.get("legend_locked", False)),
             }
             # placed by the program, or by hand?  A file of 1.9.1 and
             # before does not say: a box exactly on the old stack was
@@ -24059,13 +26356,16 @@ class PlotWindow(tk.Toplevel):
 
         title = state.get("title") or {}
         self.fonts["title"] = int(title.get("size", self.fonts["title"]))
+        self.fonts["title_weight"] = normalize_weight(title.get("weight", "normal"))
+        self.fonts["title_style"] = normalize_fontstyle(title.get("style", "normal"))
+        self.fonts["title_align"] = normalize_align(title.get("align", "center"), "center")
         self.fonts["title_color"] = title.get("color", self.fonts["title_color"])
         self.fonts["title_pad"] = float(title.get("pad", self.fonts["title_pad"]))
-        self.ax.set_title(title.get("text", self.ax.get_title()),
-                          fontsize=self.fonts["title"],
-                          color=safe_hex(self.fonts["title_color"], "#000000"),
-                          pad=self.page_points(self.fonts["title_pad"]))
-        self.ax.title.set_picker(True)
+        restored_title = title.get("text", self.ax.get_title())
+        self.apply_title_artist(restored_title)
+        self._auto_title = (restored_title
+                            if restored_title == self.default_title() else None)
+        self.refresh_window_title()
 
         # points since the unit is written down; before that, pixels of the
         # page at its own resolution
@@ -24113,6 +26413,19 @@ class PlotWindow(tk.Toplevel):
                 **{k: v for k, v in note.items() if k not in ("pos", "name")},
                 "pos": (float(position[0]), float(position[1]))},
                 key=note.get("name"))
+
+        self.locked_texts = set(str(t) for t in (state.get("locked_texts") or ()))
+        restored_groups = []
+        for raw_grp in (state.get("groups") or ()):
+            cleaned = []
+            for item in raw_grp or ():
+                if isinstance(item, (list, tuple)) and len(item) == 2:
+                    gk, gv = str(item[0]), str(item[1])
+                    if gk in self.GROUP_KINDS:
+                        cleaned.append((gk, gv))
+            if len(cleaned) >= 2:
+                restored_groups.append(cleaned)
+        self.object_groups = restored_groups
 
         if place:
             self.restore_place(state.get("geometry"),
@@ -24168,15 +26481,14 @@ class PlotWindow(tk.Toplevel):
         # column is the only filled one - the row number of the table
         x_col = self.x_axis_name()
         self._auto_x_label = x_col
-        try:
-            title = str(plot_cfg["title_template"]).format(x=x_col)
-        except (KeyError, IndexError, ValueError):
-            title = str(plot_cfg["title_template"])
-        self.ax.set_title(title, fontsize=self.fonts["title"],
-                          color=safe_hex(self.fonts["title_color"], "#000000"),
-                          pad=self.page_points(self.fonts["title_pad"]))
+        y_label = self.default_y_label(plot_cfg)
+        self._auto_y_label = y_label
         self.ax.set_xlabel(x_col)
-        self.ax.set_ylabel(self.default_y_label(plot_cfg))
+        self.ax.set_ylabel(y_label)
+        title = self.default_title(plot_cfg, x_label=x_col, y_label=y_label)
+        self._auto_title = title
+        self.apply_title_artist(title)
+        self.refresh_window_title()
         for which in ("x", "y"):
             self.apply_axis(which, {**self.axis_cfg[which],
                                     "label": self.axis_label(which)}, redraw=False)
@@ -24210,10 +26522,7 @@ class PlotWindow(tk.Toplevel):
             axis.labelpad = self.page_points(self.axis_cfg[which]["label_pad"])
             ax.tick_params(axis=axis_name, which="both",
                            pad=self.page_points(self.axis_cfg[which]["tick_pad"]))
-        self.ax.set_title(self.ax.get_title(), fontsize=self.fonts["title"],
-                          color=safe_hex(self.fonts["title_color"], "#000000"),
-                          pad=self.page_points(self.fonts["title_pad"]))
-        self.ax.title.set_picker(True)
+        self.apply_title_artist()
         self.apply_text_offsets()
 
     def _on_resize(self, _event=None):
@@ -24288,6 +26597,7 @@ class PlotWindow(tk.Toplevel):
         # ...and not only the ranges: every open properties window of this
         # diagram shows what the diagram says (see `DiagramMirror`)
         self.sync_dialogs()
+        self._sync_format_toolbar()
         dialog = self._dialogs.get("axes")
         if dialog is None:
             return False
@@ -24333,6 +26643,7 @@ class PlotWindow(tk.Toplevel):
         pos = (x, y + index * LEGEND_STACK_STEP * direction)
         return {"pos": pos, "auto": pos,      # placed by the program
                 "loc": loc, "size": int(self.fonts["legend"]),
+                "weight": "normal", "style": "normal",
                 "color": safe_hex(self.fonts["legend_color"], "#000000"),
                 "edge": edge, "face": face}
 
@@ -24619,6 +26930,8 @@ class PlotWindow(tk.Toplevel):
             family = self.font_family()
             for text in legend.get_texts():
                 text.set_color(state.get("color", "#000000"))
+                text.set_fontweight(normalize_weight(state.get("weight")))
+                text.set_fontstyle(normalize_fontstyle(state.get("style")))
                 if family:                   # a box built after a font change
                     text.set_fontfamily(family)
             box = legend.get_frame()            # surrounding box of this legend
@@ -24668,6 +26981,7 @@ class PlotWindow(tk.Toplevel):
             pass
         if not self._pending_shape:
             self._cursor = ""
+        self.update_status_hint()
         return self._pending_shape
 
     def show_shape_menu(self, event=None, popup=True):
@@ -24905,6 +27219,8 @@ class PlotWindow(tk.Toplevel):
         self.refresh_shape(key)
         self._refresh_handles()
         self._refresh_highlight()
+        self.update_status_hint()
+        self._sync_format_toolbar()
         self.draw()
         return True
 
@@ -24933,10 +27249,26 @@ class PlotWindow(tk.Toplevel):
         """Pictures dropped on the diagram from the Finder.
 
         The first one is laid where it was dropped, the others beside it.
+        If project (.aplt) or tabular data files are dropped instead of
+        pictures, they are handed over to the main window to open/import.
         """
+        names = dropped_names(data)
+        if names and self.app is not None:
+            graphs = [one for one in names
+                      if str(one).lower().endswith(PROJECT_SUFFIX)
+                      and os.path.isfile(str(one))]
+            tabular = [one for one in names
+                       if str(one).lower().endswith(DATA_SUFFIXES)
+                       and os.path.isfile(str(one))]
+            if graphs or tabular:
+                # Defer out of tkdnd's <<Drop>> callback so macOS/Finder
+                # finishes its drag session before any dialog or load runs.
+                dropped = list(graphs or tabular)
+                self.after(40, lambda f=dropped: self.app.handle_dropped_files(f))
+                return []
         keys = []
         centre = self._axes_point_of(root_x, root_y)
-        for name in dropped_names(data):
+        for name in names:
             step = 0.03 * len(keys)
             spot = None
             if centre is not None:
@@ -25064,6 +27396,8 @@ class PlotWindow(tk.Toplevel):
             self.refresh_note(key)
         self._refresh_handles()
         self._refresh_highlight()
+        self.update_status_hint()
+        self._sync_format_toolbar()
         self.draw()
         return True
 
@@ -25102,6 +27436,7 @@ class PlotWindow(tk.Toplevel):
             pass
         if not self._pending_arrow:
             self._cursor = ""
+        self.update_status_hint()
         return self._pending_arrow
 
     def show_arrow_menu(self, event=None, popup=True):
@@ -25370,6 +27705,8 @@ class PlotWindow(tk.Toplevel):
             self.selection = None
         self._refresh_handles()
         self._refresh_highlight()
+        self.update_status_hint()
+        self._sync_format_toolbar()
 
     def selected_state(self):
         """The dictionary of the selected object, or None."""
@@ -25492,12 +27829,9 @@ class PlotWindow(tk.Toplevel):
         text = str(text)
         if kind == "text":
             if key == "title":
-                self.ax.set_title(
-                    text, fontsize=self.fonts["title"],
-                    color=safe_hex(self.fonts["title_color"], "#000000"),
-                    pad=self.page_points(self.fonts["title_pad"]))
-                self.ax.title.set_picker(True)
+                self.apply_title_artist(text)
                 self.apply_text_offset("title")   # set_title resets the place
+                self.refresh_window_title()
             else:
                 cfg = dict(self.axis_cfg[key])
                 cfg["label"] = text
@@ -25590,7 +27924,16 @@ class PlotWindow(tk.Toplevel):
             points = 12.0
         pixels = max(8, int(round(points * float(self.fig.get_dpi()) / 72.0)))
         try:
-            return tkfont.Font(family=INLINE_FAMILY, size=-pixels)
+            weight = "bold" if normalize_weight(artist.get_fontweight()) == "bold" else "normal"
+        except (AttributeError, TypeError, ValueError):
+            weight = "normal"
+        try:
+            slant = "italic" if normalize_fontstyle(artist.get_fontstyle()) == "italic" else "roman"
+        except (AttributeError, TypeError, ValueError):
+            slant = "roman"
+        try:
+            return tkfont.Font(family=INLINE_FAMILY, size=-pixels,
+                               weight=weight, slant=slant)
         except tk.TclError:
             return tkfont.Font(size=-pixels)
 
@@ -25676,7 +28019,7 @@ class PlotWindow(tk.Toplevel):
         editor.bind("<KP_Enter>", self._inline_return)
         editor.bind("<Shift-Return>", lambda _e: None)
         editor.bind("<Escape>", lambda _e: (self.cancel_inline_edit(), "break")[1])
-        editor.bind("<FocusOut>", lambda _e: self.commit_inline_edit())
+        editor.bind("<FocusOut>", lambda _e: self._on_inline_focus_out())
         editor.place(x=left, y=top, width=width, height=height)
         self._inline = {"kind": kind, "key": key, "editor": editor,
                         "value": value, "artist": artist, "font": font,
@@ -25709,6 +28052,48 @@ class PlotWindow(tk.Toplevel):
         self.after(30, lambda box=editor: self._insist_inline_focus(box))
         self.flash("Write the text and press Enter - Escape keeps the old one")
         return editor
+
+    def _on_inline_focus_out(self):
+        """Commit the inline editor when focus truly leaves it, but keep it
+        alive while clicking the Row 2 formatting/symbol bar or symbol palette."""
+        inline = self._inline
+        if inline is None:
+            return None
+
+        def _check():
+            if self._inline is not inline:
+                return
+            try:
+                focused = self.focus_get()
+            except (tk.TclError, KeyError):
+                focused = None
+            if focused is inline["editor"]:
+                return
+            # Keep open while the floating SymbolPickerPopover is open
+            active = SymbolPickerPopover._active
+            if active is not None:
+                popup = active[1]
+                try:
+                    if popup is not None and popup.winfo_exists():
+                        if focused is None or focused.winfo_toplevel() is popup:
+                            return
+                except tk.TclError:
+                    pass
+            # Keep open if focus moved to a widget inside Row 2 format toolbar
+            bar = getattr(self, "format_toolbar", None)
+            if focused is not None and bar is not None:
+                w = focused
+                while w is not None:
+                    if w is bar:
+                        return
+                    w = getattr(w, "master", None)
+            self.commit_inline_edit()
+
+        try:
+            self.after(60, _check)
+        except tk.TclError:
+            self.commit_inline_edit()
+        return None
 
     def _inline_changed(self, _event=None):
         inline = self._inline
@@ -26379,15 +28764,16 @@ class PlotWindow(tk.Toplevel):
         """
         kind, key = self.stack_object_at(x, y)
         point = self._axes_point_at(x, y)
-        if kind in ("shape", "arrow", "note"):
-            self.select_object(kind, key)      # show what the menu works on
-            self.draw()
         menu = tk.Menu(self, tearoff=0)
         able = "normal" if kind in COPYABLE else "disabled"
         stackable = "normal" if kind is not None else "disabled"
-        menu.add_command(label=(self.object_name(kind, key) if kind is not None
-                                else "The paper of the diagram"),
-                         state="disabled")
+        if len(self.group) > 1:
+            header_label = f"{len(self.group)} selected objects"
+        elif kind is not None:
+            header_label = self.object_name(kind, key)
+        else:
+            header_label = "The paper of the diagram"
+        menu.add_command(label=header_label, state="disabled")
         menu.add_separator()
         menu.add_command(label="Copy", accelerator=f"{ACCEL_NAME}+C", state=able,
                          command=lambda: self.copy_object(kind, key))
@@ -26407,7 +28793,36 @@ class PlotWindow(tk.Toplevel):
                          command=lambda: self.move_in_stack(kind, key, -1))
         menu.add_command(label="Send to back", state=stackable,
                          command=lambda: self.send_to_back(kind, key))
+        # Precision layout: Align & Distribute, Group / Ungroup, Lock / Unlock
+        layout_targets = self._layout_targets(
+            fallback=((kind, key) if kind in self.GROUP_KINDS else None))
+        if layout_targets:
+            menu.add_separator()
+            align_menu = self._populate_align_menu(tk.Menu(menu, tearoff=0),
+                                                   targets=layout_targets)
+            menu.add_cascade(label="Align & Distribute", menu=align_menu)
+            self._align_context_menu = align_menu
+            can_group = len(layout_targets) >= 2
+            in_pg = any(self.persistent_group_for(k, v) is not None
+                        for k, v in layout_targets)
+            menu.add_command(
+                label="Group objects", accelerator=f"{ACCEL_NAME}+G",
+                state="normal" if can_group else "disabled",
+                command=self.group_selection)
+            menu.add_command(
+                label="Ungroup", accelerator=f"Shift+{ACCEL_NAME}+G",
+                state="normal" if in_pg else "disabled",
+                command=self.ungroup_selection)
+            all_locked = all(self.is_object_locked(k, v) for k, v in layout_targets)
+            menu.add_command(
+                label=("Unlock position" if all_locked else "Lock position"),
+                accelerator=f"{ACCEL_NAME}+L",
+                command=lambda t=list(layout_targets): self.toggle_lock_selection(t))
         if kind is None:               # the paper: the size of the graph
+            if self.has_locked_objects():
+                menu.add_separator()
+                menu.add_command(label="Unlock all objects",
+                                 command=self.unlock_all_objects)
             menu.add_separator()
             sizes = tk.Menu(menu, tearoff=0)
             sizes.add_command(
@@ -26419,6 +28834,22 @@ class PlotWindow(tk.Toplevel):
             sizes.add_command(label="Fit to page", command=self.fit_to_page)
             menu.add_cascade(label="Resize graph", menu=sizes)
             self._resize_menu = sizes           # kept, or Tk lets it go
+            # quick one-click scientific colour palette switcher
+            palettes = tk.Menu(menu, tearoff=0)
+            palettes._palette_icons = []
+            current_pal = resolve_palette_name(getattr(self, "palette_name", None))
+            for pname, pcolors in COLOR_PALETTES:
+                icon = palette_strip_icon(pcolors, width=48, height=11,
+                                          master=self)
+                palettes._palette_icons.append(icon)
+                mark = "✓ " if pname == current_pal else "   "
+                palettes.add_command(
+                    label=f"{mark}{pname}",
+                    image=icon, compound="left",
+                    command=lambda name=pname: self.apply_color_palette(name),
+                )
+            menu.add_cascade(label="Apply colour palette", menu=palettes)
+            self._palette_menu = palettes       # kept, or Tk lets it go
             # the look of the whole graph, carried over to another graph
             menu.add_separator()
             menu.add_command(label="Copy graph style",
@@ -26793,6 +29224,8 @@ class PlotWindow(tk.Toplevel):
         self._move_object(kind, key, dx_pixels, dy_pixels)
         self._refresh_handles()
         self._refresh_highlight()
+        self.update_status_hint()
+        self._sync_format_toolbar()
         self.draw()
         return True
 
@@ -26866,12 +29299,14 @@ class PlotWindow(tk.Toplevel):
                 self.flash(f"{len(unique)} objects selected - drag any of "
                            "them to move them all, or use the arrow keys")
         self._refresh_group_marks()
+        self.update_status_hint()
         return list(self.group)
 
     def clear_group(self):
         if self.group:
             self.group = []
             self._refresh_group_marks()
+            self.update_status_hint()
             return True
         return False
 
@@ -26896,11 +29331,15 @@ class PlotWindow(tk.Toplevel):
             if box is None:
                 continue
             pad = 3.0
-            mark = Rectangle((box.x0 - pad, box.y0 - pad),
-                             box.width + 2 * pad, box.height + 2 * pad,
-                             transform=IdentityTransform(),
-                             facecolor=SELECT_FACE, edgecolor=SELECT_EDGE,
-                             linewidth=1.2, zorder=1000, clip_on=False)
+            locked = self.is_object_locked(kind, key)
+            mark = Rectangle(
+                (box.x0 - pad, box.y0 - pad),
+                box.width + 2 * pad, box.height + 2 * pad,
+                transform=IdentityTransform(),
+                facecolor=("#fef3c7" if locked else SELECT_FACE),
+                edgecolor=("#d97706" if locked else SELECT_EDGE),
+                linestyle=("--" if locked else "-"),
+                linewidth=1.2, zorder=1000, clip_on=False)
             mark.set_in_layout(False)      # a mark, not a part of the picture
             self.fig.add_artist(mark)
             self._group_marks.append(mark)
@@ -26909,15 +29348,461 @@ class PlotWindow(tk.Toplevel):
     def hide_group_marks(self, hidden=True):
         """Leave the marks off a picture that is being saved (or put them back)."""
         self._group_hidden = bool(hidden)
+        if hidden:
+            self._clear_snap_guides()
         self._refresh_group_marks()
 
     def move_group(self, dx_pixels, dy_pixels):
-        """Shift every object of the group by the same number of pixels."""
+        """Shift every unlocked object of the group by the same number of pixels."""
         moved = False
         for kind, key in list(self.group):
             moved = self._move_object(kind, key, dx_pixels, dy_pixels) or moved
         self._refresh_group_marks()
         return moved
+
+    # -- precision layout: locking, persistent grouping, align/distribute & snap --
+    SNAP_TOLERANCE_PX = 6.0
+
+    def _layout_targets(self, fallback=None):
+        """List of (kind, key) layout-capable objects currently selected."""
+        if self.group:
+            return [tuple(one) for one in self.group
+                    if one[0] in self.GROUP_KINDS]
+        if self.selection is not None and self.selection[0] in self.GROUP_KINDS:
+            return [tuple(self.selection)]
+        if fallback is not None and fallback[0] in self.GROUP_KINDS:
+            return [tuple(fallback)]
+        return []
+
+    def is_object_locked(self, kind, key):
+        """True if this object is locked against accidental moves/deletes."""
+        if kind == "text":
+            return str(key) in getattr(self, "locked_texts", ())
+        store = self._selection_store(kind)
+        state = None if store is None else store.get(key)
+        return bool(isinstance(state, dict) and state.get("locked"))
+
+    def set_object_locked(self, kind, key, locked=True):
+        """Set or clear the lock flag on one diagram object."""
+        locked = bool(locked)
+        if kind == "text":
+            if locked:
+                self.locked_texts.add(str(key))
+            else:
+                self.locked_texts.discard(str(key))
+            return True
+        store = self._selection_store(kind)
+        state = None if store is None else store.get(key)
+        if not isinstance(state, dict):
+            return False
+        state["locked"] = locked
+        return True
+
+    def has_locked_objects(self):
+        """True if any diagram object is currently locked."""
+        if getattr(self, "locked_texts", None):
+            return True
+        for store in (self.shape_state, self.arrow_state,
+                      self.note_state, self.legend_state):
+            if any(isinstance(st, dict) and st.get("locked")
+                   for st in store.values()):
+                return True
+        return False
+
+    def toggle_lock_selection(self, targets=None):
+        """Lock selected object(s), or unlock them if all are already locked."""
+        items = list(targets) if targets is not None else self._layout_targets()
+        if not items:
+            self.flash("Select one or more objects first to lock or unlock")
+            return False
+        want_lock = not all(self.is_object_locked(k, v) for k, v in items)
+        verb = "locking" if want_lock else "unlocking"
+        with self.changed(f"{verb} objects"):
+            for k, v in items:
+                self.set_object_locked(k, v, want_lock)
+        self._refresh_group_marks()
+        self.update_status_hint()
+        self._sync_format_toolbar()
+        self.draw()
+        noun = "object" if len(items) == 1 else f"{len(items)} objects"
+        self.flash(f"{'Locked' if want_lock else 'Unlocked'} {noun}")
+        return True
+
+    def unlock_all_objects(self):
+        """Unlock every locked object in the diagram in one Undo step."""
+        if not self.has_locked_objects():
+            return 0
+        count = 0
+        with self.changed("unlocking all objects"):
+            count += len(self.locked_texts)
+            self.locked_texts.clear()
+            for store in (self.shape_state, self.arrow_state,
+                          self.note_state, self.legend_state):
+                for st in store.values():
+                    if isinstance(st, dict) and st.get("locked"):
+                        st["locked"] = False
+                        count += 1
+        self._refresh_group_marks()
+        self.update_status_hint()
+        self._sync_format_toolbar()
+        self.draw()
+        self.flash(f"Unlocked {count} object{'s' if count != 1 else ''}")
+        return count
+
+    def _prune_object_groups(self):
+        """Drop deleted members from persistent groups and remove groups < 2."""
+        valid = []
+        for grp in getattr(self, "object_groups", ()):
+            cleaned = []
+            for k, v in grp:
+                store = self._selection_store(k)
+                if k in self.GROUP_KINDS and store is not None and v in store:
+                    if (k, v) not in cleaned:
+                        cleaned.append((k, v))
+            if len(cleaned) >= 2:
+                valid.append(cleaned)
+        self.object_groups = valid
+        return valid
+
+    def persistent_group_for(self, kind, key):
+        """Return the persistent group containing (kind, key), or None."""
+        self._prune_object_groups()
+        target = (kind, key)
+        for grp in self.object_groups:
+            if target in grp:
+                return list(grp)
+        return None
+
+    def group_selection(self):
+        """Save the current multi-selection (>= 2 objects) as a persistent group."""
+        items = self._layout_targets()
+        if len(items) < 2:
+            self.flash("Select at least 2 objects (drag background or Shift+click) to group")
+            return False
+        with self.changed("grouping objects"):
+            self._prune_object_groups()
+            item_set = set(items)
+            remaining = []
+            for grp in self.object_groups:
+                kept = [one for one in grp if one not in item_set]
+                if len(kept) >= 2:
+                    remaining.append(kept)
+            remaining.append(list(items))
+            self.object_groups = remaining
+        self.set_group(items)
+        self.draw()
+        self.flash(f"Grouped {len(items)} objects - clicking any selects all")
+        return True
+
+    def ungroup_selection(self):
+        """Dissolve any persistent group overlapping the current selection."""
+        items = set(self._layout_targets())
+        if not items:
+            self.flash("Select a grouped object first to ungroup")
+            return False
+        self._prune_object_groups()
+        matching = [grp for grp in self.object_groups
+                    if any(one in items for one in grp)]
+        if not matching:
+            self.flash("Selected objects are not in a persistent group")
+            return False
+        with self.changed("ungrouping objects"):
+            self.object_groups = [grp for grp in self.object_groups
+                                  if grp not in matching]
+        self.draw()
+        self.flash("Ungrouped objects")
+        return True
+
+    def toggle_snap_guides(self):
+        """Toggle live smart alignment snap guides while dragging."""
+        self.snap_guides_enabled = not bool(self.snap_guides_enabled)
+        if not self.snap_guides_enabled:
+            self._clear_snap_guides()
+            self.draw()
+        self._sync_format_toolbar()
+        self.flash(f"Smart snap guides {'ON' if self.snap_guides_enabled else 'OFF'}")
+        return self.snap_guides_enabled
+
+    def _populate_align_menu(self, menu, targets=None):
+        items = list(targets) if targets is not None else self._layout_targets()
+        can_align = len(items) >= 1
+        can_dist = len(items) >= 3
+        can_group = len(items) >= 2
+        in_pg = any(self.persistent_group_for(k, v) is not None
+                    for k, v in items)
+        for label, mode in (
+            ("Align Left", "left"),
+            ("Align Center (Horizontal)", "center"),
+            ("Align Right", "right"),
+            ("Align Top", "top"),
+            ("Align Middle (Vertical)", "middle"),
+            ("Align Bottom", "bottom"),
+        ):
+            menu.add_command(
+                label=label, state="normal" if can_align else "disabled",
+                command=lambda m=mode, t=list(items): self.align_objects(m, targets=t))
+        menu.add_separator()
+        menu.add_command(
+            label="Distribute Horizontally",
+            state="normal" if can_dist else "disabled",
+            command=lambda t=list(items): self.distribute_objects("horizontal", targets=t))
+        menu.add_command(
+            label="Distribute Vertically",
+            state="normal" if can_dist else "disabled",
+            command=lambda t=list(items): self.distribute_objects("vertical", targets=t))
+        menu.add_separator()
+        menu.add_command(
+            label="Group objects", accelerator=f"{ACCEL_NAME}+G",
+            state="normal" if can_group else "disabled",
+            command=self.group_selection)
+        menu.add_command(
+            label="Ungroup", accelerator=f"Shift+{ACCEL_NAME}+G",
+            state="normal" if in_pg else "disabled",
+            command=self.ungroup_selection)
+        return menu
+
+    def show_align_menu(self):
+        """Show the Align, Distribute & Group dropdown under the Row 2 Align button."""
+        menu = self._populate_align_menu(tk.Menu(self, tearoff=0))
+        self._align_toolbar_menu = menu
+        btn = self.align_menu_button
+        try:
+            rx = btn.winfo_rootx()
+            ry = btn.winfo_rooty() + btn.winfo_height() + 2
+            menu.tk_popup(int(rx), int(ry))
+        except tk.TclError:
+            return None
+        finally:
+            try:
+                menu.grab_release()
+            except tk.TclError:
+                pass
+        return menu
+
+    def align_objects(self, mode, targets=None):
+        """Align selected objects to each other (>= 2) or to the plot area (1)."""
+        mode = str(mode or "").lower()
+        if mode not in ("left", "center", "right", "top", "middle", "bottom"):
+            return False
+        items = list(targets) if targets is not None else self._layout_targets()
+        if not items:
+            self.flash("Select one or more objects first to align")
+            return False
+        extents = []
+        for k, v in items:
+            box = self.object_extent(k, v)
+            if box is not None:
+                extents.append((k, v, box))
+        if not extents:
+            return False
+
+        if len(extents) == 1:
+            ref = self.ax.get_window_extent(self._renderer())
+            ref_x0, ref_x1 = float(ref.x0), float(ref.x1)
+            ref_y0, ref_y1 = float(ref.y0), float(ref.y1)
+        else:
+            ref_x0 = min(float(b.x0) for _, _, b in extents)
+            ref_x1 = max(float(b.x1) for _, _, b in extents)
+            ref_y0 = min(float(b.y0) for _, _, b in extents)
+            ref_y1 = max(float(b.y1) for _, _, b in extents)
+        ref_cx = 0.5 * (ref_x0 + ref_x1)
+        ref_cy = 0.5 * (ref_y0 + ref_y1)
+
+        moved_any = False
+        with self.changed(f"align {mode}"):
+            for k, v, b in extents:
+                if self.is_object_locked(k, v):
+                    continue
+                dx = dy = 0.0
+                if mode == "left":
+                    dx = ref_x0 - float(b.x0)
+                elif mode == "center":
+                    dx = ref_cx - 0.5 * (float(b.x0) + float(b.x1))
+                elif mode == "right":
+                    dx = ref_x1 - float(b.x1)
+                elif mode == "bottom":
+                    dy = ref_y0 - float(b.y0)
+                elif mode == "middle":
+                    dy = ref_cy - 0.5 * (float(b.y0) + float(b.y1))
+                elif mode == "top":
+                    dy = ref_y1 - float(b.y1)
+                if abs(dx) > 1e-4 or abs(dy) > 1e-4:
+                    if self._move_object(k, v, dx, dy):
+                        moved_any = True
+        self._refresh_handles()
+        self._refresh_highlight()
+        self._refresh_group_marks()
+        self.draw()
+        if moved_any:
+            self.flash(f"Aligned {mode}")
+        return moved_any
+
+    def distribute_objects(self, axis="horizontal", targets=None):
+        """Space 3+ selected objects evenly along the horizontal or vertical axis."""
+        axis = str(axis or "horizontal").lower()
+        if axis not in ("horizontal", "vertical"):
+            return False
+        items = list(targets) if targets is not None else self._layout_targets()
+        if len(items) < 3:
+            self.flash("Select at least 3 objects to distribute")
+            return False
+        extents = []
+        for k, v in items:
+            box = self.object_extent(k, v)
+            if box is not None:
+                extents.append((k, v, box))
+        if len(extents) < 3:
+            self.flash("Select at least 3 visible objects to distribute")
+            return False
+
+        if axis == "horizontal":
+            extents.sort(key=lambda t: 0.5 * (float(t[2].x0) + float(t[2].x1)))
+            span = float(extents[-1][2].x1) - float(extents[0][2].x0)
+            total_w = sum(float(t[2].width) for t in extents)
+            gap = (span - total_w) / (len(extents) - 1)
+            use_centers = gap < 0.0
+            c0 = 0.5 * (float(extents[0][2].x0) + float(extents[0][2].x1))
+            c1 = 0.5 * (float(extents[-1][2].x0) + float(extents[-1][2].x1))
+            step = (c1 - c0) / (len(extents) - 1)
+            cursor = float(extents[0][2].x1) + gap
+        else:
+            extents.sort(key=lambda t: 0.5 * (float(t[2].y0) + float(t[2].y1)))
+            span = float(extents[-1][2].y1) - float(extents[0][2].y0)
+            total_h = sum(float(t[2].height) for t in extents)
+            gap = (span - total_h) / (len(extents) - 1)
+            use_centers = gap < 0.0
+            c0 = 0.5 * (float(extents[0][2].y0) + float(extents[0][2].y1))
+            c1 = 0.5 * (float(extents[-1][2].y0) + float(extents[-1][2].y1))
+            step = (c1 - c0) / (len(extents) - 1)
+            cursor = float(extents[0][2].y1) + gap
+
+        moved_any = False
+        with self.changed(f"distribute {axis}ly"):
+            for idx in range(1, len(extents) - 1):
+                k, v, b = extents[idx]
+                if axis == "horizontal":
+                    if use_centers:
+                        target_cx = c0 + idx * step
+                        dx = target_cx - 0.5 * (float(b.x0) + float(b.x1))
+                    else:
+                        dx = cursor - float(b.x0)
+                        cursor += float(b.width) + gap
+                    dy = 0.0
+                else:
+                    if use_centers:
+                        target_cy = c0 + idx * step
+                        dy = target_cy - 0.5 * (float(b.y0) + float(b.y1))
+                    else:
+                        dy = cursor - float(b.y0)
+                        cursor += float(b.height) + gap
+                    dx = 0.0
+                if not self.is_object_locked(k, v) and (abs(dx) > 1e-4 or abs(dy) > 1e-4):
+                    if self._move_object(k, v, dx, dy):
+                        moved_any = True
+        self._refresh_handles()
+        self._refresh_highlight()
+        self._refresh_group_marks()
+        self.draw()
+        if moved_any:
+            self.flash(f"Distributed {len(extents)} objects {axis}ly")
+        return moved_any
+
+    def _clear_snap_guides(self):
+        """Remove any temporary smart alignment guide lines from the figure."""
+        for line in getattr(self, "_snap_guides", ()):
+            try:
+                line.remove()
+            except (ValueError, AttributeError):
+                pass
+        self._snap_guides = []
+
+    def _snap_targets(self, exclude):
+        """Screen-pixel (x_targets, y_targets) from the plot axes and other objects."""
+        exclude_set = set(exclude)
+        x_targets, y_targets = [], []
+        try:
+            ax_box = self.ax.get_window_extent(self._renderer())
+            ax_x0, ax_x1 = float(ax_box.x0), float(ax_box.x1)
+            ax_y0, ax_y1 = float(ax_box.y0), float(ax_box.y1)
+            for xv in (ax_x0, 0.5 * (ax_x0 + ax_x1), ax_x1):
+                x_targets.append((xv, ax_y0, ax_y1))
+            for yv in (ax_y0, 0.5 * (ax_y0 + ax_y1), ax_y1):
+                y_targets.append((yv, ax_x0, ax_x1))
+        except Exception:
+            pass
+        for kind, key in self.group_candidates():
+            if (kind, key) in exclude_set:
+                continue
+            box = self.object_extent(kind, key)
+            if box is None:
+                continue
+            bx0, bx1 = float(box.x0), float(box.x1)
+            by0, by1 = float(box.y0), float(box.y1)
+            for xv in (bx0, 0.5 * (bx0 + bx1), bx1):
+                x_targets.append((xv, by0, by1))
+            for yv in (by0, 0.5 * (by0 + by1), by1):
+                y_targets.append((yv, bx0, bx1))
+        return x_targets, y_targets
+
+    def _apply_snap_guides(self, moving_items):
+        """Snap moving object(s) to nearby axes/object edges & centers and draw guides."""
+        self._clear_snap_guides()
+        if not getattr(self, "snap_guides_enabled", True) or not moving_items:
+            return (0.0, 0.0)
+        boxes = [self.object_extent(k, v) for k, v in moving_items]
+        boxes = [b for b in boxes if b is not None]
+        if not boxes:
+            return (0.0, 0.0)
+        mx0 = min(float(b.x0) for b in boxes)
+        mx1 = max(float(b.x1) for b in boxes)
+        my0 = min(float(b.y0) for b in boxes)
+        my1 = max(float(b.y1) for b in boxes)
+        mcx, mcy = 0.5 * (mx0 + mx1), 0.5 * (my0 + my1)
+
+        tol = self.SNAP_TOLERANCE_PX
+        x_targets, y_targets = self._snap_targets(moving_items)
+
+        best_dx, x_guide = None, None
+        for src in (mx0, mcx, mx1):
+            for tx, sy0, sy1 in x_targets:
+                delta = tx - src
+                if abs(delta) <= tol and (best_dx is None or abs(delta) < abs(best_dx)):
+                    best_dx = delta
+                    x_guide = (tx, min(my0, sy0) - 8.0, max(my1, sy1) + 8.0)
+
+        best_dy, y_guide = None, None
+        for src in (my0, mcy, my1):
+            for ty, sx0, sx1 in y_targets:
+                delta = ty - src
+                if abs(delta) <= tol and (best_dy is None or abs(delta) < abs(best_dy)):
+                    best_dy = delta
+                    y_guide = (ty, min(mx0, sx0) - 8.0, max(mx1, sx1) + 8.0)
+
+        snap_dx = float(best_dx or 0.0)
+        snap_dy = float(best_dy or 0.0)
+        if snap_dx or snap_dy:
+            for k, v in moving_items:
+                self._move_object(k, v, snap_dx, snap_dy)
+
+        if x_guide is not None:
+            tx, y_lo, y_hi = x_guide
+            guide = Line2D([tx, tx], [y_lo + snap_dy, y_hi + snap_dy],
+                           transform=IdentityTransform(), color="#e91e63",
+                           linestyle="--", linewidth=0.9, alpha=0.85,
+                           zorder=1001, clip_on=False)
+            guide.set_in_layout(False)
+            self.fig.add_artist(guide)
+            self._snap_guides.append(guide)
+        if y_guide is not None:
+            ty, x_lo, x_hi = y_guide
+            guide = Line2D([x_lo + snap_dx, x_hi + snap_dx], [ty, ty],
+                           transform=IdentityTransform(), color="#e91e63",
+                           linestyle="--", linewidth=0.9, alpha=0.85,
+                           zorder=1001, clip_on=False)
+            guide.set_in_layout(False)
+            self.fig.add_artist(guide)
+            self._snap_guides.append(guide)
+        return (snap_dx, snap_dy)
 
     def numbers_at(self, x, y):
         """The axis whose numbers are under the pointer ("x", "y", "y2" -
@@ -27032,8 +29917,10 @@ class PlotWindow(tk.Toplevel):
         return chosen if chosen else ([self.selection] if self.selection
                                       else [])
 
-    def _move_object(self, kind, key, dx_pixels, dy_pixels):
+    def _move_object(self, kind, key, dx_pixels, dy_pixels, ignore_lock=False):
         """Shift one object by a number of pixels, whatever kind it is."""
+        if not ignore_lock and self.is_object_locked(kind, key):
+            return False
         store = self._selection_store(kind)
         state = None if store is None else store.get(key)
         if state is None:
@@ -27082,9 +29969,13 @@ class PlotWindow(tk.Toplevel):
         """
         if self.group:
             removable = [(kind, key) for kind, key in self.group
-                         if kind in ("shape", "arrow", "note")]
+                         if kind in ("shape", "arrow", "note")
+                         and not self.is_object_locked(kind, key)]
             if not removable:
-                self.flash("Legend boxes and axis texts cannot be deleted")
+                if any(self.is_object_locked(k, v) for k, v in self.group):
+                    self.flash("Locked objects cannot be deleted (unlock first)")
+                else:
+                    self.flash("Legend boxes and axis texts cannot be deleted")
                 return False
             with self.changed("deleting the objects"):
                 for kind, key in removable:
@@ -27092,9 +29983,14 @@ class PlotWindow(tk.Toplevel):
                      "note": self.remove_note}[kind](key)
             self.set_group([one for one in self.group
                             if one not in removable])
+            self._prune_object_groups()
             self.draw()
             return True
         kind, key = self.selection or (None, None)
+        if kind is not None and self.is_object_locked(kind, key):
+            self.flash("Locked object cannot be deleted (unlock with "
+                       f"{ACCEL_NAME}+L or Lock button)")
+            return False
         remover = {"shape": self.remove_shape, "arrow": self.remove_arrow,
                    "note": self.remove_note}.get(kind)
         if remover is None:
@@ -27596,6 +30492,7 @@ class PlotWindow(tk.Toplevel):
                 self.toolbar.set_message("")
         except (tk.TclError, AttributeError):
             pass
+        self.update_status_hint()
         return self._pending_text
 
     def _shift_active(self, event=None):
@@ -27644,6 +30541,7 @@ class PlotWindow(tk.Toplevel):
             "text": "Text", "pos": (float(position[0]), float(position[1])),
             "angle": 0.0,
             "size": int(cfg["size"]), "color": safe_hex(cfg["color"], "#000000"),
+            "weight": "normal", "style": "normal", "align": "left",
             "edge": ("none" if not cfg["frame"]
                      else safe_hex(cfg["edge_color"], "#000000")),
             "face": ("none" if cfg["transparent"]
@@ -27703,6 +30601,9 @@ class PlotWindow(tk.Toplevel):
         artist = host.text(state["pos"][0], state["pos"][1], state["text"],
                               transform=self.ax.transAxes,
                               fontsize=state["size"], color=state["color"],
+                              fontweight=normalize_weight(state.get("weight")),
+                              fontstyle=normalize_fontstyle(state.get("style")),
+                              multialignment=normalize_align(state.get("align"), "left"),
                               ha="left", va="center", bbox=box,
                               zorder=float(state.get("z") or Z_DEFAULT["note"]),
                               rotation=self.angle_of(state),
@@ -27750,7 +30651,7 @@ class PlotWindow(tk.Toplevel):
 
         return self._show_dialog(f"note-{key}", lambda: TextBoxDialog(
             self, "Text box", state["text"], state, apply, rotation=True,
-            hint="An empty text deletes this box.",
+            multiline=True,
             on_delete=lambda: self.remove_note(key),
             on_close=lambda _d: self._dialogs.pop(f"note-{key}", None),
             source=lambda: (None if key not in self.note_state else
@@ -28219,7 +31120,13 @@ class PlotWindow(tk.Toplevel):
             dx, dy = float(event.x) - drag["x"], float(event.y) - drag["y"]
             if dx or dy:
                 self.move_group(dx, dy)
-                drag["x"], drag["y"] = float(event.x), float(event.y)
+                unlocked = [(k, v) for k, v in self.group
+                            if not self.is_object_locked(k, v)]
+                sdx, sdy = self._apply_snap_guides(unlocked)
+                if sdx or sdy:
+                    self._refresh_group_marks()
+                drag["x"] = float(event.x) + sdx
+                drag["y"] = float(event.y) + sdy
                 drag["moved"] = True
                 self.draw()
             return
@@ -28302,6 +31209,8 @@ class PlotWindow(tk.Toplevel):
                                     drag["tip"][1] + shift[1])
                     drag["moved"] = True
                 self.refresh_arrow(key)
+                if mode == "arrow-move":
+                    self._apply_snap_guides([("arrow", key)])
                 self._refresh_handles()
                 self.draw()
                 return
@@ -28343,6 +31252,8 @@ class PlotWindow(tk.Toplevel):
                 state["y"] = drag["origin"][1] + point[1] - drag["start"][1]
                 drag["moved"] = True
                 self.refresh_shape(key)
+                self._apply_snap_guides([("shape", key)])
+                self._refresh_handles()
             self.draw()
             return
         if self._text_drag is not None:
@@ -28363,13 +31274,16 @@ class PlotWindow(tk.Toplevel):
                 inverse = self.ax.transAxes.inverted()
                 start = inverse.transform((drag["x"], drag["y"]))
                 now = inverse.transform((event.x, event.y))
-                self._move_note(name[len(NOTE_KEY):],
+                nkey = name[len(NOTE_KEY):]
+                self._move_note(nkey,
                                 (drag["offset"][0] + now[0] - start[0],
                                  drag["offset"][1] + now[1] - start[1]))
+                self._apply_snap_guides([("note", nkey)])
             else:                             # pixels of the view -> points
                 self.text_offset[name] = (drag["offset"][0] + self.points(dx),
                                           drag["offset"][1] + self.points(dy))
                 self.apply_text_offset(name)
+                self._apply_snap_guides([("text", name)])
             self._refresh_highlight()
             self.draw()
             return
@@ -28387,10 +31301,12 @@ class PlotWindow(tk.Toplevel):
         pos = (point[0] + self._drag["dx"], point[1] + self._drag["dy"])
         self.legend_state[y_col]["pos"] = pos
         legend.set_bbox_to_anchor(pos, transform=self.ax.transAxes)
+        self._apply_snap_guides([("legend", y_col)])
         self._refresh_highlight()
         self.draw()
 
     def _on_release(self, event=None):
+        self._clear_snap_guides()
         self.hide_axis_length()                # gone before the page is drawn
         self._end_still()                      # the whole page is drawn again
         moved_plot = (self._plot_drag or {}).get("moved", False)
@@ -28761,7 +31677,13 @@ class PlotWindow(tk.Toplevel):
 
         if "label" in cfg:
             (ax.set_xlabel if which == "x" else ax.set_ylabel)(cfg["label"])
+            if which in ("x", "y"):
+                self._refresh_auto_title()
         label_size = int(cfg.get("label_size", self.fonts["axis_label"]))
+        label_weight = normalize_weight(cfg.get("label_weight",
+                                                stored.get("label_weight", "normal")))
+        label_style = normalize_fontstyle(cfg.get("label_style",
+                                                  stored.get("label_style", "normal")))
         tick_size = int(cfg.get("tick_size", self.fonts["tick_label"]))
         # font colours: 'labelcolor' is the text of the numbers, while the
         # colour of the tick marks themselves belongs to the frame
@@ -28787,6 +31709,8 @@ class PlotWindow(tk.Toplevel):
             scale = "linear"
 
         axis.label.set_fontsize(label_size)
+        axis.label.set_fontweight(label_weight)
+        axis.label.set_fontstyle(label_style)
         axis.label.set_color(label_color)
         axis.label.set_visible(label_on)     # the section switch of the dialog
         axis.label.set_picker(True)
@@ -28887,6 +31811,7 @@ class PlotWindow(tk.Toplevel):
         self.axis_cfg[which] = {
             "auto": cfg["auto"], "step": cfg.get("step"), "minor": minor,
             "label_size": label_size, "tick_size": tick_size,
+            "label_weight": label_weight, "label_style": label_style,
             "label_color": label_color, "tick_color": tick_color,
             "label_pad": label_pad, "tick_pad": tick_pad,
             "tick_shift": tick_shift,
@@ -29056,8 +31981,10 @@ class PlotWindow(tk.Toplevel):
         # canvas widget (see take_focus), not from inside this handler
         if self._inline is not None:       # a click elsewhere finishes writing
             self.commit_inline_edit()
-        if event.button == 3:              # the right button opens the menu
-            gui = getattr(event, "guiEvent", None)
+        gui = getattr(event, "guiEvent", None)
+        ctrl_right = (sys.platform == "darwin" and event.button == 1
+                      and bool(getattr(gui, "state", 0) & 0x0004))
+        if event.button == 3 or ctrl_right:    # the right button opens the menu
             self._menu_serial = getattr(gui, "serial", None)
             self.open_object_menu(event.x, event.y,
                                   getattr(gui, "x_root", None),
@@ -29107,6 +32034,9 @@ class PlotWindow(tk.Toplevel):
         index = self.handle_at(event.x, event.y)
         if index == ROTATE_HANDLE:        # turn the selected object
             kind, key = self.selection
+            if self.is_object_locked(kind, key):
+                self.flash(f"Locked - press {ACCEL_NAME}+L or Lock button to unlock")
+                return
             centre = self.rotation_centre()
             start = self._pointer_angle(event, centre)
             if centre is not None and start is not None:
@@ -29116,6 +32046,9 @@ class PlotWindow(tk.Toplevel):
             return
         if index is not None:             # resize the selected object
             kind, key = self.selection
+            if self.is_object_locked(kind, key):
+                self.flash(f"Locked - press {ACCEL_NAME}+L or Lock button to unlock")
+                return
             mode = "resize"
             if kind == "axis":
                 mode = "axis-end"
@@ -29149,15 +32082,56 @@ class PlotWindow(tk.Toplevel):
         if self.group:                    # grabbing one of a group: all move
             hit = self.object_at(event.x, event.y)
             if hit is not None and tuple(hit) in self.group:
+                if self._shift_active(event):
+                    remaining = [one for one in self.group if one != tuple(hit)]
+                    self.set_group(remaining)
+                    self.draw()
+                    return
+                if all(self.is_object_locked(k, v) for k, v in self.group):
+                    self.flash(f"All selected objects are locked ({ACCEL_NAME}+L to unlock)")
+                    return
                 self._group_drag = {"x": float(event.x), "y": float(event.y),
                                     "moved": False}
                 self._set_cursor("fleur")
+                return
+        # Shift+click adds/toggles an object into the multi-selection group;
+        # clicking any member of a persistent group selects the whole group.
+        hit_obj = self.object_at(event.x, event.y)
+        if hit_obj is not None and hit_obj[0] in self.GROUP_KINDS:
+            if self._shift_active(event):
+                base = list(self.group) if self.group else (
+                    [tuple(self.selection)]
+                    if (self.selection is not None
+                        and self.selection[0] in self.GROUP_KINDS)
+                    else []
+                )
+                target = tuple(hit_obj)
+                if target in base:
+                    base = [one for one in base if one != target]
+                else:
+                    base.append(target)
+                self.set_group(base)
+                self.draw()
+                return
+            pg = self.persistent_group_for(*hit_obj)
+            if pg is not None:
+                self.set_group(pg)
+                self.draw()
+                if not all(self.is_object_locked(k, v) for k, v in pg):
+                    self._group_drag = {"x": float(event.x), "y": float(event.y),
+                                        "moved": False}
+                    self._set_cursor("fleur")
+                else:
+                    self.flash(f"Grouped objects are locked ({ACCEL_NAME}+L to unlock)")
                 return
         key = self.arrow_at(event.x, event.y)
         if key is not None:               # select an arrow and drag it
             self.select_object("arrow", key)
             self.announce_selection()
             self.draw()
+            if self.is_object_locked("arrow", key):
+                self.flash(f"Arrow is locked ({ACCEL_NAME}+L or Lock button to unlock)")
+                return
             state = self.arrow_state[key]
             self._shape_drag = {"key": key, "mode": "arrow-move", "moved": False,
                                 "start": self._axes_point(event),
@@ -29169,6 +32143,9 @@ class PlotWindow(tk.Toplevel):
             self.select_shape(key)
             self.announce_selection()
             self.draw()
+            if self.is_object_locked("shape", key):
+                self.flash(f"Shape is locked ({ACCEL_NAME}+L or Lock button to unlock)")
+                return
             state = self.shape_state[key]
             self._shape_drag = {"key": key, "mode": "move", "moved": False,
                                 "start": self._axes_point(event),
@@ -29180,6 +32157,9 @@ class PlotWindow(tk.Toplevel):
             self.select_object("note", key)
             self.announce_selection()
             self.draw()
+            if self.is_object_locked("note", key):
+                self.flash(f"Text box is locked ({ACCEL_NAME}+L or Lock button to unlock)")
+                return
             self._start_text_drag(f"{NOTE_KEY}{key}", event)
             return
         name = self.text_at(event.x, event.y)
@@ -29188,6 +32168,9 @@ class PlotWindow(tk.Toplevel):
             self.select_object("text", name)
             self.announce_selection()
             self.draw()
+            if self.is_object_locked("text", name):
+                self.flash(f"Label is locked ({ACCEL_NAME}+L or Lock button to unlock)")
+                return
             self._start_text_drag(name, event)
             return
         y_col, legend = self.legend_at(event.x, event.y)
@@ -29200,6 +32183,9 @@ class PlotWindow(tk.Toplevel):
             self.select_object("legend", y_col)
             self.announce_selection()
             self.draw()
+            if self.is_object_locked("legend", y_col):
+                self.flash(f"Legend is locked ({ACCEL_NAME}+L or Lock button to unlock)")
+                return
             self._start_legend_drag(y_col, event)
             return
         column = self.bar_label_at(event.x, event.y)
@@ -30086,15 +33072,26 @@ class PlotWindow(tk.Toplevel):
             self, self, on_close=lambda _d: self._dialogs.pop("title", None)))
 
     def edit_title(self):
+        pending_style = {}
+
+        def apply_style(info):
+            pending_style.clear()
+            pending_style.update(info or {})
+
         def apply(text, size, color, distance):
             self.fonts["title"] = size
             self.fonts["title_color"] = color
+            if "weight" in pending_style:
+                self.fonts["title_weight"] = normalize_weight(pending_style["weight"])
+            if "style" in pending_style:
+                self.fonts["title_style"] = normalize_fontstyle(pending_style["style"])
+            if "align" in pending_style:
+                self.fonts["title_align"] = normalize_align(pending_style["align"], "center")
             if distance is not None:
                 self.fonts["title_pad"] = distance
-            self.ax.set_title(text, fontsize=size, color=color,
-                              pad=self.page_points(self.fonts["title_pad"]))
-            self.ax.title.set_picker(True)
+            self.apply_title_artist(text)
             self.apply_text_offset("title")   # set_title resets the placement
+            self.refresh_window_title()
             self.draw()
 
         return self._show_dialog("title-text", lambda: TextStyleDialog(
@@ -30103,15 +33100,32 @@ class PlotWindow(tk.Toplevel):
             distance=self.fonts["title_pad"],
             distance_label="Distance from the axes [px]:",
             hint="The distance is measured from the top of the plot area.",
+            weight=self.fonts.get("title_weight", "normal"),
+            fontstyle=self.fonts.get("title_style", "normal"),
+            align=self.fonts.get("title_align", "center"),
+            on_style=apply_style,
             on_close=lambda _d: self._dialogs.pop("title-text", None),
             source=lambda: (self.ax.get_title(), self.fonts["title"],
                             self.fonts["title_color"],
-                            self.fonts["title_pad"])))
+                            self.fonts["title_pad"],
+                            {"weight": self.fonts.get("title_weight", "normal"),
+                             "style": self.fonts.get("title_style", "normal"),
+                             "align": self.fonts.get("title_align", "center")})))
 
     def edit_axis_label(self, which):
+        pending_style = {}
+
+        def apply_style(info):
+            pending_style.clear()
+            pending_style.update(info or {})
+
         def apply(text, size, color, distance):
             cfg = dict(self.axis_cfg[which])
             cfg.update({"label": text, "label_size": size, "label_color": color})
+            if "weight" in pending_style:
+                cfg["label_weight"] = normalize_weight(pending_style["weight"])
+            if "style" in pending_style:
+                cfg["label_style"] = normalize_fontstyle(pending_style["style"])
             if distance is not None:
                 cfg["label_pad"] = distance
             self.apply_axis(which, cfg)
@@ -30125,11 +33139,16 @@ class PlotWindow(tk.Toplevel):
             distance_label="Distance from the axis [px]:",
             hint="The colour and the distance of the numbers are on the\n"
                  "axis tab of the axes properties dialog.",
+            weight=self.axis_cfg[which].get("label_weight", "normal"),
+            fontstyle=self.axis_cfg[which].get("label_style", "normal"),
+            on_style=apply_style,
             on_close=lambda _d: self._dialogs.pop(f"label-{which}", None),
             source=lambda: (self.axis_label(which),
                             self.axis_cfg[which]["label_size"],
                             self.axis_cfg[which]["label_color"],
-                            self.axis_cfg[which]["label_pad"])))
+                            self.axis_cfg[which]["label_pad"],
+                            {"weight": self.axis_cfg[which].get("label_weight", "normal"),
+                             "style": self.axis_cfg[which].get("label_style", "normal")})))
 
     def edit_legend_entry(self, column):
         line = self.series.get(column)
@@ -30207,7 +33226,7 @@ It also answers a few questions on the command line:
 
 ## Version
 
-This is **APlot 1.10.2 (2026-12-09)**.  The number is written in one place
+This is **APlot 1.11.0 (2026-12-11)**.  The number is written in one place
 only, `APP_VERSION` near the top of `aplot.py` (with `APP_VERSION_DATE`
 beside it); the About window, `python3 aplot.py --version`, APlot.app on a
 Mac and every saved `.aplt` file (`application_version` in
@@ -30379,9 +33398,9 @@ Installing them:
   (once) - or in Terminal `xattr -dr com.apple.quarantine
   /Applications/APlot.app`.  "Read me first.txt" in the disk image says
   this, and the Quick Look extensions are in it as an optional `.zip`.
-* **.deb**: `sudo apt install ./aplot_1.10.2_amd64.deb` (a double click
+* **.deb**: `sudo apt install ./aplot_1.11.0_amd64.deb` (a double click
   opens it in the software installer too).  **.rpm**: `sudo dnf install
-  ./aplot-1.10.2-1.x86_64.rpm` (openSUSE: `sudo zypper install
+  ./aplot-1.11.0-1.x86_64.rpm` (openSUSE: `sudo zypper install
   --allow-unsigned-rpm ...`).  APlot is then in the applications menu,
   `aplot` starts it in a terminal, and the graph files have their icon and
   picture; it lives in `/usr/lib/aplot`, and even the thumbnailer runs on
@@ -30445,8 +33464,8 @@ updated with the newest `aplot.py` of the `main` branch, as always.
   the `.rpm` on Fedora and the `.msi` on Windows and tests each, and only
   then publishes the release with every package at once:
 
-        git tag -a v1.10.2 -m "APlot 1.10.2"
-        git push origin v1.10.2
+        git tag -a v1.11.0 -m "APlot 1.11.0"
+        git push origin v1.11.0
 
   (`Actions > Packages > Run workflow` builds and tests everything without
   a release; the packages are then downloads of that run.)  The releases
@@ -34338,6 +37357,7 @@ The numbers follow Semantic Versioning, `MAJOR.MINOR.PATCH` - see
 
 | Version | Date | What changed |
 | --- | --- | --- |
+| 1.11.0 | 2026-12-11 | **Smoother plotting, live auto-update & refreshed toolbar**: added `Cmd/Ctrl+P` (Plot), `Cmd/Ctrl+U` (Update), a sliding `Auto` update switch (ON by default) that refreshes open diagrams live as the sheet changes, shorter label-aware default titles (`Data vs x` / `{y} vs {x}`), and custom icons for `Update` and `Regression`.  **Drag-and-drop, non-destructive multi-file import & row headers**: drop CSV/TXT/DAT/XLSX or `.aplt` files onto the main window or diagram windows; dropping a `.aplt` onto an open graph offers a non-blocking choice (`Open in new window`, `Add to current graph`, or `Replace current graph`, with `Remember my choice` in `Settings > Questions`); `File > Import data` (`Cmd/Ctrl+I`) preserves existing tabs; right-clicking any cell or row number offers `Use Row N as Column Names`.  **Project safety & workspace navigation**: added `File > New graph` (`Cmd/Ctrl+N`), `File > Open Recent` (up to 12 files), an unsaved-changes title-bar indicator (`•`), periodic crash-recovery autosave, meaningful dynamic diagram titles (`Graph N — Title`), a `Window` switcher menu (`F6`), a single-line context-sensitive diagram status bar, and a `?` / `Help > Keyboard shortcuts` cheat sheet.  **Quick-swatch colour picker & scientific colour palettes**: clicking any colour swatch opens a fast popover with active-palette swatches, grayscale & publication colours, recent colours, `#RRGGBB` hex input, and native OS fallback; added 8 built-in palettes (Matplotlib, Okabe-Ito, Nature, Science, Paul Tol Bright/Muted, Viridis, Grayscale) selectable in `Settings > Plot`, `Title and fonts`, and diagram right-click → `Apply colour palette` (single-step `Undo`).  **Diagram formatting row (Row 2), scientific symbols & precision layout**: added a second toolbar row on every diagram with `B` (Bold), `I` (Italic), multi-line `Align` (Left/Center/Right), multi-line `Edit text...`, `Ω Symbols ▾` (full lowercase & uppercase Greek alphabet + math variants, full Latin `A–Z`/`a–z` + accented letters, math/operators, units & Unicode super/subscripts), `x²`/`x₂` mathtext wrappers, quick symbol buttons, an **Align** icon menu (`Align` & `Distribute`), live **Smart Snap Guides** (`Snap`), **Object Locking** (`Lock` / `Cmd/Ctrl+L`), and **Persistent Grouping** (`Cmd/Ctrl+G` / `Shift+Cmd/Ctrl+G`, plus `Shift+click` multi-select).  Right-click preserves existing selections, and top-row diagram tooltips pop up cleanly above their buttons without overlapping zoom controls. |
 | 1.10.2 | 2026-12-09 | **Property windows fit a 1280 x 800 screen**: `Curve properties` of ten of the fifteen plot styles (up to 970 points tall for a surface in space), `Axes properties` and the settings were taller than such a screen, and their buttons were out of reach below its edge.  Now the buttons of every property window stay at its bottom, and what is above them scrolls - with a scroll bar, the wheel and `Tab`, which brings the field it goes to into view - as soon as the whole window would not fit the screen; a window that fits looks as before.  In `Regression` the lists of parameters and of results still give up rows first.  **The opacity of a smooth colour surface**: with `Shading` set to `Smooth (colours blended)`, lowering `Opacity` made only the colour bar paler - a measured 512 x 512 grid (an SHG d-scan trace) stayed as solid as before, because its cells are smaller than a point of the screen and the edges of their smooth triangles, laid over each other, piled the opacity up again.  Such a surface now has the opacity that is set, on the screen, in the saved PNG, PDF and SVG (where matplotlib drew it opaque before; it goes into them as a picture now, which also makes the SVG of such a grid a few hundred kB instead of more than a gigabyte) and in the exported matplotlib program.  **Windows placed right on Linux**: the curve window that takes the place of another one (`Curve properties`, a curve chosen at its top) moved 7 points lower each time under GNOME, and a property window opened beside a diagram was not level with it - APlot took every title bar for 30 points tall, GNOME draws 37.  The title bar is now measured on the screen.  **The axes of a surface in space are named as they are**: `Axes properties` of a `3D Surface` or a `3D Wireframe` showed a `Left Y axis` and a `Right Y axis` page, although such a graph has three axes and no left or right side; its tabs are now `X axis`, `Y axis` and `Z axis` (with `Title and fonts` and `Frame and origin`), the direction box offers `No Y axis`, and the messages and the label window of the Y axis say `Y axis` as well.  **Fixes on macOS**: a script that had a pyplot figure in a Tk window - made and closed before `aplot.Graph` - no longer hangs while the graph is made; `Lowest Z` typed equal to `Highest Z` no longer leaves an empty colour bar behind; a field reached with `Tab` in a list that scrolls is shown whole, not cut by half a row; the manual shows the icon of APlot at its top. |
 | 1.10.1 | 2026-12-08 | **A big colour surface answers at once**: a measured 512 x 512 grid (an SHG d-scan trace, 262 144 points) took a third of a second for every test of what lies under the pointer - at every move of the mouse over the graph, and four or five times for one double click - and its first click another second; the surface is now found by the box of its cells (the same answer, in a hundredth of the time), and `Curve properties` opens in under half a second.  **Typing in `Curve properties` keeps up**: every key of the legend text drew the surface again eight times (once for every group of settings the window sends, changed or not) and then the whole diagram; a setting that did not change is not drawn again any more, and the legend text, the label of the colour bar and `Lowest Z` / `Highest Z` are drawn when the typing pauses, so the field shows every key at once.  **A colour bar begins and ends on a major tick**: an end of the colour scale that follows the data is rounded out to the next tick, as the range of an axis is (`0` ... `25000` instead of `-65` ... `20254`), on a step of 1, 2, 2.5 or 5 that the bar keeps for its ticks; on a logarithmic scale it goes to the next power of ten.  The fields of the `Colour bar` window show these ends.  **A logarithmic colour bar keeps its minor ticks**: with `Lowest Z` typed one decade lower (1e-5 instead of the 2e-5 of the data) matplotlib wrote only every other power and dropped the minor ticks altogether; up to ten decades every power is now written, with the eight minor ticks between, whatever range is typed - in the diagram and in the exported matplotlib program.  **The colour of the label of a colour bar** is chosen in the `Colour bar` window (`Label colour`) and in `Curve properties` beside `Colour bar label`; the two windows show the same colour, it is saved with the graph and written into the exported program.  **A script may draw with `matplotlib.pyplot` before `aplot.Graph`**: importing `aplot` chose the Tk backend of matplotlib for the whole script, so a script that had asked for `Agg` drew its pyplot figures in Tk windows of their own after all, and the hidden drawing session of `Graph` - started after one of those had been made and closed - never finished starting and the script hung.  APlot draws its diagrams without pyplot and now chooses the backend only when it runs as the program itself: a script keeps the backend it chose, and the order of its pyplot and APlot figures no longer matters.  A pyplot figure still open in a Tk window when `Graph` starts is named in the error, with how to close it.  **Markers are no longer cut by the frame**: rounded out to the ticks, the automatic range often ended exactly on the first or the last point, and the frame cut its marker in half (in a corner, to a quarter).  The range now takes in the markers as they are drawn, whatever their size: such an end moves out to the next tick (points 0 ... 10 give -2 ... 12), on a logarithmic axis to the next power.  A curve without markers, points clear of the ends and a range typed in are left as they were. |
 | 1.10.0 | 2026-11-30 | **Sorting the rows with two buttons**: in the first row of the toolbar, after the column tools, `Sort increasing` (an arrow down beside `1` over `9`) and `Sort decreasing` (`9` over `1`) put the rows in order - also in the right click menu of a cell.  One cell selected sorts the whole sheet by the X column; a block of several rows sorts only those rows, by the column of the block (whole rows: by X).  Whole rows move, so X keeps its Y values; numbers come first, then words, and empty cells stay at the bottom both ways.  Formulas, left out values and colours go with their rows, and the references of the formulas follow the values they read (`=A3*2` moved to row 5 becomes `=A5*2`).  One `Undo` step takes a sort back.  **`Sort Ascending / Descending` of a column heading fixed**: a column with many words or empty cells put the empty rows at the top, the formulas kept reading their old rows, and a sort took two `Undo` steps; it now sorts as the buttons do.  **The paint bucket and the `#` button changed places**: the bucket stands under `Add row`, the `#` button right of it. |
@@ -34388,6 +37408,63 @@ The numbers follow Semantic Versioning, `MAJOR.MINOR.PATCH` - see
 | 1.1.1 | 2026-10-03 | The property windows open fully on the screen - they were measured before they were complete and could stick out past the right edge or behind the Dock; diagram windows are fitted to the screen as well; new setting `Text size of the windows`, 85 % on a Mac. |
 | 1.1.0 | 2026-10-03 | The black fill square pulled past the last row (or the last column) adds new rows (columns) for as long as the button is held, and scrolls faster the further past the edge it is; a new sheet has 1000 rows (a settings file still holding the old 40 is brought up to 1000 once). |
 | 1.0.0 | 2026-10-01 | The first numbered version: the spreadsheet with its sheets, formulas and fits, the diagrams with every property window, drawings, arrows and pictures, the `.aplt` container with its pictures and the previews of macOS and Linux. |
+"""
+
+
+def shortcuts_text():
+    """Organized keyboard shortcuts & diagram interaction quick reference."""
+    m = ACCEL_NAME
+    return f"""{APP_NAME} — Keyboard Shortcuts & Quick Tips
+==================================================
+
+Files & Projects
+  {m}+N              New empty graph
+  {m}+O              Open graph (.aplt)
+  {m}+S              Save graph (.aplt)
+  {m}+I              Import data (CSV, TXT, DAT, XLSX — multi-file supported)
+  Shift+{m}+S        Export data (CSV, TXT, DAT, XLSX)
+  {m}+E              Export figure (PNG, PDF, SVG, ...)
+  Shift+{m}+E        Export as standalone Matplotlib script
+  {m}+Q              Quit {APP_NAME}
+
+Plotting & Windows
+  {m}+P              Open a new diagram (current style)
+  {m}+U              Update open diagrams (keep style)
+  {m}+R              Open Regression / curve fitting
+  F6                 Switch between Spreadsheet and open Diagrams
+
+Editing (Spreadsheet & Diagrams)
+  {m}+Z              Undo
+  Shift+{m}+Z        Redo
+  {m}+X / C / V      Cut / Copy / Paste (in a diagram with nothing selected, {m}+C copies the whole figure)
+  {m}+D              Duplicate selected cells or diagram object
+  Delete / Backspace Clear selected cells or remove selected diagram object
+  F9                 Draw new random numbers for RAND() / RANDN() formulas
+
+Spreadsheet Navigation
+  Arrow keys         Move cell cursor (Shift+arrows extends selection)
+  Tab / Shift+Tab    Move right / left (wraps across rows)
+  Enter / F2         Edit active cell (Shift+Enter moves up)
+  {m}+A              Select whole table
+  Shift+Space        Select whole row(s)
+  {m}+Space          Select whole column(s)
+  Right-click row #  Use Row N as Column Names, Insert/Delete rows
+
+Diagram Direct Manipulation
+  One click          Select title, axis label, legend, note, shape, arrow, colour bar, or axis line
+  Slow second click  Edit title, axis label, legend, note, or colour bar label in place
+  Double-click       Open properties (curve, legend, axis, title, frame, shape, arrow, colour bar)
+  Drag curve/axis    Move the whole graph on the page
+  Drag background    Marquee-select multiple objects (Shift+click toggles an object)
+  {m}+G / Shift+{m}+G Group / Ungroup selected objects persistently
+  {m}+L              Lock / Unlock selected object(s) against accidental moves
+  Align ▾ / Snap     Align & Distribute objects; toggle live smart snap guides
+  Arrow keys         Move selected object(s) by 1 px (Shift+arrows: 10 px)
+  Shift while drag   Snap arrows/lines to 45 deg; preserve aspect ratio on shapes/pictures
+  Wheel / {m}+wheel  Scroll page / Zoom smoothly around pointer ({m}+0: 100% true size)
+  Middle-button drag Pan the page on the desk
+  Right-click paper  Resize graph, Copy/Paste graph style, Paste object/picture
+  Esc                Cancel active drawing tool or clear group selection
 """
 
 
@@ -34448,6 +37525,8 @@ class App:
                  check_updates=False, hidden=False):
         self.root = root
         self.settings = config or Config()
+        ColorSwatch._default_palette = resolve_palette_name(
+            self.settings.get("plot", "palette"))
         # a script draws with the program but shows no window (`Graph`)
         self.hidden = bool(hidden)
         # looking for a new version: only the program itself does it (see
@@ -34470,13 +37549,22 @@ class App:
         # every change worth taking back again, newest last
         self.undo = UndoStack()
         self._edit_menus = []           # the Edit menus of every window
+        self._recent_menus = []         # the Open Recent submenus of every window
+        self._window_menus = []         # the Window switcher menus of every window
         self._help_window = None
+        self._shortcuts_window = None
         # the .aplt file this graph belongs to, and how it looked when it was
         # last written: everything else is "edited but not saved"
         self.project_path = None
+        self._base_title = f"{APP_NAME} - Data Visualizer"
+        self._dirty = False
         self._saved_signature = None
         self._just_saved = False        # the last question ended in a save
         self._was_saved = False         # ... or nothing had been edited at all
+        # debounced automatic refresh when the `Auto` toggle beside Update is on
+        self._auto_update_job = None
+        self._auto_update_tabs = set()
+        self._autosave_job = None
 
         self._build_toolbar()
         
@@ -34526,9 +37614,21 @@ class App:
                 pass
         # ...and a key that lands nowhere is handed to the sheet
         self.root.bind("<Key>", self._stray_key, add="+")
+        # dropping .aplt projects or tabular data files onto the main window
+        self._last_drop = ("", 0.0)
+        self.drop_ready = False
+        if not self.hidden:
+            self.drop_ready = enable_file_drop(self.root, self._on_file_drop)
+            for table in self.tables:
+                self._enable_table_drop(table)
         self._saved_signature = self.project_signature()
+        self._set_dirty_title(False)
+        if not self.hidden:
+            self._schedule_autosave()
         self.root.after_idle(self._focus)
         if check_updates:
+            # offer to restore unsaved work if a previous session crashed
+            self.root.after(250, self.check_recovery)
             # the first start of a plain aplot.py offers, once, to install
             # it - for this user or for every user, on a Mac and on Linux
             # alike (on a Mac that also gives it its own name in the Dock)
@@ -34615,12 +37715,16 @@ class App:
                 window.source_tab = int(where) + 1
         self.tables.insert(last, table)
         table._undo_document = None     # filled in as soon as it has data
+        if not self.hidden and getattr(self, "drop_ready", False):
+            self._enable_table_drop(table)
         if hasattr(self, "plus_frame") and str(self.plus_frame) in self.notebook.tabs():
             end = self.notebook.index(self.plus_frame)
             self.notebook.insert(min(last, end), frame, text=name)
         else:
             self.notebook.insert(min(last, len(self.notebook.tabs())),
                                  frame, text=name)
+        if blank:
+            table._undo_document = self.tab_document(last)
         return table
 
     def tab_names(self):
@@ -34725,14 +37829,13 @@ class App:
         return True
 
     def _plot_with_previous_changed(self):
-        """Ticking it only says what the next drawing will look like.
-
-        The diagrams that are open are deliberately left as they are: the
-        box decides what `Update` will send them and what `Plot` will put
-        into a new window, and nothing is redrawn until one of those two
-        buttons is pressed.
+        """Ticking it only says what the next drawing will look like - unless
+        `Auto` beside `Update` is switched on, in which case the open diagrams
+        follow automatically without stealing focus.
         """
         self._follow_active_tab()
+        self._mark_dirty(True)
+        self.schedule_auto_update(tabs=None)
         return True
 
     def _tabs_changed(self):
@@ -34849,6 +37952,8 @@ class App:
                                                    front=step["front"])))
             self.refresh_edit_menus()
         self._tabs_changed()
+        self._mark_dirty(True)
+        self.schedule_auto_update(tabs=None)
         self.root.after_idle(self.focus_sheet)
         return True
 
@@ -34890,6 +37995,7 @@ class App:
         finally:
             self.undo.release()
         table._undo_document = self.tab_document(place)
+        self._mark_dirty(True)
         self.root.after_idle(self.focus_sheet)
         return table
 
@@ -34926,6 +38032,8 @@ class App:
                      and old in window.series]
             self.move_curves(window, moves)
         self.refresh_windows(idx)
+        self.refresh_plot_titles()
+        self._mark_dirty(True)
         return name
 
     def curve_names(self, chain):
@@ -35143,6 +38251,8 @@ class App:
             
             if self.active_tab_index >= len(self.tables):
                 self.notebook.select(len(self.tables) - 1)
+            self._mark_dirty(True)
+            self.schedule_auto_update(tabs=None)
 
     def _focus(self):
         self.root.lift()
@@ -35321,12 +38431,23 @@ class App:
         )
         self.plot_split_btn.pack(side="left")
         
-        btn_update = ttk.Button(bar, text="Update", style=TOOLBAR_STYLE,
+        btn_update = ttk.Button(bar, text="", width=0, style=TOOLBAR_STYLE,
                                 command=self.update_plot)
-        self.as_tall_as_icons(btn_update)
+        if self._set_tool_icon(btn_update, "update", "Update") is None:
+            self.as_tall_as_icons(btn_update)
         self.update_btn = btn_update
         btn_update.pack(side="left", padx=(6, 0))
-        Tooltip(btn_update, "Update open plots")
+        Tooltip(btn_update, f"Update open diagrams ({ACCEL_NAME}+U)")
+
+        self.auto_update_var = tk.BooleanVar(
+            value=bool(self.settings.get("plot", "auto_update")))
+        self.auto_update_cb = ToggleSwitch(
+            bar, text="Auto", variable=self.auto_update_var,
+            command=self._auto_update_toggled)
+        self.auto_update_cb.pack(side="left", padx=(6, 0))
+        Tooltip(self.auto_update_cb,
+                "Automatically update open diagrams when the sheet or axis "
+                "ticks change")
         
         ttk.Separator(bar, orient="vertical").pack(side="left", fill="y", padx=8)
         
@@ -35405,27 +38526,31 @@ class App:
         btn_settings.pack(side="right")
         Tooltip(btn_settings, "Settings")
 
-        # ---- the second row, under the Plot and Update buttons ----------
+        # ---- the second row, under the first toolbar row ----------------
         second = ttk.Frame(self.root, padding=(10, 0, 10, 8))
         second.pack(fill="x")
         self.second_bar = second
 
-        self.regression_btn = ttk.Button(second, text="Regression",
-                                         style=TOOLBAR_STYLE,
-                                         command=self.open_regression)
-        self.as_tall_as_icons(self.regression_btn)
-        self.regression_btn.pack(side="left")
-        Tooltip(self.regression_btn,
-                "Fit a curve to the data of this sheet (Cmd/Ctrl+R)")
-
-        # the same check button on every sheet: on the first one there is
-        # nothing before it, so it is there but cannot be ticked
+        # the same check button on every sheet: sits flush at the left,
+        # under the Plot button; on the first sheet there is nothing before
+        # it, so it is there but cannot be ticked
         self.plot_with_previous_cb = ttk.Checkbutton(
             second, text="Plot with previous tab",
             command=self._plot_with_previous_changed)
-        self.plot_with_previous_cb.pack(side="left", padx=(12, 0))
+        self.plot_with_previous_cb.pack(side="left")
         Tooltip(self.plot_with_previous_cb,
                 "Draw this sheet and the one before it in the same diagram")
+
+        # Regression icon button stands right after "Plot with previous tab"
+        self.regression_btn = ttk.Button(second, text="", width=0,
+                                         style=TOOLBAR_STYLE,
+                                         command=self.open_regression)
+        if self._set_tool_icon(self.regression_btn, "regression",
+                               "Regression") is None:
+            self.as_tall_as_icons(self.regression_btn)
+        self.regression_btn.pack(side="left", padx=(10, 0))
+        Tooltip(self.regression_btn,
+                f"Regression: fit a curve to the data of this sheet ({ACCEL_NAME}+R)")
 
         # the # button: among the tools of the sheet, right of the paint
         # bucket - it leaves the selected values out of the diagrams and
@@ -35449,7 +38574,7 @@ class App:
         self.paint_btn.tooltip = Tooltip(self.paint_btn, "")
         self._show_cell_color()
         for widget in (self.add_row_btn, self.plot_with_previous_cb,
-                       self.regression_btn):
+                       self.regression_btn, self.second_bar):
             widget.bind("<Configure>", lambda _e: self._place_exclude_button(),
                         add="+")
         self._place_exclude_button()
@@ -35457,7 +38582,7 @@ class App:
 
     def _place_exclude_button(self):
         """The paint bucket stands under the add-row button (never over the
-        check button beside it), and the # button right beside it.
+        regression button beside it), and the # button right beside it.
         Returns where the bucket stands."""
         paint = getattr(self, "paint_btn", None)
         button = getattr(self, "exclude_btn", None)
@@ -35467,7 +38592,7 @@ class App:
             # measured on the screen: the two bars need not begin alike
             x = int(self.add_row_btn.winfo_rootx()
                     - self.second_bar.winfo_rootx())
-            beside = self.plot_with_previous_cb
+            beside = self.regression_btn
             if beside.winfo_ismapped():
                 x = max(x, beside.winfo_x() + beside.winfo_width() + 12)
             paint.place(x=x, y=0, bordermode="outside")
@@ -35577,10 +38702,17 @@ class App:
             note = ("Select the values to leave out first (the # button "
                     "works on the selected cells)")
         elif done == "excluded":
-            note = ("Values excluded: not plotted, not analyzed - press "
-                    "Update to redraw; # again takes them back")
+            if self.auto_update_enabled() and self.open_windows():
+                note = ("Values excluded: not plotted, not analyzed - "
+                        "diagrams update automatically; # again takes them back")
+            else:
+                note = ("Values excluded: not plotted, not analyzed - press "
+                        "Update to redraw; # again takes them back")
         else:
-            note = "Values included again - press Update to redraw"
+            if self.auto_update_enabled() and self.open_windows():
+                note = "Values included again - diagrams update automatically"
+            else:
+                note = "Values included again - press Update to redraw"
         label = getattr(table, "status_label", None)
         if label is not None:
             try:
@@ -35696,9 +38828,18 @@ class App:
 
         alt = "Opt" if sys.platform == "darwin" else "Alt"
         file_menu = tk.Menu(menubar, tearoff=0)
+        file_menu.add_command(label="New graph",
+                              accelerator=f"{ACCEL_NAME}+N",
+                              command=self.new_graph)
         file_menu.add_command(label=f"Open graph ({PROJECT_SUFFIX})",
                               accelerator=f"{ACCEL_NAME}+O",
                               command=self.open_graph)
+        recent_menu = tk.Menu(file_menu, tearoff=0)
+        file_menu.add_cascade(label="Open Recent", menu=recent_menu)
+        self._recent_menus = [one for one in getattr(self, "_recent_menus", [])
+                              if one.winfo_exists()]
+        self._recent_menus.append(recent_menu)
+        self.refresh_recent_menus()
         file_menu.add_command(label=f"Save graph ({PROJECT_SUFFIX})",
                               accelerator=f"{ACCEL_NAME}+S",
                               command=self.save_graph)
@@ -35758,8 +38899,11 @@ class App:
         self.refresh_edit_menus()
 
         plot_menu = tk.Menu(menubar, tearoff=0)
-        plot_menu.add_command(label="Open diagram", command=self.open_plot)
+        plot_menu.add_command(label="Open diagram",
+                              accelerator=f"{ACCEL_NAME}+P",
+                              command=self.open_plot)
         plot_menu.add_command(label="Update diagram (keep style)",
+                              accelerator=f"{ACCEL_NAME}+U",
                               command=self.update_plot)
         plot_menu.add_separator()
         plot_menu.add_command(label="Regression...",
@@ -35801,8 +38945,16 @@ class App:
                                   command=plot.close_window)
         menubar.add_cascade(label="Plot", menu=plot_menu)
 
+        window_menu = tk.Menu(menubar, tearoff=0)
+        menubar.add_cascade(label="Window", menu=window_menu)
+        self._window_menus = [one for one in getattr(self, "_window_menus", [])
+                              if one.winfo_exists()]
+        self._window_menus.append(window_menu)
+        self.refresh_window_menus()
+
         help_menu = tk.Menu(menubar, tearoff=0, name="help")
         help_menu.add_command(label="Documentation", command=self.show_documentation)
+        help_menu.add_command(label="Keyboard shortcuts", command=self.show_shortcuts)
         help_menu.add_command(label="Version history",
                               command=self.show_version_history)
         help_menu.add_command(label="Check for updates...",
@@ -35826,6 +38978,121 @@ class App:
             return self._help_window
         self._help_window = HelpWindow(self.root, load_documentation())
         return self._help_window
+
+    def show_shortcuts(self):
+        """Help > Keyboard shortcuts (or the `?` button on a diagram)."""
+        win = getattr(self, "_shortcuts_window", None)
+        if win is not None and win.winfo_exists():
+            win.lift()
+            win.focus_force()
+            return win
+        self._shortcuts_window = HelpWindow(
+            self.root, shortcuts_text(),
+            title=f"{APP_NAME} keyboard shortcuts")
+        return self._shortcuts_window
+
+    # -- Window menu & window switching ------------------------------------
+    def show_spreadsheet(self):
+        """Bring the spreadsheet window to the front and focus the active sheet."""
+        try:
+            self.root.deiconify()
+            self.root.lift()
+            self.root.focus_force()
+        except tk.TclError:
+            pass
+        self.focus_sheet(force=True)
+        return self.root
+
+    def focus_diagram(self, window):
+        """Bring one diagram window to the front and give it the keyboard."""
+        if window is None or not window.winfo_exists():
+            self.refresh_window_menus()
+            return None
+        try:
+            window.deiconify()
+            window.lift()
+            window.take_keyboard()
+        except tk.TclError:
+            pass
+        return window
+
+    def bring_all_diagrams(self):
+        """Lift every open diagram window above other windows."""
+        windows = self.open_windows()
+        recent = self.recent_plot()
+        for one in windows:
+            if one is not recent:
+                try:
+                    one.deiconify()
+                    one.lift()
+                except tk.TclError:
+                    pass
+        if recent is not None:
+            self.focus_diagram(recent)
+        return len(windows)
+
+    def switch_window(self, current=None):
+        """F6: cycle between the Spreadsheet window and open Diagram windows."""
+        cycle = [self.root] + self.open_windows()
+        if len(cycle) < 2:
+            return None
+        active = current if current in cycle else None
+        if active is None:
+            try:
+                focused = self.root.focus_displayof()
+                top = focused.winfo_toplevel() if focused is not None else None
+                if top in cycle:
+                    active = top
+            except (tk.TclError, KeyError, AttributeError):
+                active = None
+        nxt = cycle[(cycle.index(active) + 1) % len(cycle)] if active in cycle else cycle[1]
+        if nxt is self.root:
+            return self.show_spreadsheet()
+        return self.focus_diagram(nxt)
+
+    def refresh_plot_titles(self):
+        """Keep every diagram's title bar and Window menu entries in sync."""
+        for window in self.open_windows():
+            try:
+                window.title(window.window_label())
+            except tk.TclError:
+                pass
+        self.refresh_window_menus()
+
+    def refresh_window_menus(self):
+        """Rebuild every open window's Window switcher menu."""
+        windows = self.open_windows()
+        alive = []
+        for menu in getattr(self, "_window_menus", []):
+            try:
+                if not menu.winfo_exists():
+                    continue
+                menu.delete(0, "end")
+                menu.add_command(label="Spreadsheet",
+                                 command=self.show_spreadsheet)
+                menu.add_separator()
+                if not windows:
+                    menu.add_command(label="(No open diagrams)",
+                                     state="disabled")
+                else:
+                    for idx, win in enumerate(windows, 1):
+                        label = win.window_label()
+                        menu.add_command(
+                            label=f"{idx}. {label}",
+                            command=lambda w=win: self.focus_diagram(w))
+                menu.add_separator()
+                menu.add_command(
+                    label="Switch Window", accelerator="F6",
+                    state=("normal" if windows else "disabled"),
+                    command=self.switch_window)
+                menu.add_command(
+                    label="Bring All Diagrams to Front",
+                    state=("normal" if windows else "disabled"),
+                    command=self.bring_all_diagrams)
+                alive.append(menu)
+            except tk.TclError:
+                continue
+        self._window_menus = alive
 
     def show_version_history(self):
         """Help > Version history: what changed in each version."""
@@ -36208,9 +39475,18 @@ class App:
 
     def _settings_saved(self):
         scale_interface_fonts(self.root, self.settings.get("window", "ui_scale"))
+        ColorSwatch._default_palette = resolve_palette_name(
+            self.settings.get("plot", "palette"))
         for table in self.tables:
             table.apply_config()
         self.apply_font_setting()
+        if hasattr(self, "auto_update_var"):
+            enabled = bool(self.settings.get("plot", "auto_update"))
+            self.auto_update_var.set(enabled)
+            if enabled:
+                self.schedule_auto_update(tabs=None, delay=0)
+            else:
+                self._cancel_auto_update()
         self.root.geometry(f"{self.settings.get('window', 'main_width')}x"
                            f"{self.settings.get('window', 'main_height')}")
         messagebox.showinfo(
@@ -36242,87 +39518,353 @@ class App:
             return None
         return name
 
-    # -- file I/O ----------------------------------------------------------
-    def load_csv(self, path=None):
-        """Open a csv / txt / dat / xlsx file; the separator is detected by default."""
-        if path is None:
-            path = filedialog.askopenfilename(filetypes=DATA_PATTERNS)
-        if not path:
-            return None
-            
-        if str(path).lower().endswith(".xlsx"):
+    # -- file I/O & drag-and-drop ------------------------------------------
+    def _enable_table_drop(self, table):
+        """Also accept dropped files directly over the sheet's table widget."""
+        tree = getattr(table, "tree", None)
+        if tree is not None:
+            enable_file_drop(tree, self._on_file_drop)
+
+    def _on_file_drop(self, data, _root_x=None, _root_y=None):
+        """Files dropped from the Finder / file manager onto the main window.
+
+        Always defers actual file opening/dialogs via `after(40, ...)` so
+        tkdnd's `<<Drop>>` callback returns immediately to the OS drag
+        session (blocking inside `<<Drop>>` deadlocks macOS Cocoa/Finder).
+        """
+        raw = str(data or "").strip()
+        now = time.monotonic()
+        last_raw, last_time = getattr(self, "_last_drop", ("", 0.0))
+        if raw and raw == last_raw and (now - last_time) < 0.25:
+            return False          # guard against duplicate parent/child drop
+        self._last_drop = (raw, now)
+        names = dropped_names(raw)
+        if not names:
+            return False
+        self.root.after(40, lambda files=list(names): self.handle_dropped_files(files))
+        return None
+
+    def _workspace_has_work(self):
+        """True when the current window already has open diagrams or sheet data."""
+        if self.open_windows():
+            return True
+        return any(self._table_has_data(table) for table in self.tables)
+
+    def _apply_drop_project_action(self, graphs, action, remember=False):
+        """Run the chosen action for dropped `.aplt` project file(s)."""
+        if action and remember:
+            self.settings.set("confirm", "drop_project",
+                              name_of(DROP_PROJECT_MODES, action, "Ask every time"))
             try:
-                sheets = pd.read_excel(path, sheet_name=None, engine="openpyxl")
-                if not sheets:
-                    messagebox.showerror("Error", "The Excel file contains no data.")
-                    return None
-                    
-                # Clear all tabs except the first one
-                for table in self.tables[1:]:
-                    self.notebook.forget(table.master)
-                    table.master.destroy()
-                self.tables = [self.tables[0]]
-                
-                # Load each sheet
-                first = True
-                for sheet_name, df in sheets.items():
-                    frame = df.where(df.notna(), "")
-                    if first:
-                        self.notebook.tab(0, text=sheet_name)
-                        self.tables[0].set_dataframe(frame, check_all=True)
-                        first = False
-                    else:
-                        self.add_tab(sheet_name)
-                        self.tables[-1].set_dataframe(frame, check_all=False)
-                
-                self.notebook.select(0)
-                first_frame = next(iter(sheets.values()))
-                info = {"separator": "Excel", "decimal": ".", "bad_lines": 0,
-                        "rows": len(first_frame),
-                        "columns": len(first_frame.columns)}
-                self.set_file_title(path, info)
-                return info
-            except Exception as error:
-                messagebox.showerror("Error", f"Could not read the Excel file: "
-                                              f"{excel_problem(error)}")
-                return None
+                self.settings.save()
+            except OSError:
+                pass
+        if action == "new_window":
+            return all(self.open_in_new_window(one) for one in graphs)
+        if action == "merge":
+            return any(self.merge_project(one) for one in graphs)
+        if action == "replace":
+            replaced = bool(self.open_documents(graphs[0]))
+            if replaced:
+                for extra in graphs[1:]:
+                    self.open_in_new_window(extra)
+            return replaced
+        return False
 
+    def open_in_new_window(self, path):
+        """Launch a separate APlot window for `path`, leaving this graph open."""
+        path = str(path)
+        if getattr(sys, "frozen", False):
+            command = [sys.executable, path]
+        else:
+            command = [sys.executable, os.path.abspath(__file__), path]
+        env = dict(os.environ, **RELAUNCH_ENV)
         try:
-            frame, info = read_table(path,
-                                     separator=self.settings.get("csv", "separator"),
-                                     decimal=self.settings.get("csv", "decimal"))
-        except Exception as error:
-            messagebox.showerror("Error", f"Could not read the file: {error}")
-            return None
+            if sys.platform.startswith("win"):
+                subprocess.Popen(command, close_fds=True, env=env)
+            else:
+                subprocess.Popen(command, start_new_session=True,
+                                 close_fds=True, env=env)
+        except OSError as error:
+            messagebox.showerror(
+                "Error", f"Could not open a new {APP_NAME} window: {error}",
+                parent=self.root)
+            return False
+        self.remember_recent_file(path)
+        self.say(f"Opened '{Path(path).name}' in a new window")
+        return True
+
+    def handle_dropped_files(self, paths):
+        """Open dropped `.aplt` project(s) or import dropped data file(s)."""
+        files = [str(one) for one in paths if os.path.isfile(str(one))]
+        if not files:
+            self.say("Nothing to open in what was dropped")
+            return False
+        try:
+            self.root.deiconify()
+            self.root.lift()
+        except tk.TclError:
+            pass
+        graphs = [one for one in files
+                  if one.lower().endswith(PROJECT_SUFFIX)]
+        if graphs:
+            if not self._workspace_has_work():
+                opened = bool(self.load_project(graphs[0]))
+                for extra in graphs[1:]:
+                    self.open_in_new_window(extra)
+                return opened
+            try:
+                configured = self.settings.get("confirm", "drop_project")
+            except KeyError:
+                configured = "Ask every time"
+            mode = code_of(DROP_PROJECT_MODES, configured, "ask")
+            if mode != "ask":
+                return self._apply_drop_project_action(graphs, mode)
+            # Non-blocking prompt avoids nested wait_window()/grab_set()
+            # deadlocks on macOS after Finder drag-and-drop.
+            existing = getattr(self, "_drop_dialog", None)
+            if existing is not None:
+                try:
+                    if existing.winfo_exists():
+                        existing.destroy()
+                except tk.TclError:
+                    pass
+            def _picked(action, remember):
+                self._drop_dialog = None
+                self._apply_drop_project_action(graphs, action, remember)
+            self._drop_dialog = ask_drop_project_action(
+                self.root, Path(graphs[0]).name, on_choice=_picked)
+            return True
+        data_files = [one for one in files
+                      if not one.lower().endswith(NON_DATA_DROP_SUFFIXES)]
+        if not data_files:
+            self.say("Drop an .aplt graph or a tabular data file (CSV, TXT, DAT, XLSX)")
+            return False
+        return bool(self.import_files(data_files))
+
+    @staticmethod
+    def _table_has_data(table):
+        """True when the sheet contains any non-blank cell or formula."""
+        if table is None:
+            return False
+        if getattr(table, "cell_formulas", None):
+            return True
+        frame = getattr(table, "df", None)
+        if frame is None or frame.empty:
+            return False
+        for col in frame.columns:
+            for val in frame[col]:
+                if val is None:
+                    continue
+                if isinstance(val, float) and math.isnan(val):
+                    continue
+                if isinstance(val, str) and not val.strip():
+                    continue
+                return True
+        return False
+
+    def _import_excel_file(self, path, replace_all=False):
+        """Load every sheet of an Excel workbook without clobbering existing work."""
+        sheets = pd.read_excel(path, sheet_name=None, engine="openpyxl")
+        if not sheets:
+            raise ValueError("the Excel file contains no data")
+        if replace_all:
+            for table in self.tables[1:]:
+                self.notebook.forget(table.master)
+                table.master.destroy()
+            self.tables = [self.tables[0]]
+
+        first_tab_index = None
+        first_sheet = True
+        for sheet_name, df in sheets.items():
+            frame = df.where(df.notna(), "")
+            name = str(sheet_name)
+            if first_sheet and (replace_all or not self._table_has_data(self.table)):
+                target_idx = 0 if replace_all else self.active_tab_index
+                tab_name = name if replace_all else (
+                    name if name not in [t for i, t in enumerate(self.tab_names())
+                                         if i != target_idx]
+                    else self.free_tab_name(name))
+                self.notebook.tab(target_idx, text=tab_name)
+                table = self.tables[target_idx]
+                table.set_dataframe(frame, check_all=True)
+                table._undo_document = self.tab_document(target_idx)
+                first_tab_index = target_idx
+            else:
+                tab_name = self.free_tab_name(name)
+                table = self.add_tab(tab_name)
+                new_idx = len(self.tables) - 1
+                table.set_dataframe(frame, check_all=first_sheet)
+                table._undo_document = self.tab_document(new_idx)
+                if first_tab_index is None:
+                    first_tab_index = new_idx
+            first_sheet = False
+
+        if first_tab_index is not None:
+            self.notebook.select(first_tab_index)
+        first_frame = next(iter(sheets.values()))
+        return {"separator": "Excel", "decimal": ".", "bad_lines": False,
+                "rows": len(first_frame), "columns": len(first_frame.columns),
+                "sheets": len(sheets)}
+
+    def _import_text_file(self, path, replace_current=False):
+        """Load one delimited text file into the active blank tab or a new tab."""
+        frame, info = read_table(path,
+                                 separator=self.settings.get("csv", "separator"),
+                                 decimal=self.settings.get("csv", "decimal"))
         if frame.empty or not len(frame.columns):
-            messagebox.showerror("Error", "The file contains no usable data.")
+            raise ValueError("the file contains no usable data")
+
+        stem_name = Path(path).name
+        if replace_current or not self._table_has_data(self.table):
+            idx = self.active_tab_index
+            table = self.table
+            before = getattr(table, "_undo_document", None) or self.tab_document(idx)
+            had_data = self._table_has_data(table)
+            others = [t for i, t in enumerate(self.tab_names()) if i != idx]
+            tab_name = stem_name if stem_name not in others else self.free_tab_name(stem_name)
+            self.notebook.tab(idx, text=tab_name)
+            table.set_dataframe(frame, check_all=True)
+            after = self.tab_document(idx)
+            table._undo_document = after
+            if had_data and not self.undo.busy() and before != after:
+                self.undo.push(UndoStep("importing data", before, after,
+                                        self.apply_tab_document))
+                self.refresh_edit_menus()
+            return info, idx
+
+        tab_name = self.free_tab_name(stem_name)
+        table = self.add_tab(tab_name)
+        idx = len(self.tables) - 1
+        table.set_dataframe(frame, check_all=True)
+        table._undo_document = self.tab_document(idx)
+        self.notebook.select(idx)
+        return info, idx
+
+    def import_files(self, paths, replace_current=False):
+        """Import one or more data files (CSV, TXT, DAT, TSV, ASC, XLSX).
+
+        When the active sheet is blank, the first file fills it; whenever
+        the active sheet already holds data, imported files open in new tabs
+        so existing work is preserved.  Returns the info dict of the last
+        successfully imported file (or None if nothing was imported).
+        """
+        items = [str(one) for one in (paths or ()) if one]
+        if not items:
             return None
+        last_info = None
+        last_path = None
+        imported = 0
+        bad_files = []
+        failed = []
+        affected_tabs = set()
+        any_excel = False
+        only_blank_workbook = (len(self.tables) == 1
+                               and not self._table_has_data(self.tables[0]))
 
-        self.table.set_dataframe(frame, check_all=True)
-        self.set_file_title(path, info)
-        if info["bad_lines"]:
-            messagebox.showwarning(
-                "Data file",
-                "Some lines had a different number of values and were skipped.")
-        return info
+        for position, path in enumerate(items):
+            if str(path).lower().endswith(".xlsx"):
+                try:
+                    info = self._import_excel_file(
+                        path, replace_all=(position == 0 and replace_current
+                                           and only_blank_workbook))
+                    last_info, last_path = info, path
+                    imported += 1
+                    any_excel = True
+                except Exception as error:
+                    failed.append((Path(path).name, excel_problem(error)))
+                continue
+            try:
+                info, tab_idx = self._import_text_file(
+                    path, replace_current=(position == 0 and replace_current))
+                last_info, last_path = info, path
+                imported += 1
+                affected_tabs.add(tab_idx)
+                if info.get("bad_lines"):
+                    bad_files.append(Path(path).name)
+            except Exception as error:
+                failed.append((Path(path).name, str(error)))
 
-    def set_file_title(self, path, info=None):
+        if imported:
+            for item in items:
+                if os.path.isfile(item) and Path(item).name not in {n for n, _ in failed}:
+                    self.remember_recent_file(item)
+            self._mark_dirty(True)
+            if imported == 1 and last_path is not None:
+                self.set_file_title(
+                    last_path, last_info,
+                    rename_tab=not str(last_path).lower().endswith(".xlsx"))
+            else:
+                self.say(f"Imported {imported} data files")
+            self.schedule_auto_update(
+                tabs=None if any_excel else affected_tabs)
+            self.root.after_idle(self.focus_sheet)
+
+        if failed:
+            if len(failed) == 1:
+                name, reason = failed[0]
+                messagebox.showerror("Error",
+                                     f"Could not read '{name}': {reason}",
+                                     parent=self.root)
+            else:
+                lines = "\n".join(f"• {name}: {reason}"
+                                  for name, reason in failed[:8])
+                if len(failed) > 8:
+                    lines += f"\n... and {len(failed) - 8} more"
+                messagebox.showerror(
+                    "Error",
+                    f"Could not read {len(failed)} file(s):\n\n{lines}",
+                    parent=self.root)
+
+        if bad_files:
+            if len(bad_files) == 1:
+                messagebox.showwarning(
+                    "Data file",
+                    "Some lines had a different number of values and were skipped.",
+                    parent=self.root)
+            else:
+                messagebox.showwarning(
+                    "Data files",
+                    f"Some lines had a different number of values and were "
+                    f"skipped in: {', '.join(bad_files[:6])}.",
+                    parent=self.root)
+
+        return last_info
+
+    def load_csv(self, path=None):
+        """Open one or more csv / txt / dat / xlsx files; separator is auto-detected."""
+        if path is None:
+            paths = filedialog.askopenfilenames(
+                title="Import data", filetypes=DATA_PATTERNS)
+            if not paths:
+                return None
+            return self.import_files(paths, replace_current=False)
+        if isinstance(path, (list, tuple)):
+            return self.import_files(path, replace_current=False)
+        return self.import_files([path], replace_current=False)
+
+    def set_file_title(self, path, info=None, rename_tab=True):
         """Show the file name (and what was detected) in the window title."""
         name = Path(path).name
         if info:
-            self.root.title(f"{APP_NAME} - {name}  "
-                            f"[{info['separator']} separated, "
-                            f"decimal '{info['decimal']}', "
-                            f"{info.get('rows', '?')} rows x "
-                            f"{info.get('columns', '?')} columns]")
+            self._base_title = (
+                f"{APP_NAME} - {name}  "
+                f"[{info['separator']} separated, "
+                f"decimal '{info['decimal']}', "
+                f"{info.get('rows', '?')} rows x "
+                f"{info.get('columns', '?')} columns]")
         else:
-            self.root.title(f"{APP_NAME} - {name}")
-            
-        # Update tab name
-        try:
-            self.notebook.tab(self.active_tab_index, text=name)
-        except tk.TclError:
-            pass
+            self._base_title = f"{APP_NAME} - {name}"
+        self._set_dirty_title(self._dirty)
+
+        if rename_tab:
+            try:
+                others = [t for i, t in enumerate(self.tab_names())
+                          if i != self.active_tab_index]
+                tab_name = name if name not in others else self.free_tab_name(name)
+                self.notebook.tab(self.active_tab_index, text=tab_name)
+            except tk.TclError:
+                pass
 
     def save_csv(self):
         if not any(not tab.df.empty for tab in self.tables):
@@ -36400,20 +39942,275 @@ class App:
     def _remember_saved(self, path=None):
         if path is not None:
             self.project_path = str(path)
+            self.remember_recent_file(path)
         self._saved_signature = self.project_signature()
         self._show_project_title()
+        self._set_dirty_title(False)
+        self._clear_recovery()
 
     def _show_project_title(self):
         """The name of the graph file in the title bar of the main window."""
-        if not self.project_path:
-            return
-        name = Path(self.project_path).name
+        if self.project_path:
+            name = Path(self.project_path).name
+            self._base_title = f"{APP_NAME} - {name}"
+        else:
+            self._base_title = f"{APP_NAME} - Data Visualizer"
+        self._set_dirty_title(self._dirty)
+
+    def _set_dirty_title(self, dirty):
+        """Show or hide the unsaved-changes mark in the window title bar."""
+        self._dirty = bool(dirty)
+        base = getattr(self, "_base_title", f"{APP_NAME} - Data Visualizer")
+        title = f"\u2022 {base}" if self._dirty else base
         try:
-            self.root.title(f"{APP_NAME} - {name}")
+            self.root.title(title)
         except tk.TclError:
             pass
+        if sys.platform == "darwin":
+            try:
+                self.root.wm_attributes("-modified", 1 if self._dirty else 0)
+            except tk.TclError:
+                pass
 
-    # -- opening and saving with the keyboard ------------------------------
+    def _mark_dirty(self, dirty=True):
+        """Mark the graph edited (or recompute after Undo/Redo)."""
+        if self.hidden or self.undo.busy():
+            return
+        if dirty:
+            if not self._dirty:
+                self._set_dirty_title(True)
+        else:
+            self._set_dirty_title(self.is_modified())
+
+    # -- recent files ------------------------------------------------------
+    def recent_files(self):
+        """Recently opened/saved `.aplt` graphs and imported data files."""
+        try:
+            stored = self.settings.get("recent", "files")
+        except KeyError:
+            stored = []
+        if not isinstance(stored, list):
+            return []
+        return [str(one) for one in stored if isinstance(one, str) and one][:RECENT_FILES_MAX]
+
+    def remember_recent_file(self, path):
+        """Record `path` at the top of File > Open Recent."""
+        if self.hidden or not path:
+            return False
+        try:
+            resolved = str(Path(path).resolve())
+        except OSError:
+            resolved = str(path)
+        if not os.path.isfile(resolved):
+            return False
+        try:
+            if Path(resolved).resolve() == self.recovery_path().resolve():
+                return False
+        except OSError:
+            pass
+        norm = (lambda p: p.lower()) if sys.platform in ("darwin", "win32") else (lambda p: p)
+        key = norm(resolved)
+        items = [one for one in self.recent_files() if norm(one) != key]
+        items.insert(0, resolved)
+        self.settings.set("recent", "files", items[:RECENT_FILES_MAX])
+        try:
+            self.settings.save()
+        except OSError:
+            pass
+        self.refresh_recent_menus()
+        return True
+
+    def clear_recent_files(self):
+        """Empty the File > Open Recent list."""
+        self.settings.set("recent", "files", [])
+        try:
+            self.settings.save()
+        except OSError:
+            pass
+        self.refresh_recent_menus()
+        return True
+
+    def open_recent_file(self, path):
+        """Open a graph or import a data file chosen from Open Recent."""
+        if not os.path.isfile(path):
+            norm = (lambda p: p.lower()) if sys.platform in ("darwin", "win32") else (lambda p: p)
+            targets = {norm(str(path))}
+            try:
+                targets.add(norm(str(Path(path).resolve())))
+            except OSError:
+                pass
+            items = [one for one in self.recent_files()
+                     if norm(one) not in targets]
+            self.settings.set("recent", "files", items)
+            try:
+                self.settings.save()
+            except OSError:
+                pass
+            self.refresh_recent_menus()
+            messagebox.showinfo(
+                "Open Recent",
+                f"The file could not be found and was removed from the list:\n"
+                f"{short_path(path)}", parent=self.root)
+            return False
+        if str(path).lower().endswith(PROJECT_SUFFIX):
+            return bool(self.open_documents(path))
+        return bool(self.import_files([path]))
+
+    def refresh_recent_menus(self):
+        """Rebuild every open window's File > Open Recent submenu."""
+        items = self.recent_files()
+        alive = []
+        for menu in getattr(self, "_recent_menus", []):
+            try:
+                if not menu.winfo_exists():
+                    continue
+                menu.delete(0, "end")
+                if not items:
+                    menu.add_command(label="(No recent files)", state="disabled")
+                else:
+                    for idx, path in enumerate(items, 1):
+                        name = Path(path).name
+                        folder = short_path(str(Path(path).parent))
+                        label = f"{idx}. {name}   \u2014   {folder}"
+                        menu.add_command(
+                            label=label,
+                            command=lambda p=path: self.open_recent_file(p))
+                    menu.add_separator()
+                    menu.add_command(label="Clear Recent Files",
+                                     command=self.clear_recent_files)
+                alive.append(menu)
+            except tk.TclError:
+                continue
+        self._recent_menus = alive
+
+    # -- crash-recovery autosave -------------------------------------------
+    def recovery_path(self):
+        """Where periodic crash-recovery snapshots are stored."""
+        return self.settings.path.parent / "recovery" / "autosave.json"
+
+    def _schedule_autosave(self):
+        self._cancel_autosave()
+        if self.hidden:
+            return
+        try:
+            self._autosave_job = self.root.after(
+                AUTOSAVE_INTERVAL_MS, self._autosave_tick)
+        except tk.TclError:
+            self._autosave_job = None
+
+    def _cancel_autosave(self):
+        job = getattr(self, "_autosave_job", None)
+        self._autosave_job = None
+        if job is not None:
+            try:
+                self.root.after_cancel(job)
+            except tk.TclError:
+                pass
+
+    def _autosave_tick(self):
+        self._autosave_job = None
+        if self.hidden:
+            return
+        try:
+            if self._dirty and self.is_modified():
+                self.write_recovery_snapshot()
+        except Exception:
+            pass
+        self._schedule_autosave()
+
+    def write_recovery_snapshot(self):
+        """Write an atomic JSON recovery snapshot of the current graph."""
+        try:
+            target = self.recovery_path()
+            target.parent.mkdir(parents=True, exist_ok=True)
+            payload = {
+                "saved_at": time.time(),
+                "project_path": self.project_path,
+                "document": self.project_document(),
+            }
+            tmp = target.with_suffix(".tmp")
+            with open(tmp, "w", encoding="utf-8") as handle:
+                json.dump(payload, handle, default=json_default)
+            os.replace(tmp, target)
+            return True
+        except Exception:
+            return False
+
+    def _clear_recovery(self):
+        """Remove any leftover recovery snapshot after a save or clean exit."""
+        try:
+            target = self.recovery_path()
+            if target.is_file():
+                target.unlink()
+        except OSError:
+            pass
+
+    def check_recovery(self):
+        """Offer to restore unsaved work left behind by an unexpected exit."""
+        if self.hidden or getattr(self, "_skip_recovery", False):
+            return False
+        target = self.recovery_path()
+        if not target.is_file():
+            return False
+        try:
+            with open(target, "r", encoding="utf-8") as handle:
+                payload = json.load(handle)
+        except (OSError, ValueError):
+            self._clear_recovery()
+            return False
+        document = payload.get("document") if isinstance(payload, dict) else None
+        if not isinstance(document, dict) or document.get("format") != "aplot":
+            self._clear_recovery()
+            return False
+        when = payload.get("saved_at")
+        stamp = (time.strftime("%Y-%m-%d %H:%M", time.localtime(when))
+                 if isinstance(when, (int, float)) else "an earlier session")
+        origin = payload.get("project_path")
+        about = f" ({Path(origin).name})" if origin else ""
+        restore = messagebox.askyesno(
+            "Recover unsaved graph",
+            f"APlot found an unsaved recovery snapshot from {stamp}{about}.\n\n"
+            "Would you like to restore it?",
+            parent=self.root)
+        self._clear_recovery()
+        if not restore:
+            return False
+        ok = self.load_document(document, path=None)
+        if ok:
+            if origin:
+                self.project_path = str(origin)
+                self._show_project_title()
+            self._saved_signature = None      # ensure recovered work prompts to save
+            self._set_dirty_title(True)
+            self.say("Recovered unsaved graph - save it when ready")
+        return bool(ok)
+
+    # -- opening, starting fresh and saving with the keyboard --------------
+    def new_graph(self, *_args):
+        """File > New graph (Cmd/Ctrl+N): start a fresh, empty workbook."""
+        if not self._may_discard("New graph"):
+            return False
+        self._cancel_auto_update()
+        for window in self.open_windows():
+            window.destroy()
+        self.plot_windows = []
+        self.undo.hold()
+        try:
+            self.use_tabs(1)
+            self.notebook.tab(0, text="Data 1")
+            self.tables[0].set_dataframe(self._empty_frame(), check_all=True,
+                                         blank=True)
+            self.notebook.select(0)
+            self._follow_active_tab()
+        finally:
+            self.undo.release()
+        self.project_path = None
+        self._remember_saved(path=None)
+        self.refresh_window_menus()
+        self.forget_undo()
+        self.say("Started a new empty graph")
+        self.root.after_idle(self.focus_sheet)
+        return True
     def open_graph(self, *_args):
         """Cmd/Ctrl+O: open a graph saved before.
 
@@ -36424,27 +40221,36 @@ class App:
         return self.load_project()
 
     def open_documents(self, *paths):
-        """Open a graph handed over from outside: the Finder, the Dock, or
-        the command line.
+        """Open a graph or data file handed over from outside: the Finder,
+        the Dock, drag-and-drop, or the command line.
 
-        The program holds one graph at a time, so the first `.aplt` file of
-        the list is opened.  The file comes from outside the program - the
-        user did not ask for it here - so an edited graph that is open is
-        not replaced without asking first.
+        If an `.aplt` file is present, the first one is opened (asking about
+        unsaved work first).  Otherwise, any tabular data files are imported
+        into the spreadsheet (into new tabs if the active tab already holds
+        data).
         """
-        graphs = [str(one) for one in paths
-                  if str(one).lower().endswith(PROJECT_SUFFIX)
-                  and os.path.isfile(str(one))]
-        if not graphs:
-            return False
-        if not self._may_discard("Open"):
-            return False
-        try:
-            self.root.deiconify()
-            self.root.lift()
-        except tk.TclError:
-            pass
-        return bool(self.load_project(graphs[0]))
+        existing = [str(one) for one in paths if os.path.isfile(str(one))]
+        graphs = [one for one in existing
+                  if one.lower().endswith(PROJECT_SUFFIX)]
+        if graphs:
+            if not self._may_discard("Open"):
+                return False
+            try:
+                self.root.deiconify()
+                self.root.lift()
+            except tk.TclError:
+                pass
+            return bool(self.load_project(graphs[0]))
+        data_files = [one for one in existing
+                      if one.lower().endswith(DATA_SUFFIXES)]
+        if data_files:
+            try:
+                self.root.deiconify()
+                self.root.lift()
+            except tk.TclError:
+                pass
+            return bool(self.import_files(data_files))
+        return False
 
     def save_graph(self, *_args):
         """Cmd/Ctrl+S: save the graph, asking for a name only the first time."""
@@ -36476,6 +40282,9 @@ class App:
         """Leaving the program: never lose an edited graph by accident."""
         if not self._may_discard("Quit"):
             return False
+        self._cancel_auto_update()
+        self._cancel_autosave()
+        self._clear_recovery()
         self.root.destroy()
         return True
 
@@ -36498,10 +40307,14 @@ class App:
         """
         self.plot_windows = [one for one in self.plot_windows
                              if one is not window and one.winfo_exists()]
+        self.refresh_plot_titles()
         if self._just_saved or self._was_saved:
             self._just_saved = False
             self._was_saved = False
             self._saved_signature = self.project_signature()
+            self._set_dirty_title(False)
+        else:
+            self._mark_dirty(False)
         return None
 
     # -- exporting ---------------------------------------------------------
@@ -36628,9 +40441,12 @@ class App:
         # the plain key: only the small letter is bound, so that holding
         # Shift as well reaches the command below and not this one
         commands = {
+            "n": wrap(self.new_graph),
             "o": wrap(self.open_graph),
             "s": wrap(self.save_graph),
             "e": wrap(self.export_figure, plot),
+            "p": wrap(self.open_plot),
+            "u": wrap(self.update_plot),
             "r": wrap(self.open_regression),
             "i": wrap(self.load_csv),
             "z": wrap(self.undo_step),
@@ -36651,6 +40467,8 @@ class App:
         }
         try:                  # F9, as in Excel: the random numbers anew
             window.bind("<F9>", wrap(self.new_random_numbers))
+            window.bind("<F6>", wrap(self.switch_window,
+                                     plot if plot is not None else self.root))
         except tk.TclError:
             pass
         for modifier in COMMAND_MODIFIERS:
@@ -36760,6 +40578,20 @@ class App:
                 return True
         return False
 
+    @staticmethod
+    def _sheet_plot_differs(before, after):
+        """True when a sheet edit changed something diagrams actually read
+        (cell colours, cursor place and column widths are visual marks only)."""
+        if before is None or after is None:
+            return True
+        ignored = ("cell_colors", "cursor", "column_widths")
+        for key in set(before) | set(after):
+            if key in ignored:
+                continue
+            if before.get(key) != after.get(key):
+                return True
+        return False
+
     def _table_changed(self, table):
         """One sheet has changed: remember the step that changed it."""
         if self.undo.busy():
@@ -36776,6 +40608,9 @@ class App:
         self.undo.push(UndoStep("the sheet", before, after,
                                 self.apply_tab_document))
         self.refresh_edit_menus()
+        self._mark_dirty(True)
+        if self._sheet_plot_differs(before, after):
+            self.schedule_auto_update(tabs=index)
         return True
 
     def forget_undo(self, tables=True):
@@ -36797,6 +40632,7 @@ class App:
         self.undo.push(UndoStep(label, before, after,
                                 self.apply_plot_document))
         self.refresh_edit_menus()
+        self._mark_dirty(True)
         return True
 
     # -- the four commands of the Edit menu --------------------------------
@@ -36870,6 +40706,9 @@ class App:
         self.refresh_edit_menus()
         if step is not None:
             self.say(f"{step.label.capitalize()}: {what}")
+            if getattr(step, "restore", None) != self.apply_plot_document:
+                self.schedule_auto_update(tabs=None)
+        self._mark_dirty(False)
         return True
 
     def say(self, message):
@@ -37050,22 +40889,88 @@ class App:
             return False
         return self.load_document(document, path)
 
+    def _populate_tab(self, table, index, tab_data, check_all=False,
+                      allow_glued=True):
+        """Fill one DataTable from a serialized tab entry of a `.aplt` file."""
+        t_cols = tab_data.get("columns") or []
+        t_rows = tab_data.get("rows") or []
+        frame = pd.DataFrame(t_rows, columns=t_cols)
+        frame = frame.where(frame.notna(), "")   # JSON null -> empty cell
+        table.set_dataframe(frame, check_all=check_all)
+
+        self.set_tab_color(index, tab_data.get("color"))
+
+        saved_axes = tab_data.get("axes")
+        if isinstance(saved_axes, dict):
+            for name, code in saved_axes.items():
+                table.set_column_axis(name, code)
+
+        if allow_glued and tab_data.get("plot_with_previous"):
+            table.plot_with_previous_var.set(True)
+        else:
+            table.plot_with_previous_var.set(False)
+
+        raw_formulas = tab_data.get("formulas") or {}
+        loaded_formulas = {}
+        for k, v in raw_formulas.items():
+            try:
+                parts = str(k).split(",")
+                loaded_formulas[(int(parts[0]), int(parts[1]))] = str(v)
+            except (ValueError, IndexError):
+                pass
+        table.cell_formulas = loaded_formulas
+
+        excluded = set()
+        for place in tab_data.get("excluded") or ():
+            try:
+                excluded.add((int(place[0]), int(place[1])))
+            except (TypeError, ValueError, IndexError):
+                pass
+        table.excluded = excluded
+
+        colors = {}
+        for place in tab_data.get("cell_colors") or ():
+            try:
+                color = safe_hex(str(place[2]), None)
+                if color:
+                    colors[(int(place[0]), int(place[1]))] = color
+            except (TypeError, ValueError, IndexError):
+                pass
+        table.cell_colors = colors
+        if excluded or colors:   # their labels, once the table is laid out
+            table.after(60, lambda one=table: one._draw_gridlines(force=True))
+
+        if tab_data.get("random_seed") is not None:
+            try:
+                table.random_seed = int(tab_data["random_seed"])
+            except (TypeError, ValueError):
+                pass
+        widths = tab_data.get("column_widths") or {}
+        if isinstance(widths, dict) and widths:
+            try:
+                table.column_widths = {str(k): int(v)
+                                       for k, v in widths.items()}
+            except (TypeError, ValueError):
+                table.column_widths = {}
+            table.apply_config()
+
     def load_document(self, document, path=None):
         """Show a graph document - the contents of an `.aplt` file - in the
         sheets and the diagrams.  `load_project` reads it from a file; a
         script (`Graph`) hands over one it has made or changed itself."""
+        self._cancel_auto_update()
         self.undo.hold()      # opening a file is not a step to be taken back
 
         tabs_data = document.get("tabs")
         data = document.get("data") or {}
         columns = data.get("columns") or []
         rows = data.get("rows") or []
-        
+
         if not columns and not tabs_data:
             self.undo.release()
             messagebox.showerror("Error", "The file contains no data.")
             return False
-            
+
         # the sheets that are already open are used again instead of being
         # thrown away and built anew: everything that holds on to a table -
         # a diagram, a property window, the regression - keeps working
@@ -37074,66 +40979,10 @@ class App:
                           "formulas": (data.get("formulas") or {})}]
         self.use_tabs(len(tabs_data))
         for i, tab_data in enumerate(tabs_data):
-            table = self.tables[i]
-            t_cols = tab_data.get("columns") or []
-            t_rows = tab_data.get("rows") or []
             self.notebook.tab(i, text=tab_data.get("name", f"Data {i + 1}"))
+            self._populate_tab(self.tables[i], i, tab_data, check_all=(i == 0),
+                               allow_glued=(i > 0))
 
-            frame = pd.DataFrame(t_rows, columns=t_cols)
-            frame = frame.where(frame.notna(), "")   # JSON null -> empty cell
-            table.set_dataframe(frame, check_all=(i == 0))
-
-            self.set_tab_color(i, tab_data.get("color"))
-
-            saved_axes = tab_data.get("axes")
-            if isinstance(saved_axes, dict):
-                for name, code in saved_axes.items():
-                    table.set_column_axis(name, code)
-
-            if tab_data.get("plot_with_previous"):
-                table.plot_with_previous_var.set(True)
-
-            raw_formulas = tab_data.get("formulas") or {}
-            loaded_formulas = {}
-            for k, v in raw_formulas.items():
-                try:
-                    parts = str(k).split(",")
-                    loaded_formulas[(int(parts[0]), int(parts[1]))] = str(v)
-                except (ValueError, IndexError):
-                    pass
-            table.cell_formulas = loaded_formulas
-            excluded = set()
-            for place in tab_data.get("excluded") or ():
-                try:
-                    excluded.add((int(place[0]), int(place[1])))
-                except (TypeError, ValueError, IndexError):
-                    pass
-            table.excluded = excluded
-            colors = {}
-            for place in tab_data.get("cell_colors") or ():
-                try:
-                    color = safe_hex(str(place[2]), None)
-                    if color:
-                        colors[(int(place[0]), int(place[1]))] = color
-                except (TypeError, ValueError, IndexError):
-                    pass
-            table.cell_colors = colors
-            if excluded or colors:   # their labels, once the table is laid out
-                table.after(60, lambda one=table: one._draw_gridlines(force=True))
-            if tab_data.get("random_seed") is not None:
-                try:
-                    table.random_seed = int(tab_data["random_seed"])
-                except (TypeError, ValueError):
-                    pass
-            widths = tab_data.get("column_widths") or {}
-            if isinstance(widths, dict) and widths:
-                try:
-                    table.column_widths = {str(k): int(v)
-                                           for k, v in widths.items()}
-                except (TypeError, ValueError):
-                    table.column_widths = {}
-                table.apply_config()
-            
         self.notebook.select(0)
 
         for window in self.open_windows():   # replace the current diagrams
@@ -37160,10 +41009,88 @@ class App:
             if not self.hidden:          # a script draws without windows
                 window.deiconify()
         self._remember_saved(path)
+        self.refresh_plot_titles()
         self.undo.release()
         self.forget_undo()            # a fresh file, a fresh list of steps
         # a file without a diagram leaves the sheet in front: it may be
         # typed into at once (a diagram that opened keeps the keyboard)
+        self.root.after_idle(self.focus_sheet)
+        return True
+
+    def merge_project(self, path):
+        """Read a `.aplt` file and append its tabs and diagrams into this workspace."""
+        try:
+            document = read_project_document(path)
+        except (OSError, ValueError) as error:
+            messagebox.showerror("Error", f"Could not read the file: {error}",
+                                 parent=self.root)
+            return False
+        if not isinstance(document, dict) or document.get("format") != "aplot":
+            messagebox.showerror(
+                "Error", f"This is not an {APP_NAME} ({PROJECT_SUFFIX}) file.",
+                parent=self.root)
+            return False
+        return self.merge_document(document, path=path)
+
+    def merge_document(self, document, path=None):
+        """Append all sheets and diagrams of `document` beside the existing ones."""
+        tabs_data = document.get("tabs")
+        data = document.get("data") or {}
+        columns = data.get("columns") or []
+        rows = data.get("rows") or []
+        if not columns and not tabs_data:
+            messagebox.showerror("Error", "The file contains no data.",
+                                 parent=self.root)
+            return False
+        if not tabs_data:
+            fallback = Path(path).stem if path else "Imported"
+            tabs_data = [{"name": fallback, "columns": columns, "rows": rows,
+                          "formulas": (data.get("formulas") or {})}]
+
+        offset = len(self.tables)
+        self.undo.hold()
+        try:
+            for i, tab_data in enumerate(tabs_data):
+                raw_name = str(tab_data.get("name") or f"Data {offset + i + 1}")
+                tab_name = self.free_tab_name(raw_name)
+                table = self.add_tab(tab_name)
+                idx = offset + i
+                # never glue the first merged sheet onto the existing last tab
+                self._populate_tab(table, idx, tab_data, check_all=(i == 0),
+                                   allow_glued=(i > 0))
+                table._undo_document = self.tab_document(idx)
+        finally:
+            self.undo.release()
+
+        added_plots = 0
+        for state in document.get("plots") or []:
+            orig = state.get("source_tab", 0)
+            rel = (int(orig) if isinstance(orig, (int, float))
+                   and 0 <= int(orig) < len(tabs_data) else 0)
+            index = offset + rel
+            window = PlotWindow(
+                self.root, self.plot_data(index=index), self.settings, app=self,
+                layout=self.plot_layout(index=index),
+                plot_style=str(state.get("plot_style") or "line_symbol"))
+            if not window.winfo_exists():
+                continue
+            window.withdraw()
+            window.source_tab = index
+            window.apply_state(state)
+            self.plot_windows.append(window)
+            added_plots += 1
+            if not self.hidden:
+                window.deiconify()
+
+        self.notebook.select(offset)
+        self._follow_active_tab()
+        self.refresh_plot_titles()
+        self._mark_dirty(True)
+        if path:
+            self.remember_recent_file(path)
+        label = Path(path).name if path else "graph"
+        self.say(f"Added '{label}' ({len(tabs_data)} tab(s), "
+                 f"{added_plots} diagram(s))")
         self.root.after_idle(self.focus_sheet)
         return True
 
@@ -37191,6 +41118,8 @@ class App:
                        else np.random.randint(low, high, size=rows))
                 for index, name in enumerate(columns)}
         self.table.set_dataframe(pd.DataFrame(data), check_all=True)
+        self._mark_dirty(True)
+        self.schedule_auto_update(tabs=self.active_tab_index)
 
     # -- table operations --------------------------------------------------
     def add_row(self, where=None):
@@ -37684,19 +41613,147 @@ class App:
         if window.winfo_exists():
             window.source_tab = index      # the sheet this diagram draws
             self.plot_windows.append(window)
+            self.refresh_plot_titles()
+            self._mark_dirty(True)
             return window
         return None
 
-    def update_plot(self):
-        """Send the edited data to the open diagrams without touching style."""
+    def auto_update_enabled(self):
+        """True while open diagrams follow edits in the sheets by themselves."""
+        variable = getattr(self, "auto_update_var", None)
+        if variable is None:
+            return False
+        try:
+            return bool(variable.get())
+        except tk.TclError:
+            return False
+
+    def _auto_update_toggled(self):
+        """The `Auto` check button beside `Update` was toggled."""
+        enabled = self.auto_update_enabled()
+        self.settings.set("plot", "auto_update", enabled)
+        try:
+            self.settings.save()
+        except OSError:
+            pass
+        if enabled:
+            self.schedule_auto_update(tabs=None, delay=0)
+        else:
+            self._cancel_auto_update()
+        return enabled
+
+    def _cancel_auto_update(self):
+        """Drop any pending automatic redraw."""
+        job = getattr(self, "_auto_update_job", None)
+        self._auto_update_job = None
+        self._auto_update_tabs = set()
+        if job is not None:
+            try:
+                self.root.after_cancel(job)
+            except tk.TclError:
+                pass
+
+    def schedule_auto_update(self, tabs=None, delay=AUTO_UPDATE_DELAY_MS):
+        """Debounce an automatic refresh of open diagrams.
+
+        `tabs` is a tab index, an iterable of tab indices, or None (refresh
+        every open diagram).  Nothing is scheduled while `Auto` is off, no
+        diagram is open, or APlot runs headless for a script.
+        """
+        if self.hidden or not self.auto_update_enabled():
+            return False
+        if not self.open_windows():
+            return False
+        if tabs is None or self._auto_update_tabs is None:
+            self._auto_update_tabs = None
+        elif isinstance(tabs, int):
+            self._auto_update_tabs.add(int(tabs))
+        else:
+            self._auto_update_tabs.update(int(one) for one in tabs)
+        job = getattr(self, "_auto_update_job", None)
+        if job is not None:
+            try:
+                self.root.after_cancel(job)
+            except tk.TclError:
+                pass
+        wait = max(0, int(delay))
+        try:
+            if wait == 0:
+                self._auto_update_job = self.root.after_idle(
+                    self._run_auto_update)
+            else:
+                self._auto_update_job = self.root.after(
+                    wait, self._run_auto_update)
+        except tk.TclError:
+            self._auto_update_job = None
+            return False
+        return True
+
+    def _run_auto_update(self):
+        """Execute a pending debounced auto-update without stealing focus."""
+        self._auto_update_job = None
+        tabs = self._auto_update_tabs
+        self._auto_update_tabs = set()
+        if self.hidden or not self.auto_update_enabled():
+            return 0
+        return self.update_plot(focus=False, quiet=True, only_tabs=tabs)
+
+    def _window_data_ready(self, window, chain, data):
+        """Quiet check used by auto-update: True when `data` can be drawn in
+        `window` without showing dialogs or misreading an unticked sheet."""
+        if data is None or data.empty or not len(data.columns):
+            return False
+        if not any(PlotWindow.has_numbers(data, name) for name in data.columns):
+            return False
+        if window.plot_style not in ("histogram", "pie") and len(data.columns) < 2:
+            # every Y column was unticked (for example while switching from
+            # y_L to y_R): wait instead of drawing X against row numbers
+            for tab_idx in chain:
+                if not (0 <= tab_idx < len(self.tables)):
+                    continue
+                frame = self.tables[tab_idx].df
+                if any(PlotWindow.has_numbers(frame, name)
+                       for name in list(frame.columns)[1:]):
+                    return False
+        return True
+
+    def update_plot(self, focus=True, quiet=False, only_tabs=None):
+        """Send the edited data to the open diagrams without touching style.
+
+        Manual calls (`focus=True, quiet=False`) behave as always: they commit
+        the open cell editor, open a diagram if none is open yet, lift the
+        diagrams and give the keyboard to the most recent one.  Automatic
+        updates (`focus=False, quiet=True`) refresh only open diagrams whose
+        sheets changed, without popping up dialogs or stealing focus from the
+        spreadsheet.
+        """
+        if not quiet:
+            self._cancel_auto_update()
         windows = self.open_windows()
+        if quiet:
+            if not windows:
+                return 0
+            updated = 0
+            for window in windows:
+                index = self.window_tab(window)
+                chain = self.tab_chain(index)
+                if only_tabs is not None and not any(one in only_tabs
+                                                     for one in chain):
+                    continue
+                data = self.plot_data(index=index)
+                if not self._window_data_ready(window, chain, data):
+                    continue
+                window.update_data(data, layout=self.plot_layout(index=index))
+                updated += 1
+            return updated
+
         styles = {window.plot_style for window in windows}
         # while every open diagram counts its own columns, no Y tick is needed
         if not self._plottable("histogram" if styles == {"histogram"} else None):
-            return
+            return 0
         if not windows:
             self.open_plot()  # nothing to update yet: open the first diagram
-            return
+            return 1 if self.open_windows() else 0
         # every diagram is brought up to date from its own sheet, so a
         # second sheet does not overwrite the diagram of the first one
         for window in windows:
@@ -37708,13 +41765,15 @@ class App:
         # is the one the keys go to.  Before, the diagram stood in front
         # while the keyboard stayed with the sheet behind it, and the arrow
         # keys moved cells there instead of the selected object.
-        recent = self.recent_plot()
-        for window in windows:
-            if window is not recent:
-                window.lift()
-        if recent is not None:
-            recent.lift()
-            recent.take_keyboard()
+        if focus:
+            recent = self.recent_plot()
+            for window in windows:
+                if window is not recent:
+                    window.lift()
+            if recent is not None:
+                recent.lift()
+                recent.take_keyboard()
+        return len(windows)
 
     def recent_plot(self):
         """The diagram window that had the keyboard last (or the newest)."""
@@ -40287,14 +44346,15 @@ def run_command(argv):
 
 
 def startup_graphs(argv):
-    """The `.aplt` files named on the command line (in the order given).
+    """The `.aplt` or data files named on the command line (in the order given).
 
     Anything else is left out - the `-psn_...` number an old macOS hands to
     a program it starts, for one.
     """
+    allowed = (PROJECT_SUFFIX,) + DATA_SUFFIXES
     return [str(one) for one in argv
             if not str(one).startswith("-")
-            and str(one).lower().endswith(PROJECT_SUFFIX)]
+            and str(one).lower().endswith(allowed)]
 
 
 def main(argv=None):
@@ -40321,6 +44381,7 @@ def main(argv=None):
     app = App(root, check_updates=True)
     graphs = startup_graphs(argv)
     if graphs:                    # once the window stands
+        app._skip_recovery = True
         root.after(200, lambda: app.open_documents(*graphs))
     root.mainloop()
     return 0
