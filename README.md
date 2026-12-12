@@ -35,7 +35,7 @@ It also answers a few questions on the command line:
 
 ## Version
 
-This is **APlot 1.12.0 (2026-12-12)**.  The number is written in one place
+This is **APlot 1.12.1 (2026-12-12)**.  The number is written in one place
 only, `APP_VERSION` near the top of `aplot.py` (with `APP_VERSION_DATE`
 beside it); the About window, `python3 aplot.py --version`, APlot.app on a
 Mac and every saved `.aplt` file (`application_version` in
@@ -207,9 +207,9 @@ Installing them:
   (once) - or in Terminal `xattr -dr com.apple.quarantine
   /Applications/APlot.app`.  "Read me first.txt" in the disk image says
   this, and the Quick Look extensions are in it as an optional `.zip`.
-* **.deb**: `sudo apt install ./aplot_1.12.0_amd64.deb` (a double click
+* **.deb**: `sudo apt install ./aplot_1.12.1_amd64.deb` (a double click
   opens it in the software installer too).  **.rpm**: `sudo dnf install
-  ./aplot-1.12.0-1.x86_64.rpm` (openSUSE: `sudo zypper install
+  ./aplot-1.12.1-1.x86_64.rpm` (openSUSE: `sudo zypper install
   --allow-unsigned-rpm ...`).  APlot is then in the applications menu,
   `aplot` starts it in a terminal, and the graph files have their icon and
   picture; it lives in `/usr/lib/aplot`, and even the thumbnailer runs on
@@ -273,8 +273,8 @@ updated with the newest `aplot.py` of the `main` branch, as always.
   the `.rpm` on Fedora and the `.msi` on Windows and tests each, and only
   then publishes the release with every package at once:
 
-        git tag -a v1.12.0 -m "APlot 1.12.0"
-        git push origin v1.12.0
+        git tag -a v1.12.1 -m "APlot 1.12.1"
+        git push origin v1.12.1
 
   (`Actions > Packages > Run workflow` builds and tests everything without
   a release; the packages are then downloads of that run.)  The releases
@@ -1901,17 +1901,21 @@ whatever happens to the window.  The window is only a view of the page:
   moved about: with the **wheel** (`Shift`+wheel sideways), by dragging with
   the **middle button**, or with the scrollbars themselves.
 * **Zooming** changes how large the page is drawn, not what is on it.
-  There are three ways to it, and all three zoom around the **pointer** -
-  the point under it stays under it:
+  There are three ways to it:
   * `Ctrl/Cmd` held while the **wheel** turns, which is also what two
-    fingers sliding on a trackpad send;
-  * the **`-`**, the zoom and the **`+`** at the end of the toolbar, where
-    the zoom also opens a little menu of the usual ones, `Fit the window`
-    and `True size`;
+    fingers sliding on a trackpad send - it zooms around the **pointer**,
+    the point under it stays under it;
+  * the **zoom slider** at the bottom right of the window, left of the
+    `?`, as in an office program: a grey line with **`-`** and **`+`** at
+    its ends and a round knob on it.  Slide the knob to the **right** to
+    zoom in, to the **left** to zoom out (or click on the line); its middle
+    is the true size, 100%, where the knob stops for a moment.  `-` and `+`
+    zoom one step, and the number after them opens a little menu of the
+    usual zooms, `Fit the window` and `True size`;
   * `Ctrl/Cmd`+`+` and `Ctrl/Cmd`+`-` from the keyboard, with `Ctrl/Cmd+0`
     for the true size of the page.
 
-  The zoom starts at 15%, and is written both on the toolbar button and in
+  The zoom starts at 15%, and is written both after the slider and in
   its message line.
 * The zoom is a property of the **view**, so it changes nothing that is
   saved or exported: a picture, a copy on the clipboard and an exported
@@ -2723,12 +2727,14 @@ formatting and symbol insertion:
 
 * **Diagram formatting row (Row 2)**: click any title, axis label, legend, or
   text box (or while editing text in place) and use **`B`** (Bold), **`I`**
-  (Italic), **`Align:`** (Left / Center / Right for multi-line titles and text
-  boxes), **`Edit text...`** (opens the multi-line editor, or creates a new
-  text box), **`Ω Symbols ▾`**, **`x²`**, **`x₂`**, and one-click quick
-  symbols (`±`, `°`, `μ`, `λ`, `Δ`, `α`, `β`, `Ω`).  Clicking **`Ω Symbols ▾`**
+  (Italic), **`U`** (Underline), the three **alignment buttons** (left,
+  centre and right, drawn as lines of text, for multi-line titles and text
+  boxes - the one in force is pressed in), **`Ω Symbols ▾`**, **`x²`**,
+  **`x₂`**, and one-click quick symbols (`±`, `°`, `μ`, `λ`, `Δ`, `α`, `β`, `Ω`).  Clicking **`Ω Symbols ▾`**
   or a quick symbol while nothing is selected creates a new text box right on
-  the diagram ready for typing.
+  the diagram ready for typing.  To change the words of a text, **double
+  click** it (or click it a second time, slowly, to write on the diagram
+  itself - see `Writing a text in place`).
 
 * **`Ω Symbols ▾` palette**: opens a tabbed symbol picker containing:
   * **Greek**: all 24 lowercase (`α`–`ω`) plus math variants (`ς ϑ ϕ ϖ ϱ ϵ`)
@@ -2762,6 +2768,13 @@ formatting and symbol insertion:
   with **Left / Center / Right** multi-line alignment.  All styles are saved
   in `.aplt` files, copied by `Copy graph style`, and emitted in exported
   Matplotlib Python scripts.
+* **Underline (`U`)**: underlines the whole selected title, axis label,
+  legend box or text box - every line of it, turned with the text - and
+  takes the line away again.  Matplotlib itself cannot underline, so APlot
+  draws the line; it is in the pictures and PDFs exported from the window,
+  and saved in `.aplt` files, but an exported Matplotlib Python script
+  leaves it out.  Unlike `B` and `I` it is always the whole text, never a
+  part of it.
 
 ### Precision diagram layout (Align, Distribute, Smart Snap, Lock & Group)
 
@@ -2774,16 +2787,19 @@ precision layout tools for publication-quality annotations and diagrams:
   more objects and choose **Distribute Horizontally / Vertically**.  With a
   single object selected, **Align** aligns it cleanly against the plot axes
   box.  Every alignment or distribution is undone in one **`Undo`** step.
-* **Smart Snap Guides (`Snap`)**: enabled by default on Row 2.  Dragging any
+* **Smart Snap Guides**: always on.  Dragging any
   shape, arrow, text box, legend, title, axis label, or multi-selection
   snaps within 6 pixels to the plot axes edges/centers and other objects'
   edges/centers, displaying crisp dashed magenta guide lines while dragging
   (automatically cleared on release and excluded from exported figures).
-* **Object Locking (`Lock` / `Cmd/Ctrl+L`)**: locks selected object(s)
+  Hold **`Cmd`** (macOS) or **`Ctrl`** while dragging to move an object
+  freely, without snapping; let it go and snapping is back.
+* **Object Locking (padlock button / `Cmd/Ctrl+L`)**: locks selected object(s)
   against accidental dragging, resizing, rotating, arrow-key nudging, or
   deletion (locked items display an amber dashed border in groups and a
-  `🔒 Locked` status hint).  Unlock any object with `Cmd/Ctrl+L`, the Row 2
-  `Locked` button, the right-click menu, or right-click paper → **`Unlock
+  `🔒 Locked` status hint; the padlock of Row 2 is shut and pressed in).
+  Unlock any object with `Cmd/Ctrl+L`, the Row 2 padlock button, the
+  right-click menu, or right-click paper → **`Unlock
   all objects`**.
 * **Persistent Grouping (`Cmd/Ctrl+G` / `Shift+Cmd/Ctrl+G`)**: groups two or
   more selected objects persistently so clicking any member selects and moves

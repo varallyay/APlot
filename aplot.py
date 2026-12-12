@@ -129,7 +129,7 @@ BatchExportDialog        File > Batch export from template...
 
 Version
 -------
-1.12.0 (2026-12-12) - see `APP_VERSION` below and VERSION_HISTORY.md (the
+1.12.1 (2026-12-12) - see `APP_VERSION` below and VERSION_HISTORY.md (the
 same text as VERSION_HISTORY in this file).  Numbers follow Semantic Versioning: MAJOR.MINOR.PATCH.
 
 Developer
@@ -144,6 +144,7 @@ import ast
 import atexit
 import base64
 import copy
+import functools
 import hashlib
 import io
 import json
@@ -282,6 +283,7 @@ from matplotlib.ticker import (AutoLocator, AutoMinorLocator, FixedFormatter,
                                LogFormatterSciNotation, LogLocator,
                                MaxNLocator, MultipleLocator, NullFormatter,
                                NullLocator, ScalarFormatter)
+from matplotlib.path import Path as MPLPath
 from matplotlib.tri import Triangulation
 from matplotlib import transforms as mtransforms
 from matplotlib.transforms import (Affine2D, Bbox, BboxTransformTo,
@@ -341,7 +343,7 @@ APP_WM_CLASS = "Aplot"
 # Each release also gets a line in VERSION_HISTORY (and VERSION_HISTORY.md), the
 # date below, the same number in the description at the top of this file -
 # and, with git, a tag: `git tag -a v1.0.0 -m "APlot 1.0.0"`.
-APP_VERSION = "1.12.0"
+APP_VERSION = "1.12.1"
 APP_VERSION_DATE = "2026-12-12"
 __version__ = APP_VERSION
 # The Quick Look extensions of a Mac (the APlotQuickLook folder) have their
@@ -4735,6 +4737,88 @@ def plain_text(markup):
                    for one in _styled_chars(markup))
 
 
+# -- underlined texts ----------------------------------------------------------
+# matplotlib can neither underline a text nor write \underline in its
+# mathtext, so an underlined title, axis label, legend or text box gets its
+# line drawn here, right after the letters: under every line of the text, as
+# long as that line, turned with the text, in its colour.  Which texts are
+# underlined is asked of the figure (`UNDERLINE_ASKER`, set by the diagram),
+# so a text made again by a refresh stays underlined without more ado.
+UNDERLINE_ASKER = "_aplot_underlined"
+UNDERLINE_DROP = 0.13         # how far under the base line, of the font size
+UNDERLINE_WEIGHT = 0.065      # how thick, of the font size
+
+
+def text_is_underlined(text):
+    """True when the diagram of `text` wants it underlined."""
+    figure = getattr(text, "figure", None)
+    asker = getattr(figure, UNDERLINE_ASKER, None)
+    if asker is None:
+        asker = getattr(getattr(figure, "figure", None), UNDERLINE_ASKER, None)
+    if asker is None:
+        return False
+    try:
+        return bool(asker(text))
+    except Exception:          # a diagram half built or half taken down
+        return False
+
+
+def draw_text_underline(text, renderer):
+    """Draw the underline of `text` - every one of its lines - on `renderer`."""
+    with text._cm_set(text=text._get_wrapped_text()):
+        _box, info, _descent = text._get_layout(renderer)
+        posx = float(text.convert_xunits(text._x))
+        posy = float(text.convert_yunits(text._y))
+        posx, posy = text.get_transform().transform((posx, posy))
+        if not (np.isfinite(posx) and np.isfinite(posy)):
+            return False
+        size = float(renderer.points_to_pixels(text.get_fontsize()))
+        one_point = max(1e-6, float(renderer.points_to_pixels(1.0)))
+        angle = math.radians(float(text.get_rotation()))
+        along = (math.cos(angle), math.sin(angle))
+        drop = UNDERLINE_DROP * size
+        down = (math.sin(angle) * drop, -math.cos(angle) * drop)
+        gc = renderer.new_gc()
+        try:
+            gc.set_foreground(text.get_color())
+            gc.set_alpha(text.get_alpha())
+            gc.set_antialiased(True)
+            gc.set_linewidth(max(0.6, UNDERLINE_WEIGHT * size / one_point))
+            gc.set_capstyle("butt")
+            text._set_gc_clip(gc)
+            drawn = False
+            for line, size_of_line, x, y in info:
+                width = float(size_of_line[0])
+                if not str(line).strip() or width <= 0:
+                    continue
+                x0, y0 = posx + x + down[0], posy + y + down[1]
+                path = MPLPath([(x0, y0), (x0 + along[0] * width,
+                                           y0 + along[1] * width)])
+                renderer.draw_path(gc, path, IdentityTransform())
+                drawn = True
+        finally:
+            gc.restore()
+    return drawn
+
+
+_TEXT_DRAW_PLAIN = Text.draw
+
+
+@functools.wraps(_TEXT_DRAW_PLAIN)
+def _text_draw_underlined(self, renderer):
+    result = _TEXT_DRAW_PLAIN(self, renderer)
+    if (renderer is not None and self.get_visible() and self.get_text()
+            and text_is_underlined(self)):
+        try:
+            draw_text_underline(self, renderer)
+        except Exception:      # the letters are there: never fail for a line
+            pass
+    return result
+
+
+Text.draw = _text_draw_underlined
+
+
 def _plain_letter(ch):
     """A character that B / I can change (not a space, not a formula)."""
     return ch is not None and ch not in UNSTYLABLE and ch != " "
@@ -6815,6 +6899,65 @@ def _paint_align_tool(draw, box):
          0.06, radius=0.07)
     _bar(draw, box, 0.27, 0.56, 0.68, 0.80, ICON_BLUE, ICON_ADD_EDGE,
          0.06, radius=0.07)
+
+
+def _paint_text_align(where):
+    """Four lines of text set to the left, the centre or the right."""
+    def painter(draw, box):
+        width = max(1, int(round(0.10 * box)))
+        for row, length in enumerate((0.80, 0.52, 0.80, 0.52)):
+            y = (0.20 + 0.20 * row) * box
+            if where == "left":
+                x0 = 0.10
+            elif where == "right":
+                x0 = 0.90 - length
+            else:
+                x0 = 0.50 - length / 2.0
+            draw.line([(x0 * box, y), ((x0 + length) * box, y)],
+                      fill=ICON_INK, width=width)
+    return painter
+
+
+def text_align_icon(where, size=18):
+    """Left / center / right alignment icon of the text toolbar (or None)."""
+    return _icon_photo(_paint_text_align(where), int(size))
+
+
+def _paint_padlock(closed):
+    """A padlock: the shackle shut, or swung open to the right."""
+    def painter(draw, box):
+        edge = max(1, int(round(0.09 * box)))
+        body = [0.20 * box, 0.46 * box, 0.80 * box, 0.90 * box]
+        if closed:
+            arc = [0.31 * box, 0.10 * box, 0.69 * box, 0.62 * box]
+            draw.arc(arc, 180, 360, fill=ICON_INK, width=edge)
+            draw.line([(0.31 * box + edge / 2.0, 0.36 * box),
+                       (0.31 * box + edge / 2.0, 0.48 * box)],
+                      fill=ICON_INK, width=edge)
+            draw.line([(0.69 * box - edge / 2.0, 0.36 * box),
+                       (0.69 * box - edge / 2.0, 0.48 * box)],
+                      fill=ICON_INK, width=edge)
+        else:
+            arc = [0.53 * box, 0.04 * box, 0.91 * box, 0.50 * box]
+            draw.arc(arc, 180, 360, fill=ICON_INK, width=edge)
+            draw.line([(0.53 * box + edge / 2.0, 0.27 * box),
+                       (0.53 * box + edge / 2.0, 0.48 * box)],
+                      fill=ICON_INK, width=edge)
+        draw.rounded_rectangle(body, radius=0.08 * box,
+                               fill=ICON_SAND if closed else ICON_MUTED,
+                               outline=ICON_EDGE,
+                               width=max(1, int(round(0.05 * box))))
+        r = 0.055 * box
+        cx, cy = 0.50 * box, 0.64 * box
+        draw.ellipse([cx - r, cy - r, cx + r, cy + r], fill=ICON_EDGE)
+        draw.line([(cx, cy), (cx, 0.78 * box)], fill=ICON_EDGE,
+                  width=max(1, int(round(0.06 * box))))
+    return painter
+
+
+def padlock_icon(closed=True, size=18):
+    """The icon of the Lock button: a shut or an open padlock (or None)."""
+    return _icon_photo(_paint_padlock(bool(closed)), int(size))
 
 
 def align_tool_icon(size=18, master=None):
@@ -19297,6 +19440,188 @@ def mesh_hit(mesh, event):
     return hit, {}
 
 
+class ZoomSlider(tk.Frame):
+    """The zoom of a diagram on its status line, as an office program has it.
+
+    A long grey line with `-` at its left end and `+` at its right one, and
+    a round knob on it: slid to the right it zooms in, to the left out.  The
+    middle of the line is 100 per cent (the knob stops there a moment), the
+    left end `low` and the right end `high`, evenly spread on a logarithmic
+    scale on both halves.  A click on the line puts the knob there, `-` and
+    `+` zoom by one step, and the number after them opens the usual zooms.
+    """
+
+    TRACK = "#a3a8af"          # the line
+    KNOB = "#5f6670"           # the pearl on it
+    KNOB_HOT = "#2f7de1"       # ...under the pointer or held
+    LENGTH = 120               # pixels of the line
+    HEIGHT = 18
+    RADIUS = 6
+    CATCH = 4                  # pixels around the middle that stop at 100%
+
+    def __init__(self, master, *, on_zoom, on_step, on_menu, on_release=None,
+                 low=ZOOM_MIN, high=ZOOM_MAX, background=None):
+        if background is None:
+            try:
+                background = ttk.Style(master).lookup("TFrame", "background")
+            except tk.TclError:
+                background = ""
+        super().__init__(master, background=background or None,
+                         borderwidth=0, highlightthickness=0)
+        self._on_zoom, self._on_step = on_zoom, on_step
+        self._on_release = on_release
+        ink = self.ink = self.theme_ink(master)
+        self.low = max(1e-3, min(float(low), 0.999))
+        self.high = max(1.001, float(high))
+        self.value = 1.0
+        self.dragging = False
+        self._hot = False
+
+        def sign(text, command, hint):
+            label = tk.Label(self, text=text, font=("", 12), cursor="hand2",
+                             foreground=ink, padx=2, pady=0,
+                             borderwidth=0, highlightthickness=0,
+                             background=background or None)
+            label.bind("<Button-1>", lambda _e: (command(), "break")[1])
+            label.bind("<Enter>", lambda _e: label.configure(foreground=self.KNOB_HOT))
+            label.bind("<Leave>", lambda _e: label.configure(foreground=ink))
+            Tooltip(label, hint, placement="above")
+            return label
+
+        self.minus = sign("\u2212", lambda: self._on_step(-1),
+                          f"Zoom out ({ACCEL_NAME}+minus, or {ACCEL_NAME} and the wheel)")
+        self.minus.pack(side="left")
+        pad = self.RADIUS + 2
+        self.track = tk.Canvas(self, width=self.LENGTH + 2 * pad,
+                               height=self.HEIGHT, highlightthickness=0,
+                               borderwidth=0, cursor="hand2",
+                               background=background or None)
+        self.track.pack(side="left", padx=1)
+        self._pad = pad
+        middle = self.HEIGHT / 2.0
+        self.track.create_line(pad, middle, pad + self.LENGTH, middle,
+                               fill=self.TRACK, width=2, capstyle="round")
+        centre = pad + self.LENGTH / 2.0
+        self.track.create_line(centre, middle - 4, centre, middle + 4,
+                               fill=self.TRACK, width=1)
+        self._knob = self.track.create_oval(0, 0, 1, 1, fill=self.KNOB,
+                                            outline="#ffffff", width=1)
+        self.track.bind("<ButtonPress-1>", self._press)
+        self.track.bind("<B1-Motion>", self._slide)
+        self.track.bind("<ButtonRelease-1>", self._release)
+        self.track.bind("<Enter>", lambda _e: self._light(True))
+        self.track.bind("<Leave>", lambda _e: self._light(False))
+        Tooltip(self.track, "Zoom: slide the knob to the right to zoom in, "
+                "to the left to zoom out", placement="above")
+        self.plus = sign("+", lambda: self._on_step(+1),
+                         f"Zoom in ({ACCEL_NAME}+plus, or {ACCEL_NAME} and the wheel)")
+        self.plus.pack(side="left")
+        self.percent = tk.Label(self, text="100%", width=5, anchor="e",
+                                cursor="hand2", padx=2, pady=0,
+                                borderwidth=0, highlightthickness=0,
+                                foreground=ink,
+                                background=background or None)
+        self.percent.pack(side="left", padx=(2, 0))
+        self.percent.bind("<Button-1>", lambda _e: (on_menu(), "break")[1])
+        Tooltip(self.percent,
+                f"The zoom of the view - click for the usual ones "
+                f"({ACCEL_NAME}+0 is the true size of the page)",
+                placement="above")
+        self._place_knob()
+
+    @staticmethod
+    def theme_ink(widget):
+        """The colour of the text of the theme - dark or light alike."""
+        candidates = []
+        try:
+            candidates.append(ttk.Style(widget).lookup("TLabel", "foreground"))
+        except tk.TclError:
+            pass
+        if sys.platform == "darwin":
+            candidates.append("systemTextColor")
+        for colour in candidates:
+            if not colour:
+                continue
+            try:
+                widget.winfo_rgb(colour)
+                return colour
+            except tk.TclError:
+                continue
+        return "#3c4450"
+
+    # -- the knob and the zoom ---------------------------------------------
+    def fraction_of(self, zoom):
+        """Where on the line (0 = left end, 1 = right end) `zoom` stands."""
+        zoom = min(max(float(zoom), self.low), self.high)
+        if zoom <= 1.0:
+            return 0.5 - 0.5 * math.log(zoom) / math.log(self.low)
+        return 0.5 + 0.5 * math.log(zoom) / math.log(self.high)
+
+    def zoom_of(self, fraction):
+        """The zoom at `fraction` of the line."""
+        fraction = min(max(float(fraction), 0.0), 1.0)
+        if fraction <= 0.5:
+            return self.low ** (1.0 - 2.0 * fraction)
+        return self.high ** (2.0 * fraction - 1.0)
+
+    def _place_knob(self):
+        x = self._pad + self.fraction_of(self.value) * self.LENGTH
+        y, r = self.HEIGHT / 2.0, self.RADIUS
+        try:
+            self.track.coords(self._knob, x - r, y - r, x + r, y + r)
+        except tk.TclError:
+            pass
+
+    def _light(self, hot):
+        self._hot = bool(hot)
+        try:
+            self.track.itemconfigure(
+                self._knob, fill=self.KNOB_HOT if (self._hot or self.dragging)
+                else self.KNOB)
+        except tk.TclError:
+            pass
+
+    def show(self, zoom):
+        """Show `zoom` - the knob stays with the hand while it is held."""
+        try:
+            self.percent.configure(text=f"{float(zoom) * 100:.0f}%")
+        except tk.TclError:
+            pass
+        if not self.dragging:
+            self.value = float(zoom)
+            self._place_knob()
+
+    def _zoom_at(self, x):
+        centre = self._pad + self.LENGTH / 2.0
+        if abs(float(x) - centre) <= self.CATCH:
+            return 1.0                       # the middle holds the true size
+        return self.zoom_of((float(x) - self._pad) / self.LENGTH)
+
+    def _press(self, event):
+        self.dragging = True
+        self._light(True)
+        return self._slide(event)
+
+    def _slide(self, event):
+        if not self.dragging:
+            return "break"
+        self.value = self._zoom_at(event.x)
+        self._place_knob()
+        try:
+            self.percent.configure(text=f"{self.value * 100:.0f}%")
+        except tk.TclError:
+            pass
+        self._on_zoom(self.value)
+        return "break"
+
+    def _release(self, _event=None):
+        self.dragging = False
+        self._light(self._hot)
+        if self._on_release is not None:
+            self._on_release()       # the knob goes where the zoom really is
+        return "break"
+
+
 class PlotWindow(AfterGuard, tk.Toplevel):
     """Figure window: all plot related interaction lives here."""
 
@@ -19425,6 +19750,7 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         self.object_groups = []         # persistent user groups: [[(kind, key), ...], ...]
         self.locked_texts = set()       # locked title / axis labels
         self.snap_guides_enabled = True # live alignment guides while dragging
+        self._snap_held_off = False     # ...not while Cmd / Ctrl is held
         self._snap_guides = []          # temporary smart guide artists
         self._group_marks = []          # the blue boxes drawn around them
         self._group_hidden = False      # ...left off a picture that is saved
@@ -19533,6 +19859,8 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         self.base_dpi = float(plot_cfg["dpi"])
         self.zoom = 1.0
         self.fig = Figure(figsize=(self.page_size[0] / 2.54, self.page_size[1] / 2.54), dpi=self.base_dpi)
+        # which of its texts are underlined: asked while they are drawn
+        setattr(self.fig, UNDERLINE_ASKER, self.is_underlined_artist)
         self.ax = self.fig.add_subplot(111)
         self.watch_limits(self.ax)
         self.default_position = DEFAULT_POSITION
@@ -19630,7 +19958,8 @@ class PlotWindow(AfterGuard, tk.Toplevel):
             locked_n = sum(1 for k, v in self.group if self.is_object_locked(k, v))
             lock_note = f" ({locked_n} locked)" if locked_n else ""
             return (f"{len(self.group)} objects selected{lock_note}  \u00b7  "
-                    f"Drag or arrow keys to move  \u00b7  {ACCEL_NAME}+G group  \u00b7  "
+                    f"Drag or arrow keys to move ({ACCEL_NAME}: no snap)  \u00b7  "
+                    f"{ACCEL_NAME}+G group  \u00b7  "
                     f"{ACCEL_NAME}+L lock  \u00b7  Align ▾ on toolbar")
         sel = getattr(self, "selection", None)
         if sel is not None:
@@ -19776,7 +20105,6 @@ class PlotWindow(AfterGuard, tk.Toplevel):
                 "Picture: choose a file - or paste one, or drop one "
                 "into the diagram",
                 placement="above")
-        self._build_zoom_buttons(toolbar)
 
         try:            # the standard Save button must not save the marks
             save_button = toolbar._buttons.get("Save")
@@ -19798,9 +20126,6 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         status = ttk.Frame(self, padding=(8, 3))
         status.pack(side="bottom", fill="x")
         self._status_bar = status
-        self.hint_label = ttk.Label(status, text="", anchor="w",
-                                    foreground="#555")
-        self.hint_label.pack(side="left", fill="x", expand=True)
         help_btn = ttk.Button(
             status, text="?", width=2, style=TOOLBAR_STYLE,
             command=(self.app.show_shortcuts if self.app is not None
@@ -19808,6 +20133,12 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         help_btn.pack(side="right", padx=(6, 0))
         self.shortcuts_btn = help_btn
         Tooltip(help_btn, "Keyboard shortcuts and diagram tips")
+        self._build_zoom_slider(status)
+        # packed after the right-hand side, so a long hint never pushes
+        # the zoom or the "?" out of the window
+        self.hint_label = ttk.Label(status, text="", anchor="w",
+                                    foreground="#555")
+        self.hint_label.pack(side="left", fill="x", expand=True)
         self.update_status_hint()
         self._place_page()
 
@@ -20396,39 +20727,38 @@ class PlotWindow(AfterGuard, tk.Toplevel):
             self.draw()
         return self.page_size
 
-    def _build_zoom_buttons(self, toolbar):
-        """`-`, the zoom itself and `+`, at the end of the toolbar.
+    def _build_zoom_slider(self, status):
+        """The zoom of the view on the status line: `-`, a slider, `+`, 100%.
 
         Zooming by gesture is not in the program's gift - the system keeps
-        pinches to itself (see `gestures_reach_tk`) - so it is here, one
-        click away, beside the wheel and the keyboard.
+        pinches to itself (see `gestures_reach_tk`) - so it is here, at the
+        bottom right as in an office program, beside the wheel and the
+        keyboard.
         """
-        tk.Frame(toolbar, width=22, height=1).pack(side="left")
-
-        def small(text, command, hint):
-            button = tk.Button(toolbar, text=text, width=2, relief="flat",
-                               borderwidth=1, highlightthickness=0,
-                               command=command)
-            button.pack(side="left", padx=1, pady=2)
-            Tooltip(button, hint, placement="above")
-            return button
-
-        self.zoom_out_button = small(
-            "\u2212", lambda: self.zoom_gesture(1.0 / ZOOM_BUTTON_STEP),
-            f"Zoom out ({ACCEL_NAME}+minus, or {ACCEL_NAME} and the wheel)")
-        self.zoom_label = tk.Button(
-            toolbar, text="100%", width=6, relief="flat", borderwidth=1,
-            highlightthickness=0, command=self.show_zoom_menu)
-        self.zoom_label.pack(side="left", padx=1, pady=2)
-        Tooltip(self.zoom_label,
-                f"The zoom of the view - click for the usual ones "
-                f"({ACCEL_NAME}+0 is the true size of the page)",
-                placement="above")
-        self.zoom_in_button = small(
-            "+", lambda: self.zoom_gesture(ZOOM_BUTTON_STEP),
-            f"Zoom in ({ACCEL_NAME}+plus, or {ACCEL_NAME} and the wheel)")
+        slider = ZoomSlider(
+            status,
+            on_zoom=self.zoom_to,
+            on_step=lambda way: self.zoom_gesture(
+                ZOOM_BUTTON_STEP if way > 0 else 1.0 / ZOOM_BUTTON_STEP),
+            on_menu=self.show_zoom_menu,
+            on_release=self._show_zoom)
+        slider.pack(side="right", padx=(10, 0))
+        self.zoom_slider = slider
+        # the parts of it, by the names the toolbar buttons had
+        self.zoom_out_button = slider.minus
+        self.zoom_in_button = slider.plus
+        self.zoom_label = slider.percent
         self._show_zoom()
-        return toolbar
+        return slider
+
+    def zoom_to(self, zoom):
+        """Zoom the view to `zoom` (the slider): as quick as the wheel."""
+        current = (self._zoom_wanted if self._zoom_wanted is not None
+                   else self.zoom)
+        zoom = min(max(float(zoom), ZOOM_MIN), self.zoom_ceiling())
+        if abs(zoom - current) < 1e-6:
+            return self.zoom
+        return self.zoom_by(zoom / max(1e-9, current))
 
     # -- second toolbar row: scientific text formatting & symbols ----------
     def _build_format_toolbar(self):
@@ -20454,7 +20784,7 @@ class PlotWindow(AfterGuard, tk.Toplevel):
             )
             if image is not None:
                 opts["image"] = image
-                opts["compound"] = "left"
+                opts["compound"] = "left" if text else "none"
             chip = tk.Label(parent, **opts)
             if min_w:
                 chip.configure(width=min_w)
@@ -20488,26 +20818,33 @@ class PlotWindow(AfterGuard, tk.Toplevel):
             "Italic: the part selected while writing in place (Cmd/Ctrl+I), "
             "otherwise the whole selected title, axis label, legend or text box",
             font_spec=("", 10, "italic"), padx=6, min_w=2)
-        self.italic_button.pack(side="left", padx=(0, 8))
+        self.italic_button.pack(side="left", padx=(0, 3))
 
-        ttk.Label(row, text="Align:").pack(side="left", padx=(0, 4))
+        self.underline_button = tool_chip(
+            row, "U", self.toggle_selected_underline,
+            "Underline the selected title, axis label, legend or text box",
+            font_spec=("", 10, "underline"), padx=6, min_w=2)
+        self.underline_button.pack(side="left", padx=(0, 8))
+
+        # the alignment of the lines of a title or a text box: three buttons,
+        # the one in force pressed in
         self.align_toolbar_var = tk.StringVar(value="Left")
-        self.align_toolbar_combo = ttk.Combobox(
-            row, textvariable=self.align_toolbar_var, state="readonly",
-            values=names(TEXT_ALIGNMENTS), width=7)
-        self.align_toolbar_combo.pack(side="left", padx=(0, 8))
-        self.align_toolbar_combo.bind(
-            "<<ComboboxSelected>>",
-            lambda _e: self.set_selected_align(self.align_toolbar_var.get()))
-        Tooltip(self.align_toolbar_combo,
-                "Multi-line text alignment (selected title or text box)",
-                placement="above")
-
-        self.edit_text_button = tool_chip(
-            row, "Edit text...", self.edit_selected_text,
-            "Open multi-line text & formatting editor (or add a new text box)",
-            padx=7)
-        self.edit_text_button.pack(side="left", padx=(0, 6))
+        self._text_align_icons = {}
+        self.text_align_buttons = {}
+        for code, letter, hint in (("left", "L", "Align left"),
+                                   ("center", "C", "Center"),
+                                   ("right", "R", "Align right")):
+            icon = text_align_icon(code, size=16)
+            self._text_align_icons[code] = icon
+            chip = tool_chip(
+                row, "" if icon is not None else letter,
+                lambda one=code: self.set_selected_align(
+                    name_of(TEXT_ALIGNMENTS, one, "Left")),
+                f"{hint}: the lines of the selected title or text box",
+                padx=4, image=icon, min_w=0 if icon is not None else 2)
+            chip.pack(side="left",
+                      padx=(0, 8 if code == "right" else 2))
+            self.text_align_buttons[code] = chip
 
         ttk.Separator(row, orient="vertical").pack(
             side="left", fill="y", padx=6, pady=1)
@@ -20552,16 +20889,16 @@ class PlotWindow(AfterGuard, tk.Toplevel):
             padx=5, image=self._align_icon)
         self.align_menu_button.pack(side="left", padx=(0, 4))
 
-        self.snap_button = tool_chip(
-            row, "Snap", self.toggle_snap_guides,
-            "Toggle live smart alignment snap guides while dragging objects",
-            padx=6)
-        self.snap_button.pack(side="left", padx=(0, 3))
-
+        # snapping is always on while an object is dragged; holding
+        # Cmd / Ctrl during the drag moves it freely (see _snap_held_off)
+        self._lock_icons = {True: padlock_icon(True, size=16),
+                            False: padlock_icon(False, size=16)}
+        unlocked_icon = self._lock_icons[False]
         self.lock_button = tool_chip(
-            row, "Lock", self.toggle_lock_selection,
+            row, "" if unlocked_icon is not None else "Lock",
+            self.toggle_lock_selection,
             f"Lock or unlock selected object(s) against moving or deleting ({ACCEL_NAME}+L)",
-            padx=6)
+            padx=4, image=unlocked_icon)
         self.lock_button.pack(side="left", padx=(0, 2))
 
         row.bind("<Destroy>", self._close_toolbar_symbols, add="+")
@@ -20602,23 +20939,27 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         if not hasattr(self, "bold_button"):
             return
         kind, key = self._selected_text_target()
-        bold, italic, align = False, False, None
+        bold, italic, underline, align = False, False, False, None
         if kind == "text" and key == "title":
             bold = normalize_weight(self.fonts.get("title_weight")) == "bold"
             italic = normalize_fontstyle(self.fonts.get("title_style")) == "italic"
+            underline = bool(self.fonts.get("title_underline"))
             align = normalize_align(self.fonts.get("title_align"), "center")
         elif kind == "text" and key in self.axis_cfg:
             cfg = self.axis_cfg[key]
             bold = normalize_weight(cfg.get("label_weight")) == "bold"
             italic = normalize_fontstyle(cfg.get("label_style")) == "italic"
+            underline = bool(cfg.get("label_underline"))
         elif kind == "legend" and key in self.legend_state:
             st = self.legend_state[key]
             bold = normalize_weight(st.get("weight")) == "bold"
             italic = normalize_fontstyle(st.get("style")) == "italic"
+            underline = bool(st.get("underline"))
         elif kind == "note" and key in self.note_state:
             st = self.note_state[key]
             bold = normalize_weight(st.get("weight")) == "bold"
             italic = normalize_fontstyle(st.get("style")) == "italic"
+            underline = bool(st.get("underline"))
             align = normalize_align(st.get("align"), "left")
         # while a part of the text being written is selected, B and I show
         # the style of that part
@@ -20628,34 +20969,36 @@ class PlotWindow(AfterGuard, tk.Toplevel):
             bold, italic = part
         self._set_chip_active(self.bold_button, bold)
         self._set_chip_active(self.italic_button, italic)
+        self._set_chip_active(getattr(self, "underline_button", None), underline)
         if align is not None:
             self.align_toolbar_var.set(name_of(TEXT_ALIGNMENTS, align, "Left"))
-        if hasattr(self, "snap_button"):
-            self._set_chip_active(self.snap_button, bool(self.snap_guides_enabled))
+        # the alignment buttons: the one in force is pressed in, none while
+        # nothing that has an alignment is selected
+        for code, chip in (getattr(self, "text_align_buttons", None) or {}).items():
+            self._set_chip_active(chip, align is not None and code == align)
         if hasattr(self, "lock_button"):
             targets = self._layout_targets()
             locked = bool(targets) and all(
                 self.is_object_locked(k, v) for k, v in targets)
-            self.lock_button._active = locked
+            self._set_chip_active(self.lock_button, locked)
+            icon = (getattr(self, "_lock_icons", None) or {}).get(locked)
             try:
-                if locked:
-                    self.lock_button.configure(
-                        text="Locked", bg="#fde68a",
-                        highlightbackground="#d97706")
+                if icon is not None:
+                    self.lock_button.configure(image=icon)
                 else:
                     self.lock_button.configure(
-                        text="Lock", bg="#f3f3f3",
-                        highlightbackground="#c4c4c4")
+                        text="Locked" if locked else "Lock")
             except tk.TclError:
                 pass
 
     def _apply_selected_text_style(self, *, toggle_bold=False,
-                                   toggle_italic=False, align_code=None):
+                                   toggle_italic=False, toggle_underline=False,
+                                   align_code=None):
         kind, key = self._selected_text_target()
         if kind is None:
-            self.flash("Click a title, axis label, legend or text box first "
-                       "(or click Edit text...)")
+            self.flash("Click a title, axis label, legend or text box first")
             return False
+        styled = toggle_bold or toggle_italic or toggle_underline
 
         def _flip_weight(cur):
             return "normal" if normalize_weight(cur) == "bold" else "bold"
@@ -20669,13 +21012,15 @@ class PlotWindow(AfterGuard, tk.Toplevel):
                     self.fonts["title_weight"] = _flip_weight(self.fonts.get("title_weight"))
                 if toggle_italic:
                     self.fonts["title_style"] = _flip_style(self.fonts.get("title_style"))
+                if toggle_underline:
+                    self.fonts["title_underline"] = not self.fonts.get("title_underline")
                 if align_code is not None:
                     self.fonts["title_align"] = normalize_align(align_code, "center")
                 self.apply_title_artist()
                 self.apply_text_offset("title")
                 self.draw()
         elif kind == "text" and key in self.axis_cfg:
-            if align_code is not None and not (toggle_bold or toggle_italic):
+            if align_code is not None and not styled:
                 self.flash("Alignment applies to multi-line titles and text boxes")
                 return False
             with self.changed("axis label style"):
@@ -20684,9 +21029,11 @@ class PlotWindow(AfterGuard, tk.Toplevel):
                     cfg["label_weight"] = _flip_weight(cfg.get("label_weight"))
                 if toggle_italic:
                     cfg["label_style"] = _flip_style(cfg.get("label_style"))
+                if toggle_underline:
+                    cfg["label_underline"] = not cfg.get("label_underline")
                 self.apply_axis(key, cfg)
         elif kind == "legend" and key in self.legend_state:
-            if align_code is not None and not (toggle_bold or toggle_italic):
+            if align_code is not None and not styled:
                 self.flash("Alignment applies to multi-line titles and text boxes")
                 return False
             with self.changed("legend style"):
@@ -20695,6 +21042,8 @@ class PlotWindow(AfterGuard, tk.Toplevel):
                     st["weight"] = _flip_weight(st.get("weight"))
                 if toggle_italic:
                     st["style"] = _flip_style(st.get("style"))
+                if toggle_underline:
+                    st["underline"] = not st.get("underline")
                 self.refresh_legend()
                 self.draw()
         elif kind == "note" and key in self.note_state:
@@ -20704,6 +21053,8 @@ class PlotWindow(AfterGuard, tk.Toplevel):
                     st["weight"] = _flip_weight(st.get("weight"))
                 if toggle_italic:
                     st["style"] = _flip_style(st.get("style"))
+                if toggle_underline:
+                    st["underline"] = not st.get("underline")
                 if align_code is not None:
                     st["align"] = normalize_align(align_code, "left")
                 self.refresh_note(key)
@@ -20742,26 +21093,17 @@ class PlotWindow(AfterGuard, tk.Toplevel):
             return bool(done)
         return self._apply_selected_text_style(toggle_italic=True)
 
+    def toggle_selected_underline(self):
+        """U: underline the whole selected text, or take its underline away.
+
+        Unlike B and I it is always the whole text - matplotlib has no way
+        to underline a part of one (see `draw_text_underline`).
+        """
+        return self._apply_selected_text_style(toggle_underline=True)
+
     def set_selected_align(self, align_name):
         code = code_of(TEXT_ALIGNMENTS, align_name, "left")
         return self._apply_selected_text_style(align_code=code)
-
-    def edit_selected_text(self):
-        """Open the multi-line / style editor for the selected text, or create a new text box."""
-        if self._inline is not None:
-            self.commit_inline_edit()
-        kind, key = self._selected_text_target()
-        if kind == "text":
-            if key == "title":
-                return self.edit_title()
-            return self.edit_axis_label(key)
-        if kind == "legend":
-            return self.edit_legend_entry(key)
-        if kind == "note":
-            return self.edit_note(key)
-        new_key = self.add_note((0.5, 0.5), text="Text")
-        self.select_object("note", new_key)
-        return self.edit_note(new_key)
 
     def open_toolbar_symbols(self):
         """Toggle the full tabbed Scientific Symbols palette from Row 2."""
@@ -20818,12 +21160,13 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         return True
 
     def _show_zoom(self):
-        """Write the zoom of the view on its button."""
-        button = getattr(self, "zoom_label", None)
-        if button is None:
+        """Show the zoom of the view on the slider of the status line."""
+        slider = getattr(self, "zoom_slider", None)
+        if slider is None:
             return False
+        wanted = getattr(self, "_zoom_wanted", None)
         try:
-            button.configure(text=f"{self.zoom * 100:.0f}%")
+            slider.show(self.zoom if wanted is None else wanted)
         except tk.TclError:
             return False
         return True
@@ -20841,8 +21184,10 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         self._zoom_menu = menu                  # kept, or Tk lets it go
         button = self.zoom_label
         try:
+            # it is on the bottom line of the window: the menu opens above
+            menu.update_idletasks()
             menu.tk_popup(button.winfo_rootx(),
-                          button.winfo_rooty() + button.winfo_height())
+                          max(0, button.winfo_rooty() - menu.winfo_reqheight()))
         except tk.TclError:
             return None
         finally:
@@ -24392,7 +24737,7 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         stored = self.axis_cfg.get("z") or self.default_z_cfg()
         new = dict(stored)
         for key in ("auto", "min", "max", "step", "minor", "label_size",
-                    "label_weight", "label_style",
+                    "label_weight", "label_style", "label_underline",
                     "tick_size", "label_color", "tick_color", "label_pad",
                     "tick_pad", "tick_shift", "axis_color", "label_on",
                     "ticks_on",
@@ -27392,6 +27737,7 @@ class PlotWindow(AfterGuard, tk.Toplevel):
                 "label_size": cfg["label_size"], "tick_size": cfg["tick_size"],
                 "label_weight": normalize_weight(cfg.get("label_weight")),
                 "label_style": normalize_fontstyle(cfg.get("label_style")),
+                "label_underline": bool(cfg.get("label_underline", False)),
                 "label_color": cfg["label_color"], "tick_color": cfg["tick_color"],
                 "label_pad": cfg["label_pad"], "tick_pad": cfg["tick_pad"],
                 "tick_shift": to_float(cfg.get("tick_shift"), 0.0),
@@ -27428,6 +27774,7 @@ class PlotWindow(AfterGuard, tk.Toplevel):
                 "legend_loc": state["loc"], "legend_size": int(state["size"]),
                 "legend_weight": normalize_weight(state.get("weight")),
                 "legend_style": normalize_fontstyle(state.get("style")),
+                "legend_underline": bool(state.get("underline", False)),
                 "legend_color": safe_hex(state.get("color", "#000000"), "#000000"),
                 "legend_edge": state.get("edge", "#000000"),
                 "legend_face": state.get("face", "#ffffff"),
@@ -27461,6 +27808,7 @@ class PlotWindow(AfterGuard, tk.Toplevel):
             "title": {"text": self.ax.get_title(), "size": self.fonts["title"],
                       "weight": normalize_weight(self.fonts.get("title_weight")),
                       "style": normalize_fontstyle(self.fonts.get("title_style")),
+                      "underline": bool(self.fonts.get("title_underline", False)),
                       "align": normalize_align(self.fonts.get("title_align"), "center"),
                       "color": safe_hex(self.fonts["title_color"], "#000000"),
                       "pad": float(self.fonts["title_pad"])},
@@ -27498,6 +27846,7 @@ class PlotWindow(AfterGuard, tk.Toplevel):
                        "size": int(state["size"]), "color": state["color"],
                        "weight": normalize_weight(state.get("weight")),
                        "style": normalize_fontstyle(state.get("style")),
+                       "underline": bool(state.get("underline", False)),
                        "align": normalize_align(state.get("align"), "left"),
                        "edge": state["edge"], "face": state["face"],
                        "locked": bool(state.get("locked", False)),
@@ -27599,6 +27948,7 @@ class PlotWindow(AfterGuard, tk.Toplevel):
                 "size": int(entry.get("legend_size", saved["size"])),
                 "weight": normalize_weight(entry.get("legend_weight", saved.get("weight"))),
                 "style": normalize_fontstyle(entry.get("legend_style", saved.get("style"))),
+                "underline": bool(entry.get("legend_underline", False)),
                 "color": entry.get("legend_color", saved["color"]),
                 "edge": entry.get("legend_edge", saved["edge"]),
                 "face": entry.get("legend_face", saved["face"]),
@@ -27706,6 +28056,7 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         self.fonts["title"] = int(title.get("size", self.fonts["title"]))
         self.fonts["title_weight"] = normalize_weight(title.get("weight", "normal"))
         self.fonts["title_style"] = normalize_fontstyle(title.get("style", "normal"))
+        self.fonts["title_underline"] = bool(title.get("underline", False))
         self.fonts["title_align"] = normalize_align(title.get("align", "center"), "center")
         self.fonts["title_color"] = title.get("color", self.fonts["title_color"])
         self.fonts["title_pad"] = float(title.get("pad", self.fonts["title_pad"]))
@@ -29238,6 +29589,27 @@ class PlotWindow(AfterGuard, tk.Toplevel):
             return texts[row] if 0 <= row < len(texts) else texts[0]
         return None
 
+    def is_underlined_artist(self, artist):
+        """True for the text of an underlined title, label, legend or box."""
+        fonts = getattr(self, "fonts", None) or {}
+        if fonts.get("title_underline") and artist is getattr(
+                getattr(self, "ax", None), "title", None):
+            return True
+        for name, cfg in (getattr(self, "axis_cfg", None) or {}).items():
+            if cfg.get("label_underline") and artist is self.text_artist(name):
+                return True
+        for column, state in (getattr(self, "legend_state", None) or {}).items():
+            if state.get("underline"):
+                legend = (getattr(self, "legends", None) or {}).get(column)
+                if legend is not None and any(artist is one
+                                              for one in legend.get_texts()):
+                    return True
+        for key, state in (getattr(self, "note_state", None) or {}).items():
+            if state.get("underline") and artist is (
+                    getattr(self, "notes", None) or {}).get(key):
+                return True
+        return False
+
     def legend_row(self, column):
         """Which row of a legend box was clicked last (0 when unknown)."""
         rows = getattr(self, "_legend_row", None) or {}
@@ -29279,9 +29651,10 @@ class PlotWindow(AfterGuard, tk.Toplevel):
             slant = "italic" if normalize_fontstyle(artist.get_fontstyle()) == "italic" else "roman"
         except (AttributeError, TypeError, ValueError):
             slant = "roman"
+        underline = 1 if self.is_underlined_artist(artist) else 0
         try:
             return tkfont.Font(family=INLINE_FAMILY, size=-pixels,
-                               weight=weight, slant=slant)
+                               weight=weight, slant=slant, underline=underline)
         except tk.TclError:
             return tkfont.Font(size=-pixels)
 
@@ -31170,7 +31543,8 @@ class PlotWindow(AfterGuard, tk.Toplevel):
     def _apply_snap_guides(self, moving_items):
         """Snap moving object(s) to nearby axes/object edges & centers and draw guides."""
         self._clear_snap_guides()
-        if not getattr(self, "snap_guides_enabled", True) or not moving_items:
+        if (not getattr(self, "snap_guides_enabled", True)
+                or getattr(self, "_snap_held_off", False) or not moving_items):
             return (0.0, 0.0)
         boxes = [self.object_extent(k, v) for k, v in moving_items]
         boxes = [b for b in boxes if b is not None]
@@ -32522,7 +32896,23 @@ class PlotWindow(AfterGuard, tk.Toplevel):
             self.draw()
         return True
 
+    @staticmethod
+    def accel_held(event):
+        """True when Cmd (macOS) or Ctrl is held during a mouse `event`."""
+        modifiers = getattr(event, "modifiers", None)
+        if modifiers is not None:
+            return bool({"ctrl", "cmd"} & set(modifiers))
+        state = getattr(getattr(event, "guiEvent", None), "state", 0)
+        try:
+            state = int(state)
+        except (TypeError, ValueError):
+            return False
+        return bool(state & 0x4 or (sys.platform == "darwin" and state & 0x8))
+
     def _on_motion(self, event):
+        # a dragged object snaps to the edges and the middles of the others;
+        # Cmd / Ctrl held down during the drag moves it freely
+        self._snap_held_off = self.accel_held(event)
         pending = self._pending_rename
         if pending is not None and event.x is not None and event.y is not None:
             if (abs(event.x - pending["x"]) > 3.0
@@ -32730,6 +33120,7 @@ class PlotWindow(AfterGuard, tk.Toplevel):
 
     def _on_release(self, event=None):
         self._clear_snap_guides()
+        self._snap_held_off = False
         self.hide_axis_length()                # gone before the page is drawn
         self._end_still()                      # the whole page is drawn again
         moved_plot = (self._plot_drag or {}).get("moved", False)
@@ -33107,6 +33498,8 @@ class PlotWindow(AfterGuard, tk.Toplevel):
                                                 stored.get("label_weight", "normal")))
         label_style = normalize_fontstyle(cfg.get("label_style",
                                                   stored.get("label_style", "normal")))
+        label_underline = bool(cfg.get("label_underline",
+                                       stored.get("label_underline", False)))
         tick_size = int(cfg.get("tick_size", self.fonts["tick_label"]))
         # font colours: 'labelcolor' is the text of the numbers, while the
         # colour of the tick marks themselves belongs to the frame
@@ -33255,6 +33648,7 @@ class PlotWindow(AfterGuard, tk.Toplevel):
             "auto": cfg["auto"], "step": cfg.get("step"), "minor": minor,
             "label_size": label_size, "tick_size": tick_size,
             "label_weight": label_weight, "label_style": label_style,
+            "label_underline": label_underline,
             "label_color": label_color, "tick_color": tick_color,
             "label_pad": label_pad, "tick_pad": tick_pad,
             "tick_shift": tick_shift,
@@ -34706,7 +35100,7 @@ It also answers a few questions on the command line:
 
 ## Version
 
-This is **APlot 1.12.0 (2026-12-12)**.  The number is written in one place
+This is **APlot 1.12.1 (2026-12-12)**.  The number is written in one place
 only, `APP_VERSION` near the top of `aplot.py` (with `APP_VERSION_DATE`
 beside it); the About window, `python3 aplot.py --version`, APlot.app on a
 Mac and every saved `.aplt` file (`application_version` in
@@ -34878,9 +35272,9 @@ Installing them:
   (once) - or in Terminal `xattr -dr com.apple.quarantine
   /Applications/APlot.app`.  "Read me first.txt" in the disk image says
   this, and the Quick Look extensions are in it as an optional `.zip`.
-* **.deb**: `sudo apt install ./aplot_1.12.0_amd64.deb` (a double click
+* **.deb**: `sudo apt install ./aplot_1.12.1_amd64.deb` (a double click
   opens it in the software installer too).  **.rpm**: `sudo dnf install
-  ./aplot-1.12.0-1.x86_64.rpm` (openSUSE: `sudo zypper install
+  ./aplot-1.12.1-1.x86_64.rpm` (openSUSE: `sudo zypper install
   --allow-unsigned-rpm ...`).  APlot is then in the applications menu,
   `aplot` starts it in a terminal, and the graph files have their icon and
   picture; it lives in `/usr/lib/aplot`, and even the thumbnailer runs on
@@ -34944,8 +35338,8 @@ updated with the newest `aplot.py` of the `main` branch, as always.
   the `.rpm` on Fedora and the `.msi` on Windows and tests each, and only
   then publishes the release with every package at once:
 
-        git tag -a v1.12.0 -m "APlot 1.12.0"
-        git push origin v1.12.0
+        git tag -a v1.12.1 -m "APlot 1.12.1"
+        git push origin v1.12.1
 
   (`Actions > Packages > Run workflow` builds and tests everything without
   a release; the packages are then downloads of that run.)  The releases
@@ -36572,17 +36966,21 @@ whatever happens to the window.  The window is only a view of the page:
   moved about: with the **wheel** (`Shift`+wheel sideways), by dragging with
   the **middle button**, or with the scrollbars themselves.
 * **Zooming** changes how large the page is drawn, not what is on it.
-  There are three ways to it, and all three zoom around the **pointer** -
-  the point under it stays under it:
+  There are three ways to it:
   * `Ctrl/Cmd` held while the **wheel** turns, which is also what two
-    fingers sliding on a trackpad send;
-  * the **`-`**, the zoom and the **`+`** at the end of the toolbar, where
-    the zoom also opens a little menu of the usual ones, `Fit the window`
-    and `True size`;
+    fingers sliding on a trackpad send - it zooms around the **pointer**,
+    the point under it stays under it;
+  * the **zoom slider** at the bottom right of the window, left of the
+    `?`, as in an office program: a grey line with **`-`** and **`+`** at
+    its ends and a round knob on it.  Slide the knob to the **right** to
+    zoom in, to the **left** to zoom out (or click on the line); its middle
+    is the true size, 100%, where the knob stops for a moment.  `-` and `+`
+    zoom one step, and the number after them opens a little menu of the
+    usual zooms, `Fit the window` and `True size`;
   * `Ctrl/Cmd`+`+` and `Ctrl/Cmd`+`-` from the keyboard, with `Ctrl/Cmd+0`
     for the true size of the page.
 
-  The zoom starts at 15%, and is written both on the toolbar button and in
+  The zoom starts at 15%, and is written both after the slider and in
   its message line.
 * The zoom is a property of the **view**, so it changes nothing that is
   saved or exported: a picture, a copy on the clipboard and an exported
@@ -37394,12 +37792,14 @@ formatting and symbol insertion:
 
 * **Diagram formatting row (Row 2)**: click any title, axis label, legend, or
   text box (or while editing text in place) and use **`B`** (Bold), **`I`**
-  (Italic), **`Align:`** (Left / Center / Right for multi-line titles and text
-  boxes), **`Edit text...`** (opens the multi-line editor, or creates a new
-  text box), **`Ω Symbols ▾`**, **`x²`**, **`x₂`**, and one-click quick
-  symbols (`±`, `°`, `μ`, `λ`, `Δ`, `α`, `β`, `Ω`).  Clicking **`Ω Symbols ▾`**
+  (Italic), **`U`** (Underline), the three **alignment buttons** (left,
+  centre and right, drawn as lines of text, for multi-line titles and text
+  boxes - the one in force is pressed in), **`Ω Symbols ▾`**, **`x²`**,
+  **`x₂`**, and one-click quick symbols (`±`, `°`, `μ`, `λ`, `Δ`, `α`, `β`, `Ω`).  Clicking **`Ω Symbols ▾`**
   or a quick symbol while nothing is selected creates a new text box right on
-  the diagram ready for typing.
+  the diagram ready for typing.  To change the words of a text, **double
+  click** it (or click it a second time, slowly, to write on the diagram
+  itself - see `Writing a text in place`).
 
 * **`Ω Symbols ▾` palette**: opens a tabbed symbol picker containing:
   * **Greek**: all 24 lowercase (`α`–`ω`) plus math variants (`ς ϑ ϕ ϖ ϱ ϵ`)
@@ -37433,6 +37833,13 @@ formatting and symbol insertion:
   with **Left / Center / Right** multi-line alignment.  All styles are saved
   in `.aplt` files, copied by `Copy graph style`, and emitted in exported
   Matplotlib Python scripts.
+* **Underline (`U`)**: underlines the whole selected title, axis label,
+  legend box or text box - every line of it, turned with the text - and
+  takes the line away again.  Matplotlib itself cannot underline, so APlot
+  draws the line; it is in the pictures and PDFs exported from the window,
+  and saved in `.aplt` files, but an exported Matplotlib Python script
+  leaves it out.  Unlike `B` and `I` it is always the whole text, never a
+  part of it.
 
 ### Precision diagram layout (Align, Distribute, Smart Snap, Lock & Group)
 
@@ -37445,16 +37852,19 @@ precision layout tools for publication-quality annotations and diagrams:
   more objects and choose **Distribute Horizontally / Vertically**.  With a
   single object selected, **Align** aligns it cleanly against the plot axes
   box.  Every alignment or distribution is undone in one **`Undo`** step.
-* **Smart Snap Guides (`Snap`)**: enabled by default on Row 2.  Dragging any
+* **Smart Snap Guides**: always on.  Dragging any
   shape, arrow, text box, legend, title, axis label, or multi-selection
   snaps within 6 pixels to the plot axes edges/centers and other objects'
   edges/centers, displaying crisp dashed magenta guide lines while dragging
   (automatically cleared on release and excluded from exported figures).
-* **Object Locking (`Lock` / `Cmd/Ctrl+L`)**: locks selected object(s)
+  Hold **`Cmd`** (macOS) or **`Ctrl`** while dragging to move an object
+  freely, without snapping; let it go and snapping is back.
+* **Object Locking (padlock button / `Cmd/Ctrl+L`)**: locks selected object(s)
   against accidental dragging, resizing, rotating, arrow-key nudging, or
   deletion (locked items display an amber dashed border in groups and a
-  `🔒 Locked` status hint).  Unlock any object with `Cmd/Ctrl+L`, the Row 2
-  `Locked` button, the right-click menu, or right-click paper → **`Unlock
+  `🔒 Locked` status hint; the padlock of Row 2 is shut and pressed in).
+  Unlock any object with `Cmd/Ctrl+L`, the Row 2 padlock button, the
+  right-click menu, or right-click paper → **`Unlock
   all objects`**.
 * **Persistent Grouping (`Cmd/Ctrl+G` / `Shift+Cmd/Ctrl+G`)**: groups two or
   more selected objects persistently so clicking any member selects and moves
@@ -39017,6 +39427,7 @@ The numbers follow Semantic Versioning, `MAJOR.MINOR.PATCH` - see
 
 | Version | Date | What changed |
 | --- | --- | --- |
+| 1.12.1 | 2026-12-12 | **A tidier text row on the diagram**: `Edit text...` is gone - a double click on a text opens it for editing (a slow second click still writes on the diagram itself).  The `Align:` box gives way to **three buttons with icons** - lines of text set to the left, the centre and the right - the one in force pressed in.  **Underline**: a `U` button after `B` and `I` underlines the whole selected title, axis label, legend box or text box (every line, turned with the text); matplotlib cannot underline, so APlot draws the line - it is in exported pictures and PDFs and saved in `.aplt` files, but not in an exported Matplotlib script.  The Lock button shows a **padlock** (shut and pressed in when the selection is locked) instead of a word.  **Snapping is always on**: the `Snap` button is gone; hold `Cmd` (macOS) or `Ctrl` while dragging to move an object freely.  **Zoom slider**: the zoom left the top toolbar for the bottom line of the window, left of `?` - a grey line with `-` and `+` at its ends and a round knob that slides right to zoom in and left to zoom out, 100% in the middle; `-` / `+` step, and the number after them opens the usual zooms. |
 | 1.12.0 | 2026-12-12 | **Stacked bar chart**: a new plot style, `Stacked Bar Chart` (`stacked_bar` in a program), piles the bars of its columns on top of each other at the same X - the first column at the bottom, the next one on it, in the order of the legend.  Columns on the left and on the right Y axis make two separate piles, negative values hang below the zero line, and it has the same settings as the Bar Chart.  **Names under the bars**: an axis can write texts at chosen ticks instead of the numbers - sample names, or the positions of the planes of a model with a true minus sign (`−179`, `0`, `180`).  A program gives them with `d.axis("x", tick_labels=[...])`: `(position, text)` pairs, or the texts alone for the positions 1, 2, 3 ... (a bar per row); `[]` gives the numbers back.  A first column of names (`Solar, Wind, Hydro`), which already put the curves at the row numbers, now writes those names under the X axis instead of 1, 2, 3.  **Turned numbers**: `Number angle [°]` in the `Tick range, labels and fonts` section of every axis page (`tick_rotation` in a program) turns the numbers or the names of that axis from -90 to 90 degrees; 90 stands long names upright under narrow bars.  An axis with texts of a program shows `Named ticks (N)` beside it: switched off, the numbers come back.  Both settings are saved in the `.aplt` file (an older file opens with level numbers, as before) and written into the exported matplotlib script. |
 | 1.11.0 | 2026-12-11 | **Smoother plotting, live auto-update & refreshed toolbar**: added `Cmd/Ctrl+P` (Plot), `Cmd/Ctrl+U` (Update), a sliding `Auto` update switch (ON by default) that refreshes open diagrams live as the sheet changes, shorter label-aware default titles (`Data vs x` / `{y} vs {x}`), and custom icons for `Update` and `Regression`.  **Drag-and-drop, non-destructive multi-file import & row headers**: drop CSV/TXT/DAT/XLSX or `.aplt` files onto the main window or diagram windows (and name data files on the command line: `aplot.py data.csv`); dropping a `.aplt` onto an open graph offers a non-blocking choice (`Open in new window`, `Add to current graph`, or `Replace current graph`, with `Remember my choice` in `Settings > Questions`); `File > Import data` (`Cmd/Ctrl+I`) preserves existing tabs; right-clicking any cell or row number offers `Use Row N as Column Names`.  **Project safety & workspace navigation**: added `File > New graph` (`Cmd/Ctrl+N`), `File > Open Recent` (up to 12 files), an unsaved-changes title-bar indicator (`•`), periodic crash-recovery autosave (one snapshot per running APlot, written only when the unsaved work changed), meaningful dynamic diagram titles (`Graph N — Title`), a `Window` switcher menu (`F6`), a single-line context-sensitive diagram status bar, and a `?` / `Help > Keyboard shortcuts` cheat sheet.  **Quick-swatch colour picker & scientific colour palettes**: clicking any colour swatch opens a fast popover with active-palette swatches, grayscale & publication colours, recent colours, `#RRGGBB` hex input, and native OS fallback (any click outside it or `Esc` closes it); added 8 built-in palettes (Matplotlib, Okabe-Ito, Nature, Science, Paul Tol Bright/Muted, Viridis, Grayscale) selectable in `Settings > Plot`, `Title and fonts`, and diagram right-click → `Apply colour palette` (single-step `Undo`); the palette is saved with the graph and carried by `Copy graph style`, while locks and groups stay with their own graph.  **Diagram formatting row (Row 2), scientific symbols & precision layout**: added a second toolbar row on every diagram with `B` (Bold), `I` (Italic), multi-line `Align` (Left/Center/Right), multi-line `Edit text...`, `Ω Symbols ▾` (full lowercase & uppercase Greek alphabet + math variants, full Latin `A–Z`/`a–z` + accented letters, math/operators, units & Unicode super/subscripts), `x²`/`x₂` mathtext wrappers, quick symbol buttons, an **Align** icon menu (`Align` & `Distribute`), live **Smart Snap Guides** (`Snap`), **Object Locking** (`Lock` / `Cmd/Ctrl+L`), and **Persistent Grouping** (`Cmd/Ctrl+G` / `Shift+Cmd/Ctrl+G`, plus `Shift+click` multi-select).  A right click on a member of the selection keeps the selection (on another object it selects that object); bold, italic and alignment are saved, copied and written into exported matplotlib scripts; and top-row diagram tooltips pop up cleanly above their buttons without overlapping zoom controls.  **Writing in place**: `Enter` starts a new line (also on the numeric keypad); `Esc`, `Cmd/Ctrl+Enter` or a click elsewhere finishes and keeps the text; a selected part becomes bold or italic with `Cmd/Ctrl+B` / `Cmd/Ctrl+I` or `B` / `I` of the second row and **is shown so in the editor** - on the diagram and in the text fields of the property windows - while it is stored as `$\\mathbf{...}$` / `$\\mathit{...}$` (hand-written mathtext keeps working; an unchanged text stays as written); styled parts and the formulas of a bold or italic title are drawn in the font and style of their text; `x²` / `x₂` turn the selection into Unicode super- / subscript characters (`m²`, `s⁻¹`, `vₘₐₓ`; mathtext only where none exists); window titles show the text without markup; the text fields of the title, the axis labels, the legend boxes and the colour bar label grow with their lines (a label of two lines opens whole), `Enter` starts a line there and `Cmd/Ctrl+Enter` applies.  **Fix**: one double click opens the label window of an axis of a **graph in space** - before, every drawing put the x and y labels in the middle of a flat axis until the picture was painted, so the second click missed them and many clicks were needed; a double click whose two presses are a few pixels apart (a shaky hand) counts as one as well.  **Fix**: on Linux with Wayland (GNOME, KDE) a file dropped from the file manager onto the white sheet was refused, while one dropped on the grey part of the window opened - tkdnd before 2.10 fetched the dropped data on every pointer move and lost the drop to a "drag left" message arriving meanwhile; APlot now prefers the newer tkdnd of `tkinterdnd2` and gives an older one of the system (`apt install tkdnd`) the same two corrections.  **Fix**: a diagram, a property window or a sheet closed within seconds of a message (`New graph` right after `Lock` or `Apply colour palette`, for example) left a timer behind that could later call into another window and raise an error; the timers now go with their window. |
 | 1.10.2 | 2026-12-09 | **Property windows fit a 1280 x 800 screen**: `Curve properties` of ten of the fifteen plot styles (up to 970 points tall for a surface in space), `Axes properties` and the settings were taller than such a screen, and their buttons were out of reach below its edge.  Now the buttons of every property window stay at its bottom, and what is above them scrolls - with a scroll bar, the wheel and `Tab`, which brings the field it goes to into view - as soon as the whole window would not fit the screen; a window that fits looks as before.  In `Regression` the lists of parameters and of results still give up rows first.  **The opacity of a smooth colour surface**: with `Shading` set to `Smooth (colours blended)`, lowering `Opacity` made only the colour bar paler - a measured 512 x 512 grid (an SHG d-scan trace) stayed as solid as before, because its cells are smaller than a point of the screen and the edges of their smooth triangles, laid over each other, piled the opacity up again.  Such a surface now has the opacity that is set, on the screen, in the saved PNG, PDF and SVG (where matplotlib drew it opaque before; it goes into them as a picture now, which also makes the SVG of such a grid a few hundred kB instead of more than a gigabyte) and in the exported matplotlib program.  **Windows placed right on Linux**: the curve window that takes the place of another one (`Curve properties`, a curve chosen at its top) moved 7 points lower each time under GNOME, and a property window opened beside a diagram was not level with it - APlot took every title bar for 30 points tall, GNOME draws 37.  The title bar is now measured on the screen.  **The axes of a surface in space are named as they are**: `Axes properties` of a `3D Surface` or a `3D Wireframe` showed a `Left Y axis` and a `Right Y axis` page, although such a graph has three axes and no left or right side; its tabs are now `X axis`, `Y axis` and `Z axis` (with `Title and fonts` and `Frame and origin`), the direction box offers `No Y axis`, and the messages and the label window of the Y axis say `Y axis` as well.  **Fixes on macOS**: a script that had a pyplot figure in a Tk window - made and closed before `aplot.Graph` - no longer hangs while the graph is made; `Lowest Z` typed equal to `Highest Z` no longer leaves an empty colour bar behind; a field reached with `Tab` in a list that scrolls is shown whole, not cut by half a row; the manual shows the icon of APlot at its top. |
@@ -39155,15 +39566,18 @@ Diagram Direct Manipulation
   Slow second click  Edit title, axis label, legend, note, or colour bar label in place
   While writing      Enter: new line; Esc / {m}+Enter / click elsewhere: finish
   {m}+B / {m}+I      Bold / italic for the selected part (or for what is typed next)
+  B / I / U buttons  Bold / italic / underline the selected text (U: always the whole text)
   Double-click       Open properties (curve, legend, axis, title, frame, shape, arrow, colour bar)
   Drag curve/axis    Move the whole graph on the page
   Drag background    Marquee-select multiple objects (Shift+click toggles an object)
   {m}+G / Shift+{m}+G Group / Ungroup selected objects persistently
   {m}+L              Lock / Unlock selected object(s) against accidental moves
-  Align ▾ / Snap     Align & Distribute objects; toggle live smart snap guides
+  Align ▾            Align & Distribute objects
+  {m} while drag     Move freely: no snapping to the other objects
   Arrow keys         Move selected object(s) by 1 px (Shift+arrows: 10 px)
   Shift while drag   Snap arrows/lines to 45 deg; preserve aspect ratio on shapes/pictures
   Wheel / {m}+wheel  Scroll page / Zoom smoothly around pointer ({m}+0: 100% true size)
+  Zoom slider        Bottom right: slide right to zoom in, left to zoom out (middle: 100%)
   Middle-button drag Pan the page on the desk
   Right-click paper  Resize graph, Copy/Paste graph style, Paste object/picture
   Esc                Cancel active drawing tool or clear group selection
