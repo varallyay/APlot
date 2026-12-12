@@ -49,9 +49,10 @@ Files
 
 Plot window
 -----------
-* thirteen plot styles, each with its own settings: line + symbol, line,
-  scatter, bar chart, two kinds of error bar, histogram, stairs, 2D
-  histogram, colour surface (pcolor), contour lines, filled contours, pie
+* the plot styles, each with its own settings: line + symbol, line,
+  scatter, bar chart, stacked bar chart, two kinds of error bar,
+  histogram, stairs, 2D histogram, colour surface (pcolor), contour
+  lines, filled contours, pie
 * drawings and text boxes can be turned to any angle: drag the round
   control point above them (Shift: 15 degree steps) or type the angle in
   their property window
@@ -128,7 +129,7 @@ BatchExportDialog        File > Batch export from template...
 
 Version
 -------
-1.11.0 (2026-12-11) - see `APP_VERSION` below and VERSION_HISTORY.md (the
+1.12.0 (2026-12-12) - see `APP_VERSION` below and VERSION_HISTORY.md (the
 same text as VERSION_HISTORY in this file).  Numbers follow Semantic Versioning: MAJOR.MINOR.PATCH.
 
 Developer
@@ -340,8 +341,8 @@ APP_WM_CLASS = "Aplot"
 # Each release also gets a line in VERSION_HISTORY (and VERSION_HISTORY.md), the
 # date below, the same number in the description at the top of this file -
 # and, with git, a tag: `git tag -a v1.0.0 -m "APlot 1.0.0"`.
-APP_VERSION = "1.11.0"
-APP_VERSION_DATE = "2026-12-11"
+APP_VERSION = "1.12.0"
+APP_VERSION_DATE = "2026-12-12"
 __version__ = APP_VERSION
 # The Quick Look extensions of a Mac (the APlotQuickLook folder) have their
 # own number: it is raised only when that folder changes, so an update of
@@ -394,6 +395,8 @@ PLOT_STYLES = [
     ("Line", "line", "Continuous curve without markers"),
     ("Scatter", "scatter", "Discrete symbols/markers only"),
     ("Bar Chart", "bar", "Vertical bar chart"),
+    ("Stacked Bar Chart", "stacked_bar",
+     "Vertical bars of every such column piled on top of each other"),
     ("Error Bar (Median, SD)", "errorbar",
      "Points with error bars of one length: x, median, SD, median, SD, ..."),
     ("Error Bar (Median, +error, -error)", "errorbar_pm",
@@ -764,8 +767,12 @@ Z_DEFAULT = {"shape": 5.0, "arrow": 5.0, "note": 6.0, "series": 2.0,
              "axis": 2.5}
 # the styles whose curve is a whole group of drawn things (every bar, every
 # slice), which the exported program has to move together
-STACK_CONTAINERS = ("bar", "errorbar", "errorbar_pm", "stairs", "pie",
-                    "histogram")
+STACK_CONTAINERS = ("bar", "stacked_bar", "errorbar", "errorbar_pm",
+                    "stairs", "pie", "histogram")
+# the styles drawn as bars of a given width by `refresh_bar`, with the same
+# settings: a plain bar chart, and the stacked bar chart, whose bars stand
+# on the bars of the stacked columns before it (on the same Y axis)
+BAR_STYLES = ("bar", "stacked_bar")
 PASTE_STEP = 14.0           # pixels: how far a pasted copy sits from the original
 NUDGE_STEP = 1.0            # pixels: one press of an arrow key
 NUDGE_BIG_STEP = 10.0       # pixels: with Shift
@@ -1559,6 +1566,22 @@ def to_float(text, default=None):
 def to_int(text, default=0):
     value = to_float(text, None)
     return default if value is None else int(round(value))
+
+
+def clean_tick_labels(value):
+    """Texts at chosen ticks, as an axis keeps them: [[position, text], ...]
+    sorted by position.  Pairs that are not (number, text) are left out;
+    anything else (None, a word) means no texts - the numbers are shown."""
+    pairs = []
+    if isinstance(value, (list, tuple)):
+        for one in value:
+            if not isinstance(one, (list, tuple)) or len(one) != 2:
+                continue
+            position = to_float(one[0], None)
+            if position is None or not math.isfinite(position):
+                continue
+            pairs.append([position, "" if one[1] is None else str(one[1])])
+    return sorted(pairs, key=lambda pair: pair[0])
 
 
 # --------------------------------------------------------------------------
@@ -6271,6 +6294,16 @@ def _paint_bar(draw, box):
         _bar(draw, box, x, top, x + 0.20, 0.86, color, ICON_INK, 0.028)
 
 
+def _paint_stacked_bar(draw, box):
+    """Three columns, each a pile of three segments."""
+    for x, cuts in ((0.14, (0.86, 0.66, 0.50, 0.40)),
+                    (0.40, (0.86, 0.60, 0.38, 0.20)),
+                    (0.66, (0.86, 0.72, 0.58, 0.48))):
+        for (low, high), color in zip(zip(cuts, cuts[1:]),
+                                      (ICON_BLUE, ICON_SAGE, ICON_SAND)):
+            _bar(draw, box, x, high, x + 0.20, low, color, ICON_INK, 0.028)
+
+
 def _paint_histogram(draw, box):
     for x, top, color in ((0.10, 0.60, ICON_BLUE), (0.32, 0.30, ICON_BLUE),
                           (0.54, 0.42, ICON_BLUE), (0.76, 0.70, ICON_BLUE)):
@@ -6412,6 +6445,7 @@ PLOT_ICON_PAINTERS = {
     "line": _paint_line,
     "scatter": _paint_scatter,
     "bar": _paint_bar,
+    "stacked_bar": _paint_stacked_bar,
     "errorbar": _paint_errorbar,
     "errorbar_pm": _paint_errorbar_pm,
     "histogram": _paint_histogram,
@@ -10904,6 +10938,7 @@ class SeriesStyleDialog(DiagramMirror, PairedFields, ToolDialog):
         "line": ("line_box", "fill_box"),
         "scatter": ("marker_box", "fill_box"),
         "bar": ("bar_box",),
+        "stacked_bar": ("bar_box",),
         "histogram": ("bar_box",),
         "errorbar": ("marker_box", "line_box", "error_box"),
         "errorbar_pm": ("marker_box", "line_box", "error_box"),
@@ -10925,7 +10960,7 @@ class SeriesStyleDialog(DiagramMirror, PairedFields, ToolDialog):
                      "pcolor_box", "contour_box", "surface3d_box",
                      "pie_box", "fill_box"):
             getattr(self, name).pack_forget()
-        if st in ("bar", "histogram"):
+        if st in (*BAR_STYLES, "histogram"):
             self._show_bar_fields(st == "histogram")
         if st in ("contour", "contourf"):
             self._show_contour_fields(st == "contourf")
@@ -10950,7 +10985,7 @@ class SeriesStyleDialog(DiagramMirror, PairedFields, ToolDialog):
         elif st == "line_symbol":
             self.line_on_var.set(True)
             self.marker_on_var.set(True)
-        elif st in ("bar", "histogram", "stairs", "hist2d", "pie",
+        elif st in (*BAR_STYLES, "histogram", "stairs", "hist2d", "pie",
                     *SURFACE_STYLES):
             # these draw an artist of their own instead of the curve
             self.line_on_var.set(False)
@@ -11285,6 +11320,11 @@ class AxisTab(DiagramMirror, PairedFields, ttk.Frame):
         self.tick_pad_var = tk.StringVar(value=f"{cfg['tick_pad']:g}")
         self.tick_shift_var = tk.StringVar(
             value=f"{to_float(cfg.get('tick_shift'), 0.0):g}")
+        self.tick_rotation_var = tk.StringVar(
+            value=f"{to_float(cfg.get('tick_rotation'), 0.0):g}")
+        # texts at the ticks, set by a program: kept unless switched off
+        self._tick_labels = clean_tick_labels(cfg.get("tick_labels"))
+        self.named_ticks_var = tk.BooleanVar(value=bool(self._tick_labels))
         self.auto_var = tk.BooleanVar(value=cfg["auto"])
         self.ends_var = tk.BooleanVar(value=bool(cfg.get("ends_on_ticks", True)))
         self.min_var = tk.StringVar(value=f"{low:g}")
@@ -11350,6 +11390,10 @@ class AxisTab(DiagramMirror, PairedFields, ttk.Frame):
                          field_number(cfg.get("tick_pad"), None)),
             "tick_shift": (self.tick_shift_var,
                            field_number(cfg.get("tick_shift", 0.0), None)),
+            "tick_rotation": (self.tick_rotation_var,
+                              field_number(cfg.get("tick_rotation", 0.0), None)),
+            "tick_labels": (self.named_ticks_var,
+                            bool(clean_tick_labels(cfg.get("tick_labels")))),
             "auto": (self.auto_var, bool(cfg.get("auto", True))),
             "ends_on_ticks": (self.ends_var, bool(cfg.get("ends_on_ticks", True))),
             "step": (self.step_var, "" if step in (None, 0)
@@ -11585,6 +11629,18 @@ class AxisTab(DiagramMirror, PairedFields, ttk.Frame):
         self._wide(ttk.Separator(box, orient="horizontal"), 8, pady=(8, 6))
         self.axis_color = ColorSwatch(box, self._axis_color)
         ToolDialog.field(box, 9, "Axis colour:", self.axis_color)
+        # the angle of the numbers: 90 stands names upright under an X axis
+        ToolDialog.field(box, 10, "Number angle [\u00b0]:",
+                         ttk.Spinbox(box, from_=-90, to=90, increment=15,
+                                     width=SPIN_WIDTH,
+                                     textvariable=self.tick_rotation_var))
+        if self._tick_labels:
+            # texts a program put at the ticks: switched off, the numbers
+            # come back (the texts cannot be typed here)
+            ttk.Checkbutton(box, text=f"Named ticks ({len(self._tick_labels)})",
+                            variable=self.named_ticks_var
+                            ).grid(row=10, column=2, columnspan=2, sticky="w",
+                                   padx=(8, 0))
 
     def _build_grid_box(self, color):
         """The grid: the section title switches the major lines on."""
@@ -11688,6 +11744,9 @@ class AxisTab(DiagramMirror, PairedFields, ttk.Frame):
             "label_pad": to_float(self.label_pad_var.get(), 5.5),
             "tick_pad": to_float(self.tick_pad_var.get(), 5.0),
             "tick_shift": to_float(self.tick_shift_var.get(), 0.0),
+            "tick_rotation": to_float(self.tick_rotation_var.get(), 0.0),
+            "tick_labels": (self._tick_labels if self.named_ticks_var.get()
+                            else []),
             "axis_color": self.axis_color.color,
             "label_on": bool(self.label_on_var.get()),
             "ticks_on": bool(self.ticks_on_var.get()),
@@ -19438,6 +19497,10 @@ class PlotWindow(AfterGuard, tk.Toplevel):
                     "tick_pad": self.default_tick_pad(which),
                     # the numbers slid along their axis (an axis in space)
                     "tick_shift": 0.0,
+                    # the angle of the numbers (degrees, counter-clockwise),
+                    # and texts written at chosen ticks instead of numbers:
+                    # [[position, text], ...] - empty: the numbers
+                    "tick_rotation": 0.0, "tick_labels": [],
                     # every axis carries its own colour and its two switches
                     "axis_color": safe_hex(config.get("frame", "color"),
                                            "#000000"),
@@ -21998,7 +22061,7 @@ class PlotWindow(AfterGuard, tk.Toplevel):
                 line.set_markeredgecolor(new_col)
 
                 st = self.series_style.get(col, self.plot_style)
-                if col in self.bar_cfg or st == "bar":
+                if col in self.bar_cfg or st in BAR_STYLES:
                     cfg = self.bar_cfg.get(col)
                     if cfg is not None:
                         old_bar = safe_hex(cfg.get("color"), old_line_col)
@@ -22099,8 +22162,8 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         elif series_st == "scatter":
             l_style = "none"
             m_style = self.marker_for_new_curve()
-        elif series_st in ("bar", "histogram", "stairs", "hist2d", "pie",
-                           *SURFACE_STYLES):
+        elif series_st in (*BAR_STYLES, "histogram", "stairs", "hist2d",
+                           "pie", *SURFACE_STYLES):
             l_style = "none"        # the artist beside the curve is the plot
             m_style = "None"
         elif series_st in ERROR_STYLES:
@@ -22153,10 +22216,94 @@ class PlotWindow(AfterGuard, tk.Toplevel):
                     except Exception:
                         pass
 
+    def stacked_columns(self, axes):
+        """The curves drawn as stacked bars on one axes, bottom first.
+
+        They are piled up in the order the curves are drawn (the order of
+        the legend), and only with those on the same Y axis.
+        """
+        out = []
+        for column, line in self.series.items():
+            if self.series_style.get(column, self.plot_style) != "stacked_bar":
+                continue
+            if (line.axes if line.axes is not None else self.ax) is axes:
+                out.append(column)
+        return out
+
+    def stack_bottoms(self, column, x_data, y_data, axes):
+        """Where the stacked bars of one curve start.
+
+        The values of every stacked curve below it at the same X are added
+        up - the positive ones and the negative ones apart, so a negative
+        value hangs below the zero line instead of cutting into the bars
+        above it (as pandas stacks them).
+        """
+        above, below = {}, {}
+        for other in self.stacked_columns(axes):
+            if other == column:
+                break
+            ox, oy = self.series[other].get_data()
+            for xv, yv in zip(np.asarray(ox, dtype=float),
+                              np.asarray(oy, dtype=float)):
+                if not (np.isfinite(xv) and np.isfinite(yv)):
+                    continue
+                pile = above if yv >= 0 else below
+                pile[xv] = pile.get(xv, 0.0) + yv
+        bottoms = []
+        for xv, yv in zip(np.asarray(x_data, dtype=float),
+                          np.asarray(y_data, dtype=float)):
+            pile = below if np.isfinite(yv) and yv < 0 else above
+            bottoms.append(pile.get(xv, 0.0))
+        return np.asarray(bottoms, dtype=float)
+
+    def restack_above(self, column, axes=None):
+        """Redraw the stacked bars that stand on the bars of one curve.
+
+        A curve of the pile that changes (its values, its style, or that is
+        taken away) moves every stacked curve after it on the same axes.
+        """
+        if getattr(self, "_restacking", False):
+            return
+        if axes is None:
+            line = self.series.get(column)
+            if line is None:
+                return
+            axes = line.axes if line.axes is not None else self.ax
+        pile = self.stacked_columns(axes)
+        if column in pile:
+            pile = pile[pile.index(column) + 1:]
+        else:
+            # not (or no longer) a part of the pile: the ones drawn after
+            # it may have stood on it
+            order = list(self.series)
+            start = order.index(column) + 1 if column in order else 0
+            pile = [one for one in pile if one in order[start:]]
+        if not pile:
+            return
+        self._restacking = True
+        try:
+            for other in pile:
+                self.refresh_bar(other)
+        finally:
+            self._restacking = False
+
+    def restack_all(self):
+        """Pile every stacked bar chart up again, bottom first."""
+        if getattr(self, "_restacking", False):
+            return
+        self._restacking = True
+        try:
+            for column in list(self.series):
+                if self.series_style.get(column,
+                                         self.plot_style) == "stacked_bar":
+                    self.refresh_bar(column)
+        finally:
+            self._restacking = False
+
     def refresh_bar(self, column):
         self._clear_bar(column)
         st = self.series_style.get(column, self.plot_style)
-        if st != "bar":
+        if st not in BAR_STYLES:
             return None
         line = self.series.get(column)
         if line is None:
@@ -22165,6 +22312,12 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         if len(x_data) == 0:
             return None
         target = line.axes if line.axes is not None else self.ax
+        bottom = None
+        if st == "stacked_bar":
+            try:
+                bottom = self.stack_bottoms(column, x_data, y_data, target)
+            except (ValueError, TypeError):
+                bottom = None
         cfg = self.bar_cfg.setdefault(column, {
             "width": 0.8, "color": safe_hex(line.get_color()), "alpha": 0.85,
             "edgecolor": safe_hex(line.get_color()), "edgewidth": 1.0,
@@ -22183,7 +22336,7 @@ class PlotWindow(AfterGuard, tk.Toplevel):
             pass
 
         container = target.bar(
-            x_data, y_data, width=w,
+            x_data, y_data, width=w, bottom=bottom,
             color=cfg.get("color", line.get_color()),
             edgecolor=cfg.get("edgecolor", safe_hex(line.get_color())),
             linewidth=float(cfg.get("edgewidth", 1.0)),
@@ -22482,6 +22635,25 @@ class PlotWindow(AfterGuard, tk.Toplevel):
     def x_is_rows(self, df=None):
         """True while the X axis carries the row number of the table."""
         return self.row_numbers_mode(df) or self.text_x_mode(df)
+
+    def row_name_ticks(self, which):
+        """The names of the rows as the ticks of the X axis.
+
+        When the first column holds names (`Solar, Wind, Hydro`), the
+        curves stand at the row numbers: each row number is then written as
+        its name, the way a bar chart of categories is read.  Nothing for
+        any other axis or table."""
+        if which != "x" or getattr(self, "ax3d", None) is not None:
+            return []
+        try:
+            if not self.text_x_mode():
+                return []
+            names = self.df[self.df.columns[0]].tolist()
+        except (AttributeError, IndexError, KeyError, TypeError):
+            return []
+        return [[float(row), "" if name is None or (isinstance(name, float)
+                                                    and not math.isfinite(name))
+                 else str(name)] for row, name in enumerate(names, start=1)]
 
     @staticmethod
     def row_number_points(df, column):
@@ -25493,10 +25665,10 @@ class PlotWindow(AfterGuard, tk.Toplevel):
 
     # -- what every style draws beside (or instead of) its curve -----------
     # the styles that draw an artist of their own next to the curve
-    EXTRA_ARTISTS = ("bar", "errorbar", "errorbar_pm", "histogram", "stairs",
-                     "hist2d", "pie") + SURFACE_STYLES
+    EXTRA_ARTISTS = ("bar", "stacked_bar", "errorbar", "errorbar_pm",
+                     "histogram", "stairs", "hist2d", "pie") + SURFACE_STYLES
     # ... and those whose curve is not drawn at all: that artist is the plot
-    CARRIER_ONLY = ("bar", "histogram", "stairs", "hist2d",
+    CARRIER_ONLY = ("bar", "stacked_bar", "histogram", "stairs", "hist2d",
                     "pie") + SURFACE_STYLES
 
     @staticmethod
@@ -25508,6 +25680,8 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         """
         if style in ERROR_STYLES:
             return "errorbar"
+        if style in BAR_STYLES:
+            return "bar"
         if style in SURFACE_STYLES:
             return "surface"
         return style
@@ -25555,6 +25729,9 @@ class PlotWindow(AfterGuard, tk.Toplevel):
                 getattr(self, f"refresh_{self.artist_family(st)}")(column)
         self.refresh_fill(column)
         self._check_bar_selection(column)   # its bar is a new one, or gone
+        if line is not None:
+            # the stacked bars standing on this curve move with it
+            self.restack_above(column)
 
     # -- filled area under a curve -----------------------------------------
     @staticmethod
@@ -25844,6 +26021,9 @@ class PlotWindow(AfterGuard, tk.Toplevel):
             legend.remove()
         self.legend_state.pop(column, None)
         self.series_axis.pop(column, None)
+        # the stacked bars that stood on this curve come down
+        self.restack_above(column, axes=line.axes if line.axes is not None
+                           else self.ax)
         line.remove()
         return True
 
@@ -25895,6 +26075,7 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         self.series = {name: self.series[name] for name in order}
         self.series_axis = {name: self.series_axis[name] for name in order
                             if name in self.series_axis}
+        self.restack_all()       # the stacked bars pile up in that order
 
         self._refresh_x_label()  # a second filled column ends the row numbers
         self.apply_style_axes()  # the axes follow the styles that are drawn
@@ -26273,6 +26454,20 @@ class PlotWindow(AfterGuard, tk.Toplevel):
                            % (name, axis_name,
                               f"AutoMinorLocator({minor + 1})" if minor
                               else "NullLocator()"))
+                # texts at the ticks instead of numbers
+                named = (clean_tick_labels(axis_cfg.get("tick_labels"))
+                         or self.row_name_ticks(which))
+                if named:
+                    out.append("%s.set_%sticks([%s])" % (
+                        name, axis_name, ", ".join(lit(float(p)) for p, _ in named)))
+                    out.append("%s.set_%sticklabels([%s])" % (
+                        name, axis_name, ", ".join(repr(str(t)) for _, t in named)))
+                    out.append("%s.%saxis.set_minor_locator(NullLocator())"
+                               % (name, axis_name))
+            rotation = to_float(axis_cfg.get("tick_rotation"), 0.0) or 0.0
+            if rotation:
+                out.append("%s.tick_params(axis=%r, which='major', "
+                           "labelrotation=%s)" % (name, axis_name, lit(float(rotation))))
             grid = axis_cfg["grid"]
             owner = (which == "x") or (which == ("y" if left else "y2"))
             for kind, on, factor in (("major", grid["major"], 1.0),
@@ -26686,26 +26881,44 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         # with no X column of its own the X values are the row numbers
         x_data = ("ROWS" if self.x_is_rows()
                   else f"DATA[{lit(str(self.x_col))}]")
+        piles = set()      # the axes that have a pile of stacked bars begun
         for number, (column, line) in enumerate(self.series.items(), start=1):
             target = "ax2" if self.series_side(column) == "right" else "ax"
             st = self.series_style.get(column, self.plot_style)
             # a column name may be anything at all, so the helper variables
             # are numbered instead of being named after it
             tag = f"s{number}"
-            if st == "bar":
+            if st in BAR_STYLES:
                 b_cfg = self.bar_cfg.get(column, {})
                 bw = float(b_cfg.get("width", 0.8))
                 ba = float(b_cfg.get("alpha", 0.85))
                 bc = store_color(b_cfg.get("color", line.get_color()))
                 bec = store_color(b_cfg.get("edgecolor", line.get_color()))
                 bew = float(b_cfg.get("edgewidth", 1.0))
+                bottom = ""
+                if st == "stacked_bar":
+                    # every stacked column stands on the ones before it:
+                    # positive values on the positive pile, negative ones
+                    # hanging from the negative pile
+                    if target not in piles:
+                        piles.add(target)
+                        out.append(f"up_{target} = np.zeros(len({x_data}))")
+                        out.append(f"down_{target} = np.zeros(len({x_data}))")
+                    out.append(f"vals_{tag} = np.nan_to_num(np.asarray("
+                               f"DATA[{lit(str(column))}], float))")
+                    out.append(f"base_{tag} = np.where(vals_{tag} >= 0, "
+                               f"up_{target}, down_{target})")
+                    bottom = f"bottom=base_{tag}, "
                 out.append(
                     f"bars_{tag} = {target}.bar({x_data}, "
-                    f"DATA[{lit(str(column))}], "
+                    f"DATA[{lit(str(column))}], {bottom}"
                     f"width={bw}, color={lit(bc)}, edgecolor={lit(bec)}, "
                     f"linewidth={bew}, alpha={ba}, "
                     f"label={lit(str(line.get_label()))})"
                 )
+                if st == "stacked_bar":
+                    out.append(f"up_{target} += np.clip(vals_{tag}, 0, None)")
+                    out.append(f"down_{target} += np.clip(vals_{tag}, None, 0)")
                 out.append(f"curves[{lit(str(column))}] = bars_{tag}[0]")
             elif st in ERROR_STYLES:
                 e_cfg = self.error_cfg.get(column, {})
@@ -27182,6 +27395,8 @@ class PlotWindow(AfterGuard, tk.Toplevel):
                 "label_color": cfg["label_color"], "tick_color": cfg["tick_color"],
                 "label_pad": cfg["label_pad"], "tick_pad": cfg["tick_pad"],
                 "tick_shift": to_float(cfg.get("tick_shift"), 0.0),
+                "tick_rotation": to_float(cfg.get("tick_rotation"), 0.0),
+                "tick_labels": clean_tick_labels(cfg.get("tick_labels")),
                 "z": float(self.object_z("axis", which)
                            or cfg.get("z") or Z_DEFAULT["axis"]),
                 "axis_color": self.axis_color(which),
@@ -27979,7 +28194,7 @@ class PlotWindow(AfterGuard, tk.Toplevel):
                              edgecolor="none")
         if style in SURFACE_STYLES:
             return self.surface_sample(column)
-        if style == "bar":
+        if style in BAR_STYLES:
             container = self.bar_containers.get(column)
         elif style == "histogram":
             container = self.bar_containers.get(f"hist_{column}")
@@ -32905,6 +33120,12 @@ class PlotWindow(AfterGuard, tk.Toplevel):
                               0.0)
         if not math.isfinite(tick_shift):
             tick_shift = 0.0
+        tick_rotation = to_float(cfg.get("tick_rotation",
+                                         stored.get("tick_rotation")), 0.0)
+        if not math.isfinite(tick_rotation):
+            tick_rotation = 0.0
+        tick_labels = clean_tick_labels(cfg.get("tick_labels",
+                                                stored.get("tick_labels")))
         axis_color = safe_hex(cfg.get("axis_color",
                                       stored.get("axis_color", "#000000")),
                               "#000000")
@@ -33001,6 +33222,20 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         else:
             axis.set_minor_locator(AutoMinorLocator(minor + 1) if minor
                                    else NullLocator())
+            # texts in place of numbers: the ones given for this axis, or
+            # the names of the rows when the first column holds names
+            named = tick_labels or self.row_name_ticks(which)
+            if named:
+                axis.set_major_locator(FixedLocator([p for p, _ in named]))
+                axis.set_major_formatter(FixedFormatter([t for _, t in named]))
+                axis.set_minor_locator(NullLocator())
+                axis.aplot_named_ticks = True
+            elif getattr(axis, "aplot_named_ticks", False):
+                axis.set_major_formatter(ScalarFormatter())   # numbers again
+                axis.aplot_named_ticks = False
+        # the numbers (or texts) turned; a quarter turn stands them upright
+        # against the axis, which is what names along an X axis want
+        ax.tick_params(axis=axis_name, which="major", labelrotation=tick_rotation)
 
         grid = cfg.get("grid", self.axis_cfg[which]["grid"])
         if which == "x":
@@ -33023,6 +33258,7 @@ class PlotWindow(AfterGuard, tk.Toplevel):
             "label_color": label_color, "tick_color": tick_color,
             "label_pad": label_pad, "tick_pad": tick_pad,
             "tick_shift": tick_shift,
+            "tick_rotation": tick_rotation, "tick_labels": tick_labels,
             "axis_color": axis_color, "label_on": label_on,
             "ticks_on": ticks_on, "tick_labels_on": tick_labels_on,
             "direction": direction, "scale": scale,
@@ -34470,7 +34706,7 @@ It also answers a few questions on the command line:
 
 ## Version
 
-This is **APlot 1.11.0 (2026-12-11)**.  The number is written in one place
+This is **APlot 1.12.0 (2026-12-12)**.  The number is written in one place
 only, `APP_VERSION` near the top of `aplot.py` (with `APP_VERSION_DATE`
 beside it); the About window, `python3 aplot.py --version`, APlot.app on a
 Mac and every saved `.aplt` file (`application_version` in
@@ -34642,9 +34878,9 @@ Installing them:
   (once) - or in Terminal `xattr -dr com.apple.quarantine
   /Applications/APlot.app`.  "Read me first.txt" in the disk image says
   this, and the Quick Look extensions are in it as an optional `.zip`.
-* **.deb**: `sudo apt install ./aplot_1.11.0_amd64.deb` (a double click
+* **.deb**: `sudo apt install ./aplot_1.12.0_amd64.deb` (a double click
   opens it in the software installer too).  **.rpm**: `sudo dnf install
-  ./aplot-1.11.0-1.x86_64.rpm` (openSUSE: `sudo zypper install
+  ./aplot-1.12.0-1.x86_64.rpm` (openSUSE: `sudo zypper install
   --allow-unsigned-rpm ...`).  APlot is then in the applications menu,
   `aplot` starts it in a terminal, and the graph files have their icon and
   picture; it lives in `/usr/lib/aplot`, and even the thumbnailer runs on
@@ -34708,8 +34944,8 @@ updated with the newest `aplot.py` of the `main` branch, as always.
   the `.rpm` on Fedora and the `.msi` on Windows and tests each, and only
   then publishes the release with every package at once:
 
-        git tag -a v1.11.0 -m "APlot 1.11.0"
-        git push origin v1.11.0
+        git tag -a v1.12.0 -m "APlot 1.12.0"
+        git push origin v1.12.0
 
   (`Actions > Packages > Run workflow` builds and tests everything without
   a release; the packages are then downloads of that run.)  The releases
@@ -35485,6 +35721,12 @@ an immediate action with a style menu:
   * **Bar Chart**: Vertical rectangular bars for categorical, discrete, or
     binned data. Bar width, fill opacity (alpha), edge line width, and colors
     can be customized in Curve Properties.
+  * **Stacked Bar Chart**: The bars of every column drawn in this style are
+    piled on top of each other at the same X - the first column at the
+    bottom, the next one on it, and so on, in the order of the legend.
+    Columns on the left and on the right Y axis make two separate piles, and
+    negative values hang below the zero line.  It has the same settings as
+    the Bar Chart.
   * **Error Bar (Median, SD)**: Data points with vertical error bars and
     horizontal end caps, the **same length up and down**.  The columns are
     read **in pairs** - `x`, median, SD, median, SD, ... - so two Y columns
@@ -35858,7 +36100,7 @@ depends on the kind of diagram:
 
 | Diagram | The columns |
 | --- | --- |
-| Line + Symbol, Line, Scatter, Bar Chart | `x`, `y1`, `y2`, `y3`, ... - one curve per column |
+| Line + Symbol, Line, Scatter, Bar Chart, Stacked Bar Chart | `x`, `y1`, `y2`, `y3`, ... - one curve per column |
 | Error Bar (Median, SD) | `x`, `mean1`, `std1`, `mean2`, `std2`, ... - **in pairs** |
 | Error Bar (Median, +error, -error) | `x`, `mean1`, `up1`, `down1`, `mean2`, ... - **in threes** |
 | Histogram | **every** column on its own: a sample of raw values that the diagram counts itself |
@@ -35946,6 +36188,12 @@ number**, and the X axis is again called `Row`.  That is what makes a pie of
 such a table switchable to a line or a bar chart and back without an empty
 frame in between.  A number typed into the first column makes it the X axis
 again at once.
+
+**The names are written under the X axis.**  With such a first column the
+ticks of the X axis stand at the row numbers and carry the **names** -
+`Solar`, `Wind`, `Hydro` - instead of 1, 2, 3, so a bar chart of categories
+reads as one.  Long names can be turned upright with `Number angle [°]`
+(see `Axes properties`).
 
 ### Which columns are plotted, and against which axis
 
@@ -37494,8 +37742,9 @@ opening a window for each of them; the title of the window names the curve
 it shows.
 
 At the top of the dialog, a **Plot Style** dropdown selector allows switching the
-representation of any individual curve between all 15 styles: **Line +
-Symbol**, **Line**, **Scatter**, **Bar Chart**, **Error Bar (Median, SD)**,
+representation of any individual curve between all 16 styles: **Line +
+Symbol**, **Line**, **Scatter**, **Bar Chart**, **Stacked Bar Chart**,
+**Error Bar (Median, SD)**,
 **Error Bar (Median, +error, -error)**, **Histogram**, **Stairs**,
 **2D Histogram**, **Colour Surface (pcolor)**, **Contour Lines**,
 **Filled Contours**, **3D Surface**, **3D Wireframe** and **Pie Chart**.  A single curve switched to an error
@@ -37510,6 +37759,7 @@ the sections that style can use, and nothing else:
 | Line | Legend, Line, Fill under the curve |
 | Scatter | Legend, Marker, Fill under the curve |
 | Bar Chart | Legend, Bar properties |
+| Stacked Bar Chart | Legend, Bar properties |
 | Error Bar (Median, SD) | Legend, Marker, Line, Error bar properties |
 | Error Bar (Median, +error, -error) | Legend, Marker, Line, Error bar properties |
 | Histogram | Legend, Histogram properties |
@@ -37560,7 +37810,7 @@ for contour lines).  A diagram opened as a surface or as contours starts
 **without** a legend box - its colour bar is its legend - and the box can be
 switched on in `Curve properties` like any other.
 
-* **Bar properties** (visible for Bar Charts):
+* **Bar properties** (visible for Bar Charts and Stacked Bar Charts):
   * `Width`: the width of the bars in X-axis data units.
   * `Opacity (0-1)`: transparency of the bar fill (0.0 transparent, 1.0 opaque).
   * `Edge width`: thickness of the bar outline.
@@ -38117,6 +38367,18 @@ place on the page.
   are read from the axes once more, so what they show is what was really
   taken - a range that had to be tidied (a logarithmic axis, say) shows
   as it ended up, not as it was asked for.
+* **Number angle [°]** turns the numbers (or the names) of this axis, from
+  -90 to 90 degrees, counter-clockwise: `90` stands them upright, which
+  keeps long names under narrow bars from running into each other; `0` is
+  the usual level writing.
+* **Named ticks (N)** is there only when the axis writes **texts** at its
+  ticks instead of numbers - names a program gave it (`tick_labels`, see
+  `APlot from a program`), such as the positions of the planes of a model
+  with a true minus sign (`−179`, `−75`, `0`).  N says how many.  Switched
+  off, the numbers come back; the texts are not typed here.  A first column
+  of names gives its names to the X axis by itself (see `One single column:
+  the row number is the X axis`).  Both settings are saved with the graph
+  and written into the exported matplotlib script.
 * **Axis colour** at the end of the section: the colour of *this* axis line
   and of *its* tick marks.  Each of the three axes has its own, so a black
   bottom axis and a red right axis - matching a red curve - are one click
@@ -38553,7 +38815,7 @@ made by hand.
 | `graph.diagram(0)`, `graph.diagrams`, `graph.add_diagram("scatter")` | A diagram to change, all of them, one more. |
 | `graph.save("x.aplt")`, `graph.export("x.png", dpi=300)` | The graph file; the pictures (several diagrams give `x_1.png`, `x_2.png`, ...). |
 | `d.title(text, size, color)` | The title. |
-| `d.axis("x" / "y" / "y2", label, range=(low, high) or "auto", step, minor, scale, grid, ...)` | An axis. |
+| `d.axis("x" / "y" / "y2", label, range=(low, high) or "auto", step, minor, scale, grid, tick_labels, tick_rotation, ...)` | An axis.  `tick_labels` writes texts at chosen ticks instead of the numbers: `(position, text)` pairs, or the texts alone for the positions 1, 2, 3 ... (a bar per row); `[]` gives the numbers back.  `tick_rotation` turns the numbers or the texts, in degrees (90 stands them upright). |
 | `d.curve(column, label, legend, color, width, linestyle, marker, markersize, style, axis, visible, ...)` | A curve; `legend=False` takes its legend box away, `style` gives it a plot style of its own (symbols among lines), `axis="right"` puts it on the right Y axis. |
 | `d.surface(column, style, cmap, range, colorbar, bar_label, shading, levels, color, ...)` | The colour scale of a colour surface or contour plot; `color` draws contour lines in one colour. |
 | `d.legend(visible, position, size, step)` | The legend boxes, stacked from a corner (`"upper right"`, ...) or `"outside right"` of the plot area. |
@@ -38755,6 +39017,7 @@ The numbers follow Semantic Versioning, `MAJOR.MINOR.PATCH` - see
 
 | Version | Date | What changed |
 | --- | --- | --- |
+| 1.12.0 | 2026-12-12 | **Stacked bar chart**: a new plot style, `Stacked Bar Chart` (`stacked_bar` in a program), piles the bars of its columns on top of each other at the same X - the first column at the bottom, the next one on it, in the order of the legend.  Columns on the left and on the right Y axis make two separate piles, negative values hang below the zero line, and it has the same settings as the Bar Chart.  **Names under the bars**: an axis can write texts at chosen ticks instead of the numbers - sample names, or the positions of the planes of a model with a true minus sign (`−179`, `0`, `180`).  A program gives them with `d.axis("x", tick_labels=[...])`: `(position, text)` pairs, or the texts alone for the positions 1, 2, 3 ... (a bar per row); `[]` gives the numbers back.  A first column of names (`Solar, Wind, Hydro`), which already put the curves at the row numbers, now writes those names under the X axis instead of 1, 2, 3.  **Turned numbers**: `Number angle [°]` in the `Tick range, labels and fonts` section of every axis page (`tick_rotation` in a program) turns the numbers or the names of that axis from -90 to 90 degrees; 90 stands long names upright under narrow bars.  An axis with texts of a program shows `Named ticks (N)` beside it: switched off, the numbers come back.  Both settings are saved in the `.aplt` file (an older file opens with level numbers, as before) and written into the exported matplotlib script. |
 | 1.11.0 | 2026-12-11 | **Smoother plotting, live auto-update & refreshed toolbar**: added `Cmd/Ctrl+P` (Plot), `Cmd/Ctrl+U` (Update), a sliding `Auto` update switch (ON by default) that refreshes open diagrams live as the sheet changes, shorter label-aware default titles (`Data vs x` / `{y} vs {x}`), and custom icons for `Update` and `Regression`.  **Drag-and-drop, non-destructive multi-file import & row headers**: drop CSV/TXT/DAT/XLSX or `.aplt` files onto the main window or diagram windows (and name data files on the command line: `aplot.py data.csv`); dropping a `.aplt` onto an open graph offers a non-blocking choice (`Open in new window`, `Add to current graph`, or `Replace current graph`, with `Remember my choice` in `Settings > Questions`); `File > Import data` (`Cmd/Ctrl+I`) preserves existing tabs; right-clicking any cell or row number offers `Use Row N as Column Names`.  **Project safety & workspace navigation**: added `File > New graph` (`Cmd/Ctrl+N`), `File > Open Recent` (up to 12 files), an unsaved-changes title-bar indicator (`•`), periodic crash-recovery autosave (one snapshot per running APlot, written only when the unsaved work changed), meaningful dynamic diagram titles (`Graph N — Title`), a `Window` switcher menu (`F6`), a single-line context-sensitive diagram status bar, and a `?` / `Help > Keyboard shortcuts` cheat sheet.  **Quick-swatch colour picker & scientific colour palettes**: clicking any colour swatch opens a fast popover with active-palette swatches, grayscale & publication colours, recent colours, `#RRGGBB` hex input, and native OS fallback (any click outside it or `Esc` closes it); added 8 built-in palettes (Matplotlib, Okabe-Ito, Nature, Science, Paul Tol Bright/Muted, Viridis, Grayscale) selectable in `Settings > Plot`, `Title and fonts`, and diagram right-click → `Apply colour palette` (single-step `Undo`); the palette is saved with the graph and carried by `Copy graph style`, while locks and groups stay with their own graph.  **Diagram formatting row (Row 2), scientific symbols & precision layout**: added a second toolbar row on every diagram with `B` (Bold), `I` (Italic), multi-line `Align` (Left/Center/Right), multi-line `Edit text...`, `Ω Symbols ▾` (full lowercase & uppercase Greek alphabet + math variants, full Latin `A–Z`/`a–z` + accented letters, math/operators, units & Unicode super/subscripts), `x²`/`x₂` mathtext wrappers, quick symbol buttons, an **Align** icon menu (`Align` & `Distribute`), live **Smart Snap Guides** (`Snap`), **Object Locking** (`Lock` / `Cmd/Ctrl+L`), and **Persistent Grouping** (`Cmd/Ctrl+G` / `Shift+Cmd/Ctrl+G`, plus `Shift+click` multi-select).  A right click on a member of the selection keeps the selection (on another object it selects that object); bold, italic and alignment are saved, copied and written into exported matplotlib scripts; and top-row diagram tooltips pop up cleanly above their buttons without overlapping zoom controls.  **Writing in place**: `Enter` starts a new line (also on the numeric keypad); `Esc`, `Cmd/Ctrl+Enter` or a click elsewhere finishes and keeps the text; a selected part becomes bold or italic with `Cmd/Ctrl+B` / `Cmd/Ctrl+I` or `B` / `I` of the second row and **is shown so in the editor** - on the diagram and in the text fields of the property windows - while it is stored as `$\\mathbf{...}$` / `$\\mathit{...}$` (hand-written mathtext keeps working; an unchanged text stays as written); styled parts and the formulas of a bold or italic title are drawn in the font and style of their text; `x²` / `x₂` turn the selection into Unicode super- / subscript characters (`m²`, `s⁻¹`, `vₘₐₓ`; mathtext only where none exists); window titles show the text without markup; the text fields of the title, the axis labels, the legend boxes and the colour bar label grow with their lines (a label of two lines opens whole), `Enter` starts a line there and `Cmd/Ctrl+Enter` applies.  **Fix**: one double click opens the label window of an axis of a **graph in space** - before, every drawing put the x and y labels in the middle of a flat axis until the picture was painted, so the second click missed them and many clicks were needed; a double click whose two presses are a few pixels apart (a shaky hand) counts as one as well.  **Fix**: on Linux with Wayland (GNOME, KDE) a file dropped from the file manager onto the white sheet was refused, while one dropped on the grey part of the window opened - tkdnd before 2.10 fetched the dropped data on every pointer move and lost the drop to a "drag left" message arriving meanwhile; APlot now prefers the newer tkdnd of `tkinterdnd2` and gives an older one of the system (`apt install tkdnd`) the same two corrections.  **Fix**: a diagram, a property window or a sheet closed within seconds of a message (`New graph` right after `Lock` or `Apply colour palette`, for example) left a timer behind that could later call into another window and raise an error; the timers now go with their window. |
 | 1.10.2 | 2026-12-09 | **Property windows fit a 1280 x 800 screen**: `Curve properties` of ten of the fifteen plot styles (up to 970 points tall for a surface in space), `Axes properties` and the settings were taller than such a screen, and their buttons were out of reach below its edge.  Now the buttons of every property window stay at its bottom, and what is above them scrolls - with a scroll bar, the wheel and `Tab`, which brings the field it goes to into view - as soon as the whole window would not fit the screen; a window that fits looks as before.  In `Regression` the lists of parameters and of results still give up rows first.  **The opacity of a smooth colour surface**: with `Shading` set to `Smooth (colours blended)`, lowering `Opacity` made only the colour bar paler - a measured 512 x 512 grid (an SHG d-scan trace) stayed as solid as before, because its cells are smaller than a point of the screen and the edges of their smooth triangles, laid over each other, piled the opacity up again.  Such a surface now has the opacity that is set, on the screen, in the saved PNG, PDF and SVG (where matplotlib drew it opaque before; it goes into them as a picture now, which also makes the SVG of such a grid a few hundred kB instead of more than a gigabyte) and in the exported matplotlib program.  **Windows placed right on Linux**: the curve window that takes the place of another one (`Curve properties`, a curve chosen at its top) moved 7 points lower each time under GNOME, and a property window opened beside a diagram was not level with it - APlot took every title bar for 30 points tall, GNOME draws 37.  The title bar is now measured on the screen.  **The axes of a surface in space are named as they are**: `Axes properties` of a `3D Surface` or a `3D Wireframe` showed a `Left Y axis` and a `Right Y axis` page, although such a graph has three axes and no left or right side; its tabs are now `X axis`, `Y axis` and `Z axis` (with `Title and fonts` and `Frame and origin`), the direction box offers `No Y axis`, and the messages and the label window of the Y axis say `Y axis` as well.  **Fixes on macOS**: a script that had a pyplot figure in a Tk window - made and closed before `aplot.Graph` - no longer hangs while the graph is made; `Lowest Z` typed equal to `Highest Z` no longer leaves an empty colour bar behind; a field reached with `Tab` in a list that scrolls is shown whole, not cut by half a row; the manual shows the icon of APlot at its top. |
 | 1.10.1 | 2026-12-08 | **A big colour surface answers at once**: a measured 512 x 512 grid (an SHG d-scan trace, 262 144 points) took a third of a second for every test of what lies under the pointer - at every move of the mouse over the graph, and four or five times for one double click - and its first click another second; the surface is now found by the box of its cells (the same answer, in a hundredth of the time), and `Curve properties` opens in under half a second.  **Typing in `Curve properties` keeps up**: every key of the legend text drew the surface again eight times (once for every group of settings the window sends, changed or not) and then the whole diagram; a setting that did not change is not drawn again any more, and the legend text, the label of the colour bar and `Lowest Z` / `Highest Z` are drawn when the typing pauses, so the field shows every key at once.  **A colour bar begins and ends on a major tick**: an end of the colour scale that follows the data is rounded out to the next tick, as the range of an axis is (`0` ... `25000` instead of `-65` ... `20254`), on a step of 1, 2, 2.5 or 5 that the bar keeps for its ticks; on a logarithmic scale it goes to the next power of ten.  The fields of the `Colour bar` window show these ends.  **A logarithmic colour bar keeps its minor ticks**: with `Lowest Z` typed one decade lower (1e-5 instead of the 2e-5 of the data) matplotlib wrote only every other power and dropped the minor ticks altogether; up to ten decades every power is now written, with the eight minor ticks between, whatever range is typed - in the diagram and in the exported matplotlib program.  **The colour of the label of a colour bar** is chosen in the `Colour bar` window (`Label colour`) and in `Curve properties` beside `Colour bar label`; the two windows show the same colour, it is saved with the graph and written into the exported program.  **A script may draw with `matplotlib.pyplot` before `aplot.Graph`**: importing `aplot` chose the Tk backend of matplotlib for the whole script, so a script that had asked for `Agg` drew its pyplot figures in Tk windows of their own after all, and the hidden drawing session of `Graph` - started after one of those had been made and closed - never finished starting and the script hung.  APlot draws its diagrams without pyplot and now chooses the backend only when it runs as the program itself: a script keeps the backend it chose, and the order of its pyplot and APlot figures no longer matters.  A pyplot figure still open in a Tk window when `Graph` starts is named in the error, with how to close it.  **Markers are no longer cut by the frame**: rounded out to the ticks, the automatic range often ended exactly on the first or the last point, and the frame cut its marker in half (in a corner, to a quarter).  The range now takes in the markers as they are drawn, whatever their size: such an end moves out to the next tick (points 0 ... 10 give -2 ... 12), on a logarithmic axis to the next power.  A curve without markers, points clear of the ends and a range typed in are left as they were. |
@@ -44533,11 +44796,16 @@ class Diagram:
 
     def axis(self, which="x", *, label=None, range=None, step=None,
              minor=None, scale=None, grid=None, label_size=None,
-             tick_size=None, ends_on_ticks=None):
+             tick_size=None, ends_on_ticks=None, tick_labels=None,
+             tick_rotation=None):
         """`which`: "x", "y" or "y2".  `range` (low, high) or "auto";
         `step` the distance of the numbered ticks or "auto"; `scale`
         "linear", "log10", "log2" or "ln"; `grid` True/False (major lines)
-        or a dict of the grid settings."""
+        or a dict of the grid settings.  `tick_labels` writes texts at
+        chosen ticks instead of the numbers: (position, text) pairs, or
+        texts alone for the positions 1, 2, 3... (a bar per row); [] gives
+        the numbers back.  `tick_rotation` turns the numbers or texts
+        (degrees, counter-clockwise; 90 stands them upright)."""
         axes = self.state.get("axes") or {}
         if which not in axes:
             raise APlotError(f"the diagram has no {which!r} axis; it has "
@@ -44568,6 +44836,14 @@ class Diagram:
                            ("ends_on_ticks", ends_on_ticks)):
             if value is not None:
                 cfg[key] = value
+        if tick_labels is not None:
+            pairs = [one if isinstance(one, (list, tuple)) else (number, one)
+                     for number, one in enumerate(tick_labels, start=1)]
+            cfg["tick_labels"] = clean_tick_labels(pairs)
+            if len(cfg["tick_labels"]) != len(pairs):
+                raise APlotError("tick_labels: (position, text) pairs or texts")
+        if tick_rotation is not None:
+            cfg["tick_rotation"] = float(tick_rotation)
         return self
 
     def curve(self, column, *, label=None, legend=None, color=None,

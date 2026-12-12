@@ -35,7 +35,7 @@ It also answers a few questions on the command line:
 
 ## Version
 
-This is **APlot 1.11.0 (2026-12-11)**.  The number is written in one place
+This is **APlot 1.12.0 (2026-12-12)**.  The number is written in one place
 only, `APP_VERSION` near the top of `aplot.py` (with `APP_VERSION_DATE`
 beside it); the About window, `python3 aplot.py --version`, APlot.app on a
 Mac and every saved `.aplt` file (`application_version` in
@@ -207,9 +207,9 @@ Installing them:
   (once) - or in Terminal `xattr -dr com.apple.quarantine
   /Applications/APlot.app`.  "Read me first.txt" in the disk image says
   this, and the Quick Look extensions are in it as an optional `.zip`.
-* **.deb**: `sudo apt install ./aplot_1.11.0_amd64.deb` (a double click
+* **.deb**: `sudo apt install ./aplot_1.12.0_amd64.deb` (a double click
   opens it in the software installer too).  **.rpm**: `sudo dnf install
-  ./aplot-1.11.0-1.x86_64.rpm` (openSUSE: `sudo zypper install
+  ./aplot-1.12.0-1.x86_64.rpm` (openSUSE: `sudo zypper install
   --allow-unsigned-rpm ...`).  APlot is then in the applications menu,
   `aplot` starts it in a terminal, and the graph files have their icon and
   picture; it lives in `/usr/lib/aplot`, and even the thumbnailer runs on
@@ -273,8 +273,8 @@ updated with the newest `aplot.py` of the `main` branch, as always.
   the `.rpm` on Fedora and the `.msi` on Windows and tests each, and only
   then publishes the release with every package at once:
 
-        git tag -a v1.11.0 -m "APlot 1.11.0"
-        git push origin v1.11.0
+        git tag -a v1.12.0 -m "APlot 1.12.0"
+        git push origin v1.12.0
 
   (`Actions > Packages > Run workflow` builds and tests everything without
   a release; the packages are then downloads of that run.)  The releases
@@ -1050,6 +1050,12 @@ an immediate action with a style menu:
   * **Bar Chart**: Vertical rectangular bars for categorical, discrete, or
     binned data. Bar width, fill opacity (alpha), edge line width, and colors
     can be customized in Curve Properties.
+  * **Stacked Bar Chart**: The bars of every column drawn in this style are
+    piled on top of each other at the same X - the first column at the
+    bottom, the next one on it, and so on, in the order of the legend.
+    Columns on the left and on the right Y axis make two separate piles, and
+    negative values hang below the zero line.  It has the same settings as
+    the Bar Chart.
   * **Error Bar (Median, SD)**: Data points with vertical error bars and
     horizontal end caps, the **same length up and down**.  The columns are
     read **in pairs** - `x`, median, SD, median, SD, ... - so two Y columns
@@ -1423,7 +1429,7 @@ depends on the kind of diagram:
 
 | Diagram | The columns |
 | --- | --- |
-| Line + Symbol, Line, Scatter, Bar Chart | `x`, `y1`, `y2`, `y3`, ... - one curve per column |
+| Line + Symbol, Line, Scatter, Bar Chart, Stacked Bar Chart | `x`, `y1`, `y2`, `y3`, ... - one curve per column |
 | Error Bar (Median, SD) | `x`, `mean1`, `std1`, `mean2`, `std2`, ... - **in pairs** |
 | Error Bar (Median, +error, -error) | `x`, `mean1`, `up1`, `down1`, `mean2`, ... - **in threes** |
 | Histogram | **every** column on its own: a sample of raw values that the diagram counts itself |
@@ -1511,6 +1517,12 @@ number**, and the X axis is again called `Row`.  That is what makes a pie of
 such a table switchable to a line or a bar chart and back without an empty
 frame in between.  A number typed into the first column makes it the X axis
 again at once.
+
+**The names are written under the X axis.**  With such a first column the
+ticks of the X axis stand at the row numbers and carry the **names** -
+`Solar`, `Wind`, `Hydro` - instead of 1, 2, 3, so a bar chart of categories
+reads as one.  Long names can be turned upright with `Number angle [°]`
+(see `Axes properties`).
 
 ### Which columns are plotted, and against which axis
 
@@ -3059,8 +3071,9 @@ opening a window for each of them; the title of the window names the curve
 it shows.
 
 At the top of the dialog, a **Plot Style** dropdown selector allows switching the
-representation of any individual curve between all 15 styles: **Line +
-Symbol**, **Line**, **Scatter**, **Bar Chart**, **Error Bar (Median, SD)**,
+representation of any individual curve between all 16 styles: **Line +
+Symbol**, **Line**, **Scatter**, **Bar Chart**, **Stacked Bar Chart**,
+**Error Bar (Median, SD)**,
 **Error Bar (Median, +error, -error)**, **Histogram**, **Stairs**,
 **2D Histogram**, **Colour Surface (pcolor)**, **Contour Lines**,
 **Filled Contours**, **3D Surface**, **3D Wireframe** and **Pie Chart**.  A single curve switched to an error
@@ -3075,6 +3088,7 @@ the sections that style can use, and nothing else:
 | Line | Legend, Line, Fill under the curve |
 | Scatter | Legend, Marker, Fill under the curve |
 | Bar Chart | Legend, Bar properties |
+| Stacked Bar Chart | Legend, Bar properties |
 | Error Bar (Median, SD) | Legend, Marker, Line, Error bar properties |
 | Error Bar (Median, +error, -error) | Legend, Marker, Line, Error bar properties |
 | Histogram | Legend, Histogram properties |
@@ -3125,7 +3139,7 @@ for contour lines).  A diagram opened as a surface or as contours starts
 **without** a legend box - its colour bar is its legend - and the box can be
 switched on in `Curve properties` like any other.
 
-* **Bar properties** (visible for Bar Charts):
+* **Bar properties** (visible for Bar Charts and Stacked Bar Charts):
   * `Width`: the width of the bars in X-axis data units.
   * `Opacity (0-1)`: transparency of the bar fill (0.0 transparent, 1.0 opaque).
   * `Edge width`: thickness of the bar outline.
@@ -3682,6 +3696,18 @@ place on the page.
   are read from the axes once more, so what they show is what was really
   taken - a range that had to be tidied (a logarithmic axis, say) shows
   as it ended up, not as it was asked for.
+* **Number angle [°]** turns the numbers (or the names) of this axis, from
+  -90 to 90 degrees, counter-clockwise: `90` stands them upright, which
+  keeps long names under narrow bars from running into each other; `0` is
+  the usual level writing.
+* **Named ticks (N)** is there only when the axis writes **texts** at its
+  ticks instead of numbers - names a program gave it (`tick_labels`, see
+  `APlot from a program`), such as the positions of the planes of a model
+  with a true minus sign (`−179`, `−75`, `0`).  N says how many.  Switched
+  off, the numbers come back; the texts are not typed here.  A first column
+  of names gives its names to the X axis by itself (see `One single column:
+  the row number is the X axis`).  Both settings are saved with the graph
+  and written into the exported matplotlib script.
 * **Axis colour** at the end of the section: the colour of *this* axis line
   and of *its* tick marks.  Each of the three axes has its own, so a black
   bottom axis and a red right axis - matching a red curve - are one click
@@ -4118,7 +4144,7 @@ made by hand.
 | `graph.diagram(0)`, `graph.diagrams`, `graph.add_diagram("scatter")` | A diagram to change, all of them, one more. |
 | `graph.save("x.aplt")`, `graph.export("x.png", dpi=300)` | The graph file; the pictures (several diagrams give `x_1.png`, `x_2.png`, ...). |
 | `d.title(text, size, color)` | The title. |
-| `d.axis("x" / "y" / "y2", label, range=(low, high) or "auto", step, minor, scale, grid, ...)` | An axis. |
+| `d.axis("x" / "y" / "y2", label, range=(low, high) or "auto", step, minor, scale, grid, tick_labels, tick_rotation, ...)` | An axis.  `tick_labels` writes texts at chosen ticks instead of the numbers: `(position, text)` pairs, or the texts alone for the positions 1, 2, 3 ... (a bar per row); `[]` gives the numbers back.  `tick_rotation` turns the numbers or the texts, in degrees (90 stands them upright). |
 | `d.curve(column, label, legend, color, width, linestyle, marker, markersize, style, axis, visible, ...)` | A curve; `legend=False` takes its legend box away, `style` gives it a plot style of its own (symbols among lines), `axis="right"` puts it on the right Y axis. |
 | `d.surface(column, style, cmap, range, colorbar, bar_label, shading, levels, color, ...)` | The colour scale of a colour surface or contour plot; `color` draws contour lines in one colour. |
 | `d.legend(visible, position, size, step)` | The legend boxes, stacked from a corner (`"upper right"`, ...) or `"outside right"` of the plot area. |
