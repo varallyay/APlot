@@ -35,7 +35,7 @@ It also answers a few questions on the command line:
 
 ## Version
 
-This is **APlot 1.12.1 (2026-12-12)**.  The number is written in one place
+This is **APlot 1.12.2 (2026-12-14)**.  The number is written in one place
 only, `APP_VERSION` near the top of `aplot.py` (with `APP_VERSION_DATE`
 beside it); the About window, `python3 aplot.py --version`, APlot.app on a
 Mac and every saved `.aplt` file (`application_version` in
@@ -207,9 +207,9 @@ Installing them:
   (once) - or in Terminal `xattr -dr com.apple.quarantine
   /Applications/APlot.app`.  "Read me first.txt" in the disk image says
   this, and the Quick Look extensions are in it as an optional `.zip`.
-* **.deb**: `sudo apt install ./aplot_1.12.1_amd64.deb` (a double click
+* **.deb**: `sudo apt install ./aplot_1.12.2_amd64.deb` (a double click
   opens it in the software installer too).  **.rpm**: `sudo dnf install
-  ./aplot-1.12.1-1.x86_64.rpm` (openSUSE: `sudo zypper install
+  ./aplot-1.12.2-1.x86_64.rpm` (openSUSE: `sudo zypper install
   --allow-unsigned-rpm ...`).  APlot is then in the applications menu,
   `aplot` starts it in a terminal, and the graph files have their icon and
   picture; it lives in `/usr/lib/aplot`, and even the thumbnailer runs on
@@ -273,8 +273,8 @@ updated with the newest `aplot.py` of the `main` branch, as always.
   the `.rpm` on Fedora and the `.msi` on Windows and tests each, and only
   then publishes the release with every package at once:
 
-        git tag -a v1.12.1 -m "APlot 1.12.1"
-        git push origin v1.12.1
+        git tag -a v1.12.2 -m "APlot 1.12.2"
+        git push origin v1.12.2
 
   (`Actions > Packages > Run workflow` builds and tests everything without
   a release; the packages are then downloads of that run.)  The releases
@@ -723,7 +723,8 @@ from then on that step is done at once, without the window.  Each
 question is switched off on its own (switching off the one for columns
 leaves the one for rows), and `Settings > Questions` switches them on
 again.  Deleting a whole sheet (a tab) always asks, because `Undo` cannot
-bring a sheet back.
+bring a sheet back.  The offer to save when **one of several diagrams** of
+an edited graph is closed has the same box (see `Saving with one key`).
 
 Clearing, copying and pasting cells are done with the keys (`Delete`,
 `Ctrl/Cmd+C`, `Ctrl/Cmd+V`, `Ctrl/Cmd+X`) or with the `Edit` menu, which
@@ -1909,8 +1910,10 @@ whatever happens to the window.  The window is only a view of the page:
     `?`, as in an office program: a grey line with **`-`** and **`+`** at
     its ends and a round knob on it.  Slide the knob to the **right** to
     zoom in, to the **left** to zoom out (or click on the line); its middle
-    is the true size, 100%, where the knob stops for a moment.  `-` and `+`
-    zoom one step, and the number after them opens a little menu of the
+    is the true size, 100%, where the knob stops for a moment, and its
+    right end 600% (a page larger than A4 stops a little sooner).  It
+    zooms around the **middle of the window**: the point of the page there
+    stays there.  `-` and `+` zoom one step, and the number after them opens a little menu of the
     usual zooms, `Fit the window` and `True size`;
   * `Ctrl/Cmd`+`+` and `Ctrl/Cmd`+`-` from the keyboard, with `Ctrl/Cmd+0`
     for the true size of the page.
@@ -1950,7 +1953,7 @@ These constants at the top of `aplot.py` set the feel of it:
 | `ZOOM_WHEEL_UNIT` (4.0) | what counts as **one notch** when the system sends small numbers instead of the 120 a mouse wheel clicks (macOS does this for both the wheel and the trackpad).  **Raise it if the zoom runs away under two fingers**, lower it if it is too slow to answer. |
 | `ZOOM_MAX_NOTCHES` (2.0) | the most a **single** push may zoom, so one flick cannot jump across the whole range. |
 | `ZOOM_SETTLE_MS` (15) and `ZOOM_SETTLE_MAX_MS` (120) | the shortest and the longest wait before the gathered pushes are drawn. |
-| `ZOOM_MAX_PIXELS` (6 million) | the largest the page is ever drawn.  However far you zoom in, the page stops here - a page of tens of millions of pixels would crawl.  It is why `Ctrl/Cmd`+`+` stops at a different place for a large page than for a small one. |
+| `ZOOM_MAX_PIXELS` (40 million) | the largest the page is ever drawn.  However far you zoom in, the page stops here - enough for an A4 page at 600%, which already takes most of a second to draw; a larger page stops sooner.  It is why `Ctrl/Cmd`+`+` stops at a different place for a large page than for a small one. |
 | `ZOOM_BUTTON_STEP` (1.25) | one press of `-` or `+` on the toolbar. |
 | `SCROLL_NOTCH` (0.05) | how far the desk **scrolls** for one notch of the wheel or one push of a trackpad: a twentieth of what the window shows - half of the tenth it moved before.  A fast spin counts for up to two notches. |
 | `ZOOM_PRESETS` | the percentages the zoom button's menu offers. |
@@ -3954,8 +3957,13 @@ or leaving the program asks first (and when nothing has been changed, it simply 
 
 `Yes` saves it (asking for a name if the graph is new), `No` throws the
 changes away, `Cancel` leaves everything as it is.  With several diagrams
-open, closing one of them does not ask - only the **last** one carries the
-whole graph.
+open, closing **one of them** asks as well, when the graph has unsaved
+edits: `Save` writes the graph with that diagram still in it and then
+closes the window, `Don't save` simply closes it, `Cancel` keeps it open.
+That question has a **`Don't ask me again`** box - ticked, such a diagram
+closes at once from then on, and `Settings > Questions` (`Ask to save when
+closing one of several diagrams`) brings the question back.  The last
+diagram and leaving the program always ask.
 
 **Every way out asks the same question**: the close button of the window,
 `Quit` in the menu, and **`Cmd/Ctrl+Q`** - from the spreadsheet window and
@@ -4274,7 +4282,7 @@ less room than a title.
 | Arrows | The head type the arrow tool starts with, whether new arrows have heads at both ends (`Arrow heads at`), the head size in pixels, and the line style, thickness and colour of new arrows. |
 | Data files | Field separator and decimal sign of text data files (`auto` recognises them). |
 | Updates | Whether APlot looks for a new version on GitHub once a week, at the start (see `Updates`). |
-| Questions | Whether APlot asks before deleting rows and before deleting columns - each can be switched off in its own question window too (see `Questions that can be switched off`) - and what to do when a `.aplt` graph file is dropped onto a window that already holds another graph (`Ask every time`, `Open in new window`, `Add to current graph (merge)`, or `Replace current graph`). |
+| Questions | Whether APlot asks before deleting rows and before deleting columns, and whether it offers to save when one of several diagrams of an edited graph is closed - each can be switched off in its own question window too (see `Questions that can be switched off`) - and what to do when a `.aplt` graph file is dropped onto a window that already holds another graph (`Ask every time`, `Open in new window`, `Add to current graph (merge)`, or `Replace current graph`). |
 
 Window sizes and plot defaults are used by windows opened after saving;
 diagrams that are already open keep their settings.

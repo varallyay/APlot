@@ -129,7 +129,7 @@ BatchExportDialog        File > Batch export from template...
 
 Version
 -------
-1.12.1 (2026-12-12) - see `APP_VERSION` below and VERSION_HISTORY.md (the
+1.12.2 (2026-12-14) - see `APP_VERSION` below and VERSION_HISTORY.md (the
 same text as VERSION_HISTORY in this file).  Numbers follow Semantic Versioning: MAJOR.MINOR.PATCH.
 
 Developer
@@ -343,8 +343,8 @@ APP_WM_CLASS = "Aplot"
 # Each release also gets a line in VERSION_HISTORY (and VERSION_HISTORY.md), the
 # date below, the same number in the description at the top of this file -
 # and, with git, a tag: `git tag -a v1.0.0 -m "APlot 1.0.0"`.
-APP_VERSION = "1.12.1"
-APP_VERSION_DATE = "2026-12-12"
+APP_VERSION = "1.12.2"
+APP_VERSION_DATE = "2026-12-14"
 __version__ = APP_VERSION
 # The Quick Look extensions of a Mac (the APlotQuickLook folder) have their
 # own number: it is raised only when that folder changes, so an update of
@@ -784,9 +784,9 @@ PAGE_EDGE = "#5a5a61"       # a thin line around the page
 PAGE_MARGIN = 14            # pixels of desk left around the page
 ZOOM_MIN, ZOOM_MAX = 0.15, 6.0
 # ...and however far it is zoomed, the page is never drawn larger than
-# this many pixels altogether.  Drawing one is the slow part of zooming,
-# and a page of tens of millions of pixels would crawl.
-ZOOM_MAX_PIXELS = 6.0e6
+# this many pixels altogether.  Drawing one is the slow part of zooming:
+# at the top of the range a page of A4 takes most of a second to draw.
+ZOOM_MAX_PIXELS = 4.0e7    # an A4 page reaches ZOOM_MAX (600%) within it
 # how much one notch of the wheel zooms.  1.05 is five per cent a notch -
 # small enough that a trackpad, which sends a stream of little pushes,
 # glides instead of jumping.  Raise it for coarser steps.
@@ -1824,6 +1824,8 @@ DEFAULTS = {
     "confirm": {
         "delete_rows": True, "delete_columns": True,
         "drop_project": "Ask every time",
+        # closing one of several diagrams of an edited graph
+        "close_diagram": True,
     },
     # not shown: what the looking for new versions remembers
     "update_state": {
@@ -2028,6 +2030,8 @@ SETTINGS_SPEC = [
     ("confirm", "Questions", [
         ("delete_rows", "Ask before deleting rows", "bool"),
         ("delete_columns", "Ask before deleting columns", "bool"),
+        ("close_diagram", "Ask to save when closing one of several diagrams",
+         "bool"),
         ("drop_project", "When dropping a .aplt graph onto an open graph",
          "choice", names(DROP_PROJECT_MODES)),
     ]),
@@ -3623,6 +3627,7 @@ class PairedFields:
 # else stands in its place (a script answers every question "no", a test
 # answers them itself), the questions go there instead of to a window
 _TK_ASKYESNO = messagebox.askyesno
+_TK_ASKYESNOCANCEL = messagebox.askyesnocancel
 
 
 _TK_SHOWINFO = messagebox.showinfo    # replaced in the tests: then it is used
@@ -3752,6 +3757,77 @@ def ask_yes_no_again(parent, title, message):
     yes.focus_set()
     window.wait_window()
     return result["answer"], not skip.get()
+
+
+def ask_save_again(parent, title, message):
+    """Save / Don't save / Cancel, with a "Don't ask me again" box under it.
+
+    Returns (answer, again): answer is True (save), False (do not save) or
+    None (cancel); `again` is False when the box was ticked.  Return is
+    Save, Escape and closing the window are Cancel.  A replaced
+    `messagebox.askyesnocancel` (see `_TK_ASKYESNOCANCEL`) answers
+    instead, and then the question is always asked again."""
+    if messagebox.askyesnocancel is not _TK_ASKYESNOCANCEL:
+        return messagebox.askyesnocancel(title, message, parent=parent), True
+    window = tk.Toplevel(parent)
+    window.withdraw()
+    window.title(title)
+    window.resizable(False, False)
+    try:
+        window.transient(parent.winfo_toplevel())
+    except (tk.TclError, AttributeError):
+        pass
+    result = {"answer": None}
+    skip = tk.BooleanVar(master=window, value=False)
+    body = ttk.Frame(window, padding=(18, 16, 18, 12))
+    body.pack(fill="both", expand=True)
+    ttk.Label(body, text=message, justify="left",
+              wraplength=420).pack(anchor="w")
+    ttk.Checkbutton(body, text="Don't ask me again when closing a diagram "
+                    "(Settings > Questions asks again)",
+                    variable=skip).pack(anchor="w", pady=(12, 0))
+    bar = ttk.Frame(body)
+    bar.pack(fill="x", pady=(14, 0))
+
+    def close(answer):
+        result["answer"] = answer
+        try:
+            window.grab_release()
+        except tk.TclError:
+            pass
+        window.destroy()
+
+    cancel = ttk.Button(bar, text="Cancel", command=lambda: close(None))
+    discard = ttk.Button(bar, text="Don't save", command=lambda: close(False))
+    save = ttk.Button(bar, text="Save", default="active",
+                      command=lambda: close(True))
+    save.pack(side="right")
+    cancel.pack(side="right", padx=(0, 6))
+    discard.pack(side="left")
+    window.bind("<Return>", lambda _e: close(True))
+    window.bind("<KP_Enter>", lambda _e: close(True))
+    window.bind("<Escape>", lambda _e: close(None))
+    window.protocol("WM_DELETE_WINDOW", lambda: close(None))
+    window.update_idletasks()
+    try:                                  # over the middle of its window
+        owner = parent.winfo_toplevel()
+        x = owner.winfo_rootx() + (owner.winfo_width()
+                                   - window.winfo_reqwidth()) // 2
+        y = owner.winfo_rooty() + (owner.winfo_height()
+                                   - window.winfo_reqheight()) // 3
+        window.geometry(f"+{max(0, x)}+{max(0, y)}")
+    except (tk.TclError, AttributeError):
+        pass
+    window.deiconify()
+    try:
+        window.grab_set()
+    except tk.TclError:
+        pass
+    save.focus_set()
+    window.wait_window()
+    answer = result["answer"]
+    # Cancel changes nothing - not even whether the question comes again
+    return answer, (answer is None or not skip.get())
 
 
 def ask_drop_project_action(parent, filename, on_choice=None):
@@ -19475,6 +19551,7 @@ class ZoomSlider(tk.Frame):
         self.high = max(1.001, float(high))
         self.value = 1.0
         self.dragging = False
+        self._grab = 0.0           # where on the knob the hand holds it
         self._hot = False
 
         def sign(text, command, hint):
@@ -19565,7 +19642,7 @@ class ZoomSlider(tk.Frame):
         return self.high ** (2.0 * fraction - 1.0)
 
     def _place_knob(self):
-        x = self._pad + self.fraction_of(self.value) * self.LENGTH
+        x = self.knob_x()
         y, r = self.HEIGHT / 2.0, self.RADIUS
         try:
             self.track.coords(self._knob, x - r, y - r, x + r, y + r)
@@ -19597,15 +19674,27 @@ class ZoomSlider(tk.Frame):
             return 1.0                       # the middle holds the true size
         return self.zoom_of((float(x) - self._pad) / self.LENGTH)
 
+    def knob_x(self):
+        """Where the middle of the knob is on the canvas of the line."""
+        return self._pad + self.fraction_of(self.value) * self.LENGTH
+
     def _press(self, event):
+        """A press on the knob takes hold of it where it is - the zoom
+        does not change until it is moved; a press beside it on the line
+        puts the knob there."""
         self.dragging = True
         self._light(True)
+        here = self.knob_x()
+        if abs(float(event.x) - here) <= self.RADIUS + 2:
+            self._grab = here - float(event.x)
+            return "break"
+        self._grab = 0.0
         return self._slide(event)
 
     def _slide(self, event):
         if not self.dragging:
             return "break"
-        self.value = self._zoom_at(event.x)
+        self.value = self._zoom_at(float(event.x) + self._grab)
         self._place_knob()
         try:
             self.percent.configure(text=f"{self.value * 100:.0f}%")
@@ -20513,12 +20602,15 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         and everything on it keeps its proportions.  It is done by drawing
         the same figure at a higher or lower resolution, so the curves, the
         texts and the line widths all grow and shrink together.  When the
-        pointer is over the page, the point under it stays under it.
+        pointer is over the page, the point under it stays under it; a zoom
+        that comes without a pointer (the slider, a menu) keeps the point of
+        the page in the middle of the window where it is.
         """
         zoom = min(max(float(zoom), ZOOM_MIN), self.zoom_ceiling())
         if abs(zoom - self.zoom) < 1e-6:
             return self.zoom
         held = self._page_point_at(event)
+        middle = self.view_center() if held is None else None
         ratio = zoom / self.zoom
         self.zoom = zoom
         # everything below asks for a new drawing; they are held back and
@@ -20536,6 +20628,8 @@ class PlotWindow(AfterGuard, tk.Toplevel):
             self._refresh_handles()
             if held is not None:
                 self._keep_page_point(held, event)
+            elif middle is not None:
+                self.show_view_center(middle)
         self.draw()
         self._show_zoom()
         self.flash(f"Zoom {self.zoom * 100:.0f}%")
@@ -20738,7 +20832,8 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         slider = ZoomSlider(
             status,
             on_zoom=self.zoom_to,
-            on_step=lambda way: self.zoom_gesture(
+            # the middle of the window stays where it is, as for the knob
+            on_step=lambda way: self.zoom_by(
                 ZOOM_BUTTON_STEP if way > 0 else 1.0 / ZOOM_BUTTON_STEP),
             on_menu=self.show_zoom_menu,
             on_release=self._show_zoom)
@@ -27884,6 +27979,9 @@ class PlotWindow(AfterGuard, tk.Toplevel):
                                 ZOOM_MIN), ZOOM_MAX)   # the ceiling needs
             self.zoom = min(self.zoom, self.zoom_ceiling())   # the page size
             self.fig.set_dpi(self.render_dpi())
+            # the slider shows the zoom the graph was saved with - left at
+            # 100%, its first touch zoomed the page back to that
+            self._show_zoom()
             self.set_page_size(figure.get("width", self.page_size[0]),
                                figure.get("height", self.page_size[1]),
                                redraw=False)
@@ -35100,7 +35198,7 @@ It also answers a few questions on the command line:
 
 ## Version
 
-This is **APlot 1.12.1 (2026-12-12)**.  The number is written in one place
+This is **APlot 1.12.2 (2026-12-14)**.  The number is written in one place
 only, `APP_VERSION` near the top of `aplot.py` (with `APP_VERSION_DATE`
 beside it); the About window, `python3 aplot.py --version`, APlot.app on a
 Mac and every saved `.aplt` file (`application_version` in
@@ -35272,9 +35370,9 @@ Installing them:
   (once) - or in Terminal `xattr -dr com.apple.quarantine
   /Applications/APlot.app`.  "Read me first.txt" in the disk image says
   this, and the Quick Look extensions are in it as an optional `.zip`.
-* **.deb**: `sudo apt install ./aplot_1.12.1_amd64.deb` (a double click
+* **.deb**: `sudo apt install ./aplot_1.12.2_amd64.deb` (a double click
   opens it in the software installer too).  **.rpm**: `sudo dnf install
-  ./aplot-1.12.1-1.x86_64.rpm` (openSUSE: `sudo zypper install
+  ./aplot-1.12.2-1.x86_64.rpm` (openSUSE: `sudo zypper install
   --allow-unsigned-rpm ...`).  APlot is then in the applications menu,
   `aplot` starts it in a terminal, and the graph files have their icon and
   picture; it lives in `/usr/lib/aplot`, and even the thumbnailer runs on
@@ -35338,8 +35436,8 @@ updated with the newest `aplot.py` of the `main` branch, as always.
   the `.rpm` on Fedora and the `.msi` on Windows and tests each, and only
   then publishes the release with every package at once:
 
-        git tag -a v1.12.1 -m "APlot 1.12.1"
-        git push origin v1.12.1
+        git tag -a v1.12.2 -m "APlot 1.12.2"
+        git push origin v1.12.2
 
   (`Actions > Packages > Run workflow` builds and tests everything without
   a release; the packages are then downloads of that run.)  The releases
@@ -35788,7 +35886,8 @@ from then on that step is done at once, without the window.  Each
 question is switched off on its own (switching off the one for columns
 leaves the one for rows), and `Settings > Questions` switches them on
 again.  Deleting a whole sheet (a tab) always asks, because `Undo` cannot
-bring a sheet back.
+bring a sheet back.  The offer to save when **one of several diagrams** of
+an edited graph is closed has the same box (see `Saving with one key`).
 
 Clearing, copying and pasting cells are done with the keys (`Delete`,
 `Ctrl/Cmd+C`, `Ctrl/Cmd+V`, `Ctrl/Cmd+X`) or with the `Edit` menu, which
@@ -36974,8 +37073,10 @@ whatever happens to the window.  The window is only a view of the page:
     `?`, as in an office program: a grey line with **`-`** and **`+`** at
     its ends and a round knob on it.  Slide the knob to the **right** to
     zoom in, to the **left** to zoom out (or click on the line); its middle
-    is the true size, 100%, where the knob stops for a moment.  `-` and `+`
-    zoom one step, and the number after them opens a little menu of the
+    is the true size, 100%, where the knob stops for a moment, and its
+    right end 600% (a page larger than A4 stops a little sooner).  It
+    zooms around the **middle of the window**: the point of the page there
+    stays there.  `-` and `+` zoom one step, and the number after them opens a little menu of the
     usual zooms, `Fit the window` and `True size`;
   * `Ctrl/Cmd`+`+` and `Ctrl/Cmd`+`-` from the keyboard, with `Ctrl/Cmd+0`
     for the true size of the page.
@@ -37015,7 +37116,7 @@ These constants at the top of `aplot.py` set the feel of it:
 | `ZOOM_WHEEL_UNIT` (4.0) | what counts as **one notch** when the system sends small numbers instead of the 120 a mouse wheel clicks (macOS does this for both the wheel and the trackpad).  **Raise it if the zoom runs away under two fingers**, lower it if it is too slow to answer. |
 | `ZOOM_MAX_NOTCHES` (2.0) | the most a **single** push may zoom, so one flick cannot jump across the whole range. |
 | `ZOOM_SETTLE_MS` (15) and `ZOOM_SETTLE_MAX_MS` (120) | the shortest and the longest wait before the gathered pushes are drawn. |
-| `ZOOM_MAX_PIXELS` (6 million) | the largest the page is ever drawn.  However far you zoom in, the page stops here - a page of tens of millions of pixels would crawl.  It is why `Ctrl/Cmd`+`+` stops at a different place for a large page than for a small one. |
+| `ZOOM_MAX_PIXELS` (40 million) | the largest the page is ever drawn.  However far you zoom in, the page stops here - enough for an A4 page at 600%, which already takes most of a second to draw; a larger page stops sooner.  It is why `Ctrl/Cmd`+`+` stops at a different place for a large page than for a small one. |
 | `ZOOM_BUTTON_STEP` (1.25) | one press of `-` or `+` on the toolbar. |
 | `SCROLL_NOTCH` (0.05) | how far the desk **scrolls** for one notch of the wheel or one push of a trackpad: a twentieth of what the window shows - half of the tenth it moved before.  A fast spin counts for up to two notches. |
 | `ZOOM_PRESETS` | the percentages the zoom button's menu offers. |
@@ -39019,8 +39120,13 @@ or leaving the program asks first (and when nothing has been changed, it simply 
 
 `Yes` saves it (asking for a name if the graph is new), `No` throws the
 changes away, `Cancel` leaves everything as it is.  With several diagrams
-open, closing one of them does not ask - only the **last** one carries the
-whole graph.
+open, closing **one of them** asks as well, when the graph has unsaved
+edits: `Save` writes the graph with that diagram still in it and then
+closes the window, `Don't save` simply closes it, `Cancel` keeps it open.
+That question has a **`Don't ask me again`** box - ticked, such a diagram
+closes at once from then on, and `Settings > Questions` (`Ask to save when
+closing one of several diagrams`) brings the question back.  The last
+diagram and leaving the program always ask.
 
 **Every way out asks the same question**: the close button of the window,
 `Quit` in the menu, and **`Cmd/Ctrl+Q`** - from the spreadsheet window and
@@ -39339,7 +39445,7 @@ less room than a title.
 | Arrows | The head type the arrow tool starts with, whether new arrows have heads at both ends (`Arrow heads at`), the head size in pixels, and the line style, thickness and colour of new arrows. |
 | Data files | Field separator and decimal sign of text data files (`auto` recognises them). |
 | Updates | Whether APlot looks for a new version on GitHub once a week, at the start (see `Updates`). |
-| Questions | Whether APlot asks before deleting rows and before deleting columns - each can be switched off in its own question window too (see `Questions that can be switched off`) - and what to do when a `.aplt` graph file is dropped onto a window that already holds another graph (`Ask every time`, `Open in new window`, `Add to current graph (merge)`, or `Replace current graph`). |
+| Questions | Whether APlot asks before deleting rows and before deleting columns, and whether it offers to save when one of several diagrams of an edited graph is closed - each can be switched off in its own question window too (see `Questions that can be switched off`) - and what to do when a `.aplt` graph file is dropped onto a window that already holds another graph (`Ask every time`, `Open in new window`, `Add to current graph (merge)`, or `Replace current graph`). |
 
 Window sizes and plot defaults are used by windows opened after saving;
 diagrams that are already open keep their settings.
@@ -39427,6 +39533,7 @@ The numbers follow Semantic Versioning, `MAJOR.MINOR.PATCH` - see
 
 | Version | Date | What changed |
 | --- | --- | --- |
+| 1.12.2 | 2026-12-14 | **The zoom slider**: the slider, `-` / `+` and the zoom menu zoom around the **middle of the window** (the point of the page there stays there; before, the page slid off towards its top left corner), and the zoom reaches **600%** - it stopped at about 250% for an A4 page (the page may now be drawn up to 40 million pixels).  **Closing one of several diagrams asks**: when the graph has unsaved edits, closing one diagram while others stay open offers `Save` / `Don't save` / `Cancel` (before, only the last one asked), with a `Don't ask me again` box; `Settings > Questions` brings the question back.  **A graph opens with the slider at its zoom**: a graph saved at 133% was shown at 133%, but the slider stood at 100%, and its first touch zoomed the page back to 100%; the slider now shows the zoom the graph opens with, and a press on the knob takes hold of it where it is - the zoom changes only when it is moved (a press beside the knob on the line still puts it there). |
 | 1.12.1 | 2026-12-12 | **A tidier text row on the diagram**: `Edit text...` is gone - a double click on a text opens it for editing (a slow second click still writes on the diagram itself).  The `Align:` box gives way to **three buttons with icons** - lines of text set to the left, the centre and the right - the one in force pressed in.  **Underline**: a `U` button after `B` and `I` underlines the whole selected title, axis label, legend box or text box (every line, turned with the text); matplotlib cannot underline, so APlot draws the line - it is in exported pictures and PDFs and saved in `.aplt` files, but not in an exported Matplotlib script.  The Lock button shows a **padlock** (shut and pressed in when the selection is locked) instead of a word.  **Snapping is always on**: the `Snap` button is gone; hold `Cmd` (macOS) or `Ctrl` while dragging to move an object freely.  **Zoom slider**: the zoom left the top toolbar for the bottom line of the window, left of `?` - a grey line with `-` and `+` at its ends and a round knob that slides right to zoom in and left to zoom out, 100% in the middle; `-` / `+` step, and the number after them opens the usual zooms. |
 | 1.12.0 | 2026-12-12 | **Stacked bar chart**: a new plot style, `Stacked Bar Chart` (`stacked_bar` in a program), piles the bars of its columns on top of each other at the same X - the first column at the bottom, the next one on it, in the order of the legend.  Columns on the left and on the right Y axis make two separate piles, negative values hang below the zero line, and it has the same settings as the Bar Chart.  **Names under the bars**: an axis can write texts at chosen ticks instead of the numbers - sample names, or the positions of the planes of a model with a true minus sign (`−179`, `0`, `180`).  A program gives them with `d.axis("x", tick_labels=[...])`: `(position, text)` pairs, or the texts alone for the positions 1, 2, 3 ... (a bar per row); `[]` gives the numbers back.  A first column of names (`Solar, Wind, Hydro`), which already put the curves at the row numbers, now writes those names under the X axis instead of 1, 2, 3.  **Turned numbers**: `Number angle [°]` in the `Tick range, labels and fonts` section of every axis page (`tick_rotation` in a program) turns the numbers or the names of that axis from -90 to 90 degrees; 90 stands long names upright under narrow bars.  An axis with texts of a program shows `Named ticks (N)` beside it: switched off, the numbers come back.  Both settings are saved in the `.aplt` file (an older file opens with level numbers, as before) and written into the exported matplotlib script. |
 | 1.11.0 | 2026-12-11 | **Smoother plotting, live auto-update & refreshed toolbar**: added `Cmd/Ctrl+P` (Plot), `Cmd/Ctrl+U` (Update), a sliding `Auto` update switch (ON by default) that refreshes open diagrams live as the sheet changes, shorter label-aware default titles (`Data vs x` / `{y} vs {x}`), and custom icons for `Update` and `Regression`.  **Drag-and-drop, non-destructive multi-file import & row headers**: drop CSV/TXT/DAT/XLSX or `.aplt` files onto the main window or diagram windows (and name data files on the command line: `aplot.py data.csv`); dropping a `.aplt` onto an open graph offers a non-blocking choice (`Open in new window`, `Add to current graph`, or `Replace current graph`, with `Remember my choice` in `Settings > Questions`); `File > Import data` (`Cmd/Ctrl+I`) preserves existing tabs; right-clicking any cell or row number offers `Use Row N as Column Names`.  **Project safety & workspace navigation**: added `File > New graph` (`Cmd/Ctrl+N`), `File > Open Recent` (up to 12 files), an unsaved-changes title-bar indicator (`•`), periodic crash-recovery autosave (one snapshot per running APlot, written only when the unsaved work changed), meaningful dynamic diagram titles (`Graph N — Title`), a `Window` switcher menu (`F6`), a single-line context-sensitive diagram status bar, and a `?` / `Help > Keyboard shortcuts` cheat sheet.  **Quick-swatch colour picker & scientific colour palettes**: clicking any colour swatch opens a fast popover with active-palette swatches, grayscale & publication colours, recent colours, `#RRGGBB` hex input, and native OS fallback (any click outside it or `Esc` closes it); added 8 built-in palettes (Matplotlib, Okabe-Ito, Nature, Science, Paul Tol Bright/Muted, Viridis, Grayscale) selectable in `Settings > Plot`, `Title and fonts`, and diagram right-click → `Apply colour palette` (single-step `Undo`); the palette is saved with the graph and carried by `Copy graph style`, while locks and groups stay with their own graph.  **Diagram formatting row (Row 2), scientific symbols & precision layout**: added a second toolbar row on every diagram with `B` (Bold), `I` (Italic), multi-line `Align` (Left/Center/Right), multi-line `Edit text...`, `Ω Symbols ▾` (full lowercase & uppercase Greek alphabet + math variants, full Latin `A–Z`/`a–z` + accented letters, math/operators, units & Unicode super/subscripts), `x²`/`x₂` mathtext wrappers, quick symbol buttons, an **Align** icon menu (`Align` & `Distribute`), live **Smart Snap Guides** (`Snap`), **Object Locking** (`Lock` / `Cmd/Ctrl+L`), and **Persistent Grouping** (`Cmd/Ctrl+G` / `Shift+Cmd/Ctrl+G`, plus `Shift+click` multi-select).  A right click on a member of the selection keeps the selection (on another object it selects that object); bold, italic and alignment are saved, copied and written into exported matplotlib scripts; and top-row diagram tooltips pop up cleanly above their buttons without overlapping zoom controls.  **Writing in place**: `Enter` starts a new line (also on the numeric keypad); `Esc`, `Cmd/Ctrl+Enter` or a click elsewhere finishes and keeps the text; a selected part becomes bold or italic with `Cmd/Ctrl+B` / `Cmd/Ctrl+I` or `B` / `I` of the second row and **is shown so in the editor** - on the diagram and in the text fields of the property windows - while it is stored as `$\\mathbf{...}$` / `$\\mathit{...}$` (hand-written mathtext keeps working; an unchanged text stays as written); styled parts and the formulas of a bold or italic title are drawn in the font and style of their text; `x²` / `x₂` turn the selection into Unicode super- / subscript characters (`m²`, `s⁻¹`, `vₘₐₓ`; mathtext only where none exists); window titles show the text without markup; the text fields of the title, the axis labels, the legend boxes and the colour bar label grow with their lines (a label of two lines opens whole), `Enter` starts a line there and `Cmd/Ctrl+Enter` applies.  **Fix**: one double click opens the label window of an axis of a **graph in space** - before, every drawing put the x and y labels in the middle of a flat axis until the picture was painted, so the second click missed them and many clicks were needed; a double click whose two presses are a few pixels apart (a shaky hand) counts as one as well.  **Fix**: on Linux with Wayland (GNOME, KDE) a file dropped from the file manager onto the white sheet was refused, while one dropped on the grey part of the window opened - tkdnd before 2.10 fetched the dropped data on every pointer move and lost the drop to a "drag left" message arriving meanwhile; APlot now prefers the newer tkdnd of `tkinterdnd2` and gives an older one of the system (`apt install tkdnd`) the same two corrections.  **Fix**: a diagram, a property window or a sheet closed within seconds of a message (`New graph` right after `Lock` or `Apply colour palette`, for example) left a timer behind that could later call into another window and raise an error; the timers now go with their window. |
@@ -42458,8 +42565,47 @@ class App:
         self._was_saved = not self.is_modified()
         others = [one for one in self.open_windows() if one is not window]
         if others:
-            return True
+            return bool(self._may_close_diagram(window))
         return bool(self._may_discard("Close the diagram"))
+
+    def _may_close_diagram(self, window):
+        """One of several diagrams is closed: offer to save the graph first.
+
+        The graph lives on in the other diagrams, so the question can be
+        switched off ("Don't ask me again", or `Settings > Questions`);
+        the last diagram and leaving the program always ask.  `Save` writes
+        the graph as it is now - this diagram in it - and then closes the
+        window.  False means "do not close"."""
+        self._just_saved = False
+        if not self.is_modified():
+            return True
+        try:
+            wanted = bool(self.settings.get("confirm", "close_diagram"))
+        except KeyError:
+            wanted = True
+        if not wanted:
+            return True
+        try:
+            name = window.window_label()
+        except (AttributeError, tk.TclError):
+            name = "This diagram"
+        answer, again = ask_save_again(
+            window if window.winfo_exists() else self.root,
+            "Close the diagram",
+            f"{name}\n\nThe graph has been edited and not saved.  Save it "
+            "now, with this diagram in it, before the diagram is closed?")
+        if answer is None:              # Cancel: the window stays open
+            return False
+        if not again:
+            self.settings.set("confirm", "close_diagram", False)
+            try:
+                self.settings.save()
+            except OSError:
+                pass
+        if answer:                      # Save (asks for a name if it is new)
+            self._just_saved = bool(self.save_graph())
+            return self._just_saved
+        return True                     # close it without saving
 
     def plot_closed(self, window):
         """The diagram is gone; a graph in step with its file stays in step.
