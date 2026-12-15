@@ -6,6 +6,9 @@ APlot is a small desktop program for typing or loading tabular data and
 turning it into a Matplotlib diagram whose every detail can be changed by
 clicking on it.  It is a **single Python file**.
 
+**Website:** <https://varallyay.github.io/aplot.html> - features,
+screenshots, downloads and how to cite APlot.
+
 Start it with:
 
     python3 aplot.py
