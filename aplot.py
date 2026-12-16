@@ -129,13 +129,17 @@ BatchExportDialog        File > Batch export from template...
 
 Version
 -------
-1.12.2 (2026-12-14) - see `APP_VERSION` below and VERSION_HISTORY.md (the
+1.12.3 (2026-12-16) - see `APP_VERSION` below and VERSION_HISTORY.md (the
 same text as VERSION_HISTORY in this file).  Numbers follow Semantic Versioning: MAJOR.MINOR.PATCH.
 
 Developer
 ----------
-Zoltán Várallyay, PhD, Sept 2026, Budapest, Hungary
+Zoltán Várallyay, PhD
 with the help of AI technology (Antigravity, Claude)
+
+Website: https://varallyay.github.io/aplot.html
+Cite as: Z. Várallyay, "APlot - Data Visualizer," Zenodo, 2026,
+doi: 10.5281/zenodo.24778936
 """
 
 from __future__ import annotations
@@ -160,6 +164,7 @@ import tempfile
 import time
 import unicodedata
 import warnings
+import webbrowser
 import zipfile
 from pathlib import Path
 
@@ -343,16 +348,21 @@ APP_WM_CLASS = "Aplot"
 # Each release also gets a line in VERSION_HISTORY (and VERSION_HISTORY.md), the
 # date below, the same number in the description at the top of this file -
 # and, with git, a tag: `git tag -a v1.0.0 -m "APlot 1.0.0"`.
-APP_VERSION = "1.12.2"
-APP_VERSION_DATE = "2026-12-14"
+APP_VERSION = "1.12.3"
+APP_VERSION_DATE = "2026-12-16"
 __version__ = APP_VERSION
 # The Quick Look extensions of a Mac (the APlotQuickLook folder) have their
 # own number: it is raised only when that folder changes, so an update of
 # APlot knows whether they have to be built and installed again.
 QUICKLOOK_VERSION = "1.0.0"
 # who made it: the end of the description at the top, and the About window
-DEVELOPER = ("Zoltán Várallyay, PhD, Sept 2026, Budapest, Hungary\n"
+DEVELOPER = ("Zoltán Várallyay, PhD\n"
              "with the help of AI technology (Antigravity, Claude)")
+# where APlot is presented, and how a paper names it (the About window)
+APP_WEBSITE = "https://varallyay.github.io/aplot.html"
+APP_DOI = "10.5281/zenodo.24778936"
+APP_CITATION = ("Z. V\u00e1rallyay, \u201cAPlot \u2013 Data Visualizer,\u201d "
+                f"Zenodo, 2026, doi: {APP_DOI}")
 APP_ID = "hu.feti.aplot"        # what macOS calls the program among its own
 BUNDLE_MARK = "APLOT_APP_BUNDLE"   # set by the launcher of APlot.app
 PROJECT_SUFFIX = ".aplt"
@@ -3634,12 +3644,42 @@ _TK_SHOWINFO = messagebox.showinfo    # replaced in the tests: then it is used
 ABOUT_ICON_SIZE = 96                   # the icon in the About window
 
 
-def show_about_window(parent, title, message, icon_size=ABOUT_ICON_SIZE):
+def link_ink(widget):
+    """The colour of a link: the system's own on a Mac, else a blue that
+    reads on the background of the theme, light or dark."""
+    if sys.platform == "darwin":
+        try:
+            widget.winfo_rgb("systemLinkColor")
+            return "systemLinkColor"
+        except tk.TclError:
+            pass
+    try:
+        ground = ttk.Style(widget).lookup("TFrame", "background") or "white"
+        red, green, blue = (one / 65535.0 for one in widget.winfo_rgb(ground))
+        dark = 0.299 * red + 0.587 * green + 0.114 * blue < 0.5
+    except tk.TclError:
+        dark = False
+    return "#4ea1ff" if dark else "#0b62d6"
+
+
+def open_website(url=None):
+    """Open `url` (the website of APlot) in the browser of the system."""
+    try:
+        return bool(webbrowser.open(url or APP_WEBSITE, new=2))
+    except (webbrowser.Error, OSError):
+        return False
+
+
+def show_about_window(parent, title, message, icon_size=ABOUT_ICON_SIZE,
+                      link=None, citation=None, footer=None):
     """The About window with the icon of APlot beside the text.
 
-    What `messagebox.showinfo` is on a Mac, where the system's message box
-    shows the program's icon by itself.  Returns False when the window
-    could not be made (then the plain message box is the answer).
+    `message` comes first; under it the website `link` (a click opens it
+    in the browser), the `citation` of the program with a `Copy citation`
+    button, and the `footer`.  The window is drawn by the program on every
+    system: the message box of the system cannot hold a link.  Returns
+    False when the window could not be made (then the plain message box
+    is the answer).
     """
     photo = app_icon_photo(icon_size)
     try:
@@ -3658,8 +3698,46 @@ def show_about_window(parent, title, message, icon_size=ABOUT_ICON_SIZE):
     if photo is not None:
         ttk.Label(body, image=photo).grid(row=0, column=0, sticky="n",
                                           padx=(0, 16))
-    ttk.Label(body, text=message, justify="left",
-              wraplength=460).grid(row=0, column=1, sticky="nw")
+    text = ttk.Frame(body)
+    text.grid(row=0, column=1, sticky="nw")
+    ttk.Label(text, text=message, justify="left",
+              wraplength=460).pack(anchor="w")
+    window.about_link = window.about_citation = None
+    if link:
+        row = ttk.Frame(text)
+        row.pack(anchor="w", pady=(10, 0))
+        ttk.Label(row, text="Website: ").pack(side="left")
+        try:
+            base = tkfont.nametofont("TkDefaultFont").actual()
+            base["underline"] = 1
+            look = {"font": tkfont.Font(window, **base)}
+        except tk.TclError:
+            look = {}
+        ink = link_ink(window)
+        address = tk.Label(row, text=link.replace("https://", ""),
+                           foreground=ink, cursor="hand2", padx=0, pady=0,
+                           borderwidth=0, highlightthickness=0,
+                           background=ttk.Style(window).lookup(
+                               "TFrame", "background") or None, **look)
+        address.pack(side="left")
+        address.bind("<Button-1>", lambda _e: open_website(link))
+        Tooltip(address, f"Open {link} in the browser")
+        window.about_link = address
+    if citation:
+        try:
+            strong = tkfont.nametofont("TkDefaultFont").actual()
+            strong["weight"] = "bold"
+            heading = {"font": tkfont.Font(window, **strong)}
+        except tk.TclError:
+            heading = {}
+        ttk.Label(text, text="How to cite APlot:", justify="left",
+                  **heading).pack(anchor="w", pady=(10, 0))
+        window.about_citation = ttk.Label(text, text=citation,
+                                          justify="left", wraplength=460)
+        window.about_citation.pack(anchor="w")
+    if footer:
+        ttk.Label(text, text=footer, justify="left",
+                  wraplength=460).pack(anchor="w", pady=(10, 0))
 
     def close(_event=None):
         try:
@@ -3668,8 +3746,25 @@ def show_about_window(parent, title, message, icon_size=ABOUT_ICON_SIZE):
             pass
         window.destroy()
 
-    ok = ttk.Button(body, text="OK", default="active", command=close)
-    ok.grid(row=1, column=0, columnspan=2, sticky="e", pady=(14, 0))
+    def copy_citation():
+        try:
+            window.clipboard_clear()
+            window.clipboard_append(citation)
+            copy_button.configure(text="Copied")
+            window.after(1500, lambda: copy_button.winfo_exists()
+                         and copy_button.configure(text="Copy citation"))
+        except tk.TclError:
+            pass
+
+    bar = ttk.Frame(body)
+    bar.grid(row=1, column=0, columnspan=2, sticky="e", pady=(14, 0))
+    ok = ttk.Button(bar, text="OK", default="active", command=close)
+    ok.pack(side="right")
+    copy_button = None
+    if citation:
+        copy_button = ttk.Button(bar, text="Copy citation", command=copy_citation)
+        copy_button.pack(side="right", padx=(0, 8))
+    window.about_copy = copy_button
     for key in ("<Return>", "<KP_Enter>", "<Escape>"):
         window.bind(key, close)
     window.protocol("WM_DELETE_WINDOW", close)
@@ -35169,6 +35264,14 @@ APlot is a small desktop program for typing or loading tabular data and
 turning it into a Matplotlib diagram whose every detail can be changed by
 clicking on it.  It is a **single Python file**.
 
+**Website:** <https://varallyay.github.io/aplot.html> - features,
+screenshots, downloads and how to cite APlot.
+
+**How to cite:** Z. Várallyay, “APlot – Data Visualizer,” Zenodo, 2026,
+doi: [10.5281/zenodo.24778936](https://doi.org/10.5281/zenodo.24778936).
+`Help > About APlot` shows the same, with a `Copy citation` button and
+the website as a link.
+
 Start it with:
 
     python3 aplot.py
@@ -35198,7 +35301,7 @@ It also answers a few questions on the command line:
 
 ## Version
 
-This is **APlot 1.12.2 (2026-12-14)**.  The number is written in one place
+This is **APlot 1.12.3 (2026-12-16)**.  The number is written in one place
 only, `APP_VERSION` near the top of `aplot.py` (with `APP_VERSION_DATE`
 beside it); the About window, `python3 aplot.py --version`, APlot.app on a
 Mac and every saved `.aplt` file (`application_version` in
@@ -35235,6 +35338,27 @@ version from the `aplot.py` there, and what is new from the
 raise `QUICKLOOK_VERSION` (next to `APP_VERSION`) and push the new
 `APlotQuickLook.zip` too: an update then tells Mac users to build them
 again.
+
+### Tests
+
+The `tests` folder beside `aplot.py` holds the tests of the program, one
+Python file for each part (`test_*.py`).  Each test starts APlot in a
+home folder of its own, so your settings and files are never touched, and
+prints `ALL OK` when everything worked.  One test is run with
+
+    python3 tests/test_about_window.py
+
+and all of them, with a line for each, with
+
+    sh tests/runall.sh
+
+On Linux `runall.sh` gives every test a screen of its own with
+`xvfb-run` (`sudo apt install xvfb`), and with `xdotool` and `openbox`
+installed the keyboard tests type and click for real.  Without `xvfb-run`
+(on a Mac) the tests open their windows on the desktop for a moment, and
+the keys are handed to Tk directly (`APLOT_TEST_KEYS=tk`).  A few tests
+are written for Linux - the drop of a file through X11 and real clicks
+with `xdotool` - and do not pass elsewhere.
 
 ### Updates
 
@@ -35370,9 +35494,9 @@ Installing them:
   (once) - or in Terminal `xattr -dr com.apple.quarantine
   /Applications/APlot.app`.  "Read me first.txt" in the disk image says
   this, and the Quick Look extensions are in it as an optional `.zip`.
-* **.deb**: `sudo apt install ./aplot_1.12.2_amd64.deb` (a double click
+* **.deb**: `sudo apt install ./aplot_1.12.3_amd64.deb` (a double click
   opens it in the software installer too).  **.rpm**: `sudo dnf install
-  ./aplot-1.12.2-1.x86_64.rpm` (openSUSE: `sudo zypper install
+  ./aplot-1.12.3-1.x86_64.rpm` (openSUSE: `sudo zypper install
   --allow-unsigned-rpm ...`).  APlot is then in the applications menu,
   `aplot` starts it in a terminal, and the graph files have their icon and
   picture; it lives in `/usr/lib/aplot`, and even the thumbnailer runs on
@@ -35436,8 +35560,8 @@ updated with the newest `aplot.py` of the `main` branch, as always.
   the `.rpm` on Fedora and the `.msi` on Windows and tests each, and only
   then publishes the release with every package at once:
 
-        git tag -a v1.12.2 -m "APlot 1.12.2"
-        git push origin v1.12.2
+        git tag -a v1.12.3 -m "APlot 1.12.3"
+        git push origin v1.12.3
 
   (`Actions > Packages > Run workflow` builds and tests everything without
   a release; the packages are then downloads of that run.)  The releases
@@ -39533,6 +39657,7 @@ The numbers follow Semantic Versioning, `MAJOR.MINOR.PATCH` - see
 
 | Version | Date | What changed |
 | --- | --- | --- |
+| 1.12.3 | 2026-12-16 | **About APlot names the website and the citation**: `Help > About APlot` shows the website, <https://varallyay.github.io/aplot.html>, as a link that opens in the browser, and how to cite APlot - Z. Várallyay, “APlot – Data Visualizer,” Zenodo, 2026, doi: 10.5281/zenodo.24778936 - with a `Copy citation` button; the developer line no longer carries a date and a place.  The window is APlot's own on macOS as well now, because the message box of the system cannot hold a link.  **The tests are in the repository**: the `tests` folder beside `aplot.py` takes the place of `aplot-tests.zip`, with a new test of the About window, and `tests/runall.sh` runs on a Mac too (without `xvfb-run` the tests open on the desktop).  The README gives the citation, and its new section `Tests` says how to run them. |
 | 1.12.2 | 2026-12-14 | **The zoom slider**: the slider, `-` / `+` and the zoom menu zoom around the **middle of the window** (the point of the page there stays there; before, the page slid off towards its top left corner), and the zoom reaches **600%** - it stopped at about 250% for an A4 page (the page may now be drawn up to 40 million pixels).  **Closing one of several diagrams asks**: when the graph has unsaved edits, closing one diagram while others stay open offers `Save` / `Don't save` / `Cancel` (before, only the last one asked), with a `Don't ask me again` box; `Settings > Questions` brings the question back.  **A graph opens with the slider at its zoom**: a graph saved at 133% was shown at 133%, but the slider stood at 100%, and its first touch zoomed the page back to 100%; the slider now shows the zoom the graph opens with, and a press on the knob takes hold of it where it is - the zoom changes only when it is moved (a press beside the knob on the line still puts it there). |
 | 1.12.1 | 2026-12-12 | **A tidier text row on the diagram**: `Edit text...` is gone - a double click on a text opens it for editing (a slow second click still writes on the diagram itself).  The `Align:` box gives way to **three buttons with icons** - lines of text set to the left, the centre and the right - the one in force pressed in.  **Underline**: a `U` button after `B` and `I` underlines the whole selected title, axis label, legend box or text box (every line, turned with the text); matplotlib cannot underline, so APlot draws the line - it is in exported pictures and PDFs and saved in `.aplt` files, but not in an exported Matplotlib script.  The Lock button shows a **padlock** (shut and pressed in when the selection is locked) instead of a word.  **Snapping is always on**: the `Snap` button is gone; hold `Cmd` (macOS) or `Ctrl` while dragging to move an object freely.  **Zoom slider**: the zoom left the top toolbar for the bottom line of the window, left of `?` - a grey line with `-` and `+` at its ends and a round knob that slides right to zoom in and left to zoom out, 100% in the middle; `-` / `+` step, and the number after them opens the usual zooms. |
 | 1.12.0 | 2026-12-12 | **Stacked bar chart**: a new plot style, `Stacked Bar Chart` (`stacked_bar` in a program), piles the bars of its columns on top of each other at the same X - the first column at the bottom, the next one on it, in the order of the legend.  Columns on the left and on the right Y axis make two separate piles, negative values hang below the zero line, and it has the same settings as the Bar Chart.  **Names under the bars**: an axis can write texts at chosen ticks instead of the numbers - sample names, or the positions of the planes of a model with a true minus sign (`−179`, `0`, `180`).  A program gives them with `d.axis("x", tick_labels=[...])`: `(position, text)` pairs, or the texts alone for the positions 1, 2, 3 ... (a bar per row); `[]` gives the numbers back.  A first column of names (`Solar, Wind, Hydro`), which already put the curves at the row numbers, now writes those names under the X axis instead of 1, 2, 3.  **Turned numbers**: `Number angle [°]` in the `Tick range, labels and fonts` section of every axis page (`tick_rotation` in a program) turns the numbers or the names of that axis from -90 to 90 degrees; 90 stands long names upright under narrow bars.  An axis with texts of a program shows `Named ticks (N)` beside it: switched off, the numbers come back.  Both settings are saved in the `.aplt` file (an older file opens with level numbers, as before) and written into the exported matplotlib script. |
@@ -41672,10 +41797,11 @@ class App:
         return info
 
     def show_about(self):
-        text = (
+        head = (
             f"{APP_NAME} - Data Visualizer\n"
             f"Version {APP_VERSION} ({APP_VERSION_DATE})\n\n"
-            "Spreadsheet editor and interactive Matplotlib plots.\n\n"
+            "Spreadsheet editor and interactive Matplotlib plots.")
+        footer = (
             f"Developer\n{DEVELOPER}\n\n"
             f"Program: {program_place()}"
             + (" (portable: started from its folder, nothing installed)"
@@ -41683,12 +41809,16 @@ class App:
                else f" (installed by the {package_kind()} package)" if package_kind()
                else " (installed)" if is_installed_copy() else "") + "\n"
             f"Settings file: {short_path(self.settings.path)}")
-        # macOS puts the icon of the program into its own message box; Tk's
-        # box on Linux and Windows only has the blue "i", so there the
-        # About window is drawn here, with APlot's icon in it
-        if (sys.platform == "darwin"
-                or messagebox.showinfo is not _TK_SHOWINFO
-                or not show_about_window(self.root, f"About {APP_NAME}", text)):
+        # the message box of the system cannot hold a link, so the About
+        # window is drawn here, with APlot's icon in it, on every system;
+        # the plain box (and a test that stands in for it) gets all of it
+        if (messagebox.showinfo is not _TK_SHOWINFO
+                or not show_about_window(self.root, f"About {APP_NAME}", head,
+                                         link=APP_WEBSITE,
+                                         citation=APP_CITATION,
+                                         footer=footer)):
+            text = (f"{head}\n\nWebsite: {APP_WEBSITE}\n\n"
+                    f"How to cite APlot:\n{APP_CITATION}\n\n{footer}")
             messagebox.showinfo(f"About {APP_NAME}", text, parent=self.root)
 
     def open_settings(self):

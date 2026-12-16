@@ -9,6 +9,11 @@ clicking on it.  It is a **single Python file**.
 **Website:** <https://varallyay.github.io/aplot.html> - features,
 screenshots, downloads and how to cite APlot.
 
+**How to cite:** Z. Várallyay, “APlot – Data Visualizer,” Zenodo, 2026,
+doi: [10.5281/zenodo.24778936](https://doi.org/10.5281/zenodo.24778936).
+`Help > About APlot` shows the same, with a `Copy citation` button and
+the website as a link.
+
 Start it with:
 
     python3 aplot.py
@@ -38,7 +43,7 @@ It also answers a few questions on the command line:
 
 ## Version
 
-This is **APlot 1.12.2 (2026-12-14)**.  The number is written in one place
+This is **APlot 1.12.3 (2026-12-16)**.  The number is written in one place
 only, `APP_VERSION` near the top of `aplot.py` (with `APP_VERSION_DATE`
 beside it); the About window, `python3 aplot.py --version`, APlot.app on a
 Mac and every saved `.aplt` file (`application_version` in
@@ -75,6 +80,27 @@ version from the `aplot.py` there, and what is new from the
 raise `QUICKLOOK_VERSION` (next to `APP_VERSION`) and push the new
 `APlotQuickLook.zip` too: an update then tells Mac users to build them
 again.
+
+### Tests
+
+The `tests` folder beside `aplot.py` holds the tests of the program, one
+Python file for each part (`test_*.py`).  Each test starts APlot in a
+home folder of its own, so your settings and files are never touched, and
+prints `ALL OK` when everything worked.  One test is run with
+
+    python3 tests/test_about_window.py
+
+and all of them, with a line for each, with
+
+    sh tests/runall.sh
+
+On Linux `runall.sh` gives every test a screen of its own with
+`xvfb-run` (`sudo apt install xvfb`), and with `xdotool` and `openbox`
+installed the keyboard tests type and click for real.  Without `xvfb-run`
+(on a Mac) the tests open their windows on the desktop for a moment, and
+the keys are handed to Tk directly (`APLOT_TEST_KEYS=tk`).  A few tests
+are written for Linux - the drop of a file through X11 and real clicks
+with `xdotool` - and do not pass elsewhere.
 
 ### Updates
 
@@ -210,9 +236,9 @@ Installing them:
   (once) - or in Terminal `xattr -dr com.apple.quarantine
   /Applications/APlot.app`.  "Read me first.txt" in the disk image says
   this, and the Quick Look extensions are in it as an optional `.zip`.
-* **.deb**: `sudo apt install ./aplot_1.12.2_amd64.deb` (a double click
+* **.deb**: `sudo apt install ./aplot_1.12.3_amd64.deb` (a double click
   opens it in the software installer too).  **.rpm**: `sudo dnf install
-  ./aplot-1.12.2-1.x86_64.rpm` (openSUSE: `sudo zypper install
+  ./aplot-1.12.3-1.x86_64.rpm` (openSUSE: `sudo zypper install
   --allow-unsigned-rpm ...`).  APlot is then in the applications menu,
   `aplot` starts it in a terminal, and the graph files have their icon and
   picture; it lives in `/usr/lib/aplot`, and even the thumbnailer runs on
@@ -276,8 +302,8 @@ updated with the newest `aplot.py` of the `main` branch, as always.
   the `.rpm` on Fedora and the `.msi` on Windows and tests each, and only
   then publishes the release with every package at once:
 
-        git tag -a v1.12.2 -m "APlot 1.12.2"
-        git push origin v1.12.2
+        git tag -a v1.12.3 -m "APlot 1.12.3"
+        git push origin v1.12.3
 
   (`Actions > Packages > Run workflow` builds and tests everything without
   a release; the packages are then downloads of that run.)  The releases
