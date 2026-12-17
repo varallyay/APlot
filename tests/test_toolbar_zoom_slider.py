@@ -185,10 +185,12 @@ assert all(not isinstance(w, aplot.ZoomSlider) for w in plot.toolbar.winfo_child
 assert str(plot.zoom_in_button) not in [str(w) for w in plot.toolbar.winfo_children()], \
     "no zoom on the top toolbar"
 status_order = plot._status_bar.pack_slaves()
-assert status_order.index(plot.shortcuts_btn) < status_order.index(slider), \
-    "packed from the right: the slider stands left of ?"
+assert status_order[0] is slider and slider.pack_info()["side"] == "right", \
+    "the slider stands in the right corner of the status line"
+assert plot.shortcuts_btn.master is plot.toolbar, "? is on the first toolbar row"
 settle(2)
-assert slider.winfo_rootx() + slider.winfo_width() <= plot.shortcuts_btn.winfo_rootx() + 1
+status = plot._status_bar
+assert slider.winfo_rootx() + slider.winfo_width() >= status.winfo_rootx() + status.winfo_width() - 12
 assert abs(slider.zoom_of(0.5) - 1.0) < 1e-9
 assert abs(slider.fraction_of(1.0) - 0.5) < 1e-9
 assert slider.zoom_of(1.0) == aplot.ZOOM_MAX and abs(slider.zoom_of(0.0) - aplot.ZOOM_MIN) < 1e-9

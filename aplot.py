@@ -50,9 +50,9 @@ Files
 Plot window
 -----------
 * the plot styles, each with its own settings: line + symbol, line,
-  scatter, bar chart, stacked bar chart, two kinds of error bar,
-  histogram, stairs, 2D histogram, colour surface (pcolor), contour
-  lines, filled contours, pie
+  scatter, bar chart, stacked bar chart, grouped bar chart, two kinds
+  of error bar, histogram, stairs, 2D histogram, colour surface
+  (pcolor), contour lines, filled contours, pie
 * drawings and text boxes can be turned to any angle: drag the round
   control point above them (Shift: 15 degree steps) or type the angle in
   their property window
@@ -129,7 +129,7 @@ BatchExportDialog        File > Batch export from template...
 
 Version
 -------
-1.12.4 (2026-12-17) - see `APP_VERSION` below and VERSION_HISTORY.md (the
+1.13.0 (2026-12-17) - see `APP_VERSION` below and VERSION_HISTORY.md (the
 same text as VERSION_HISTORY in this file).  Numbers follow Semantic Versioning: MAJOR.MINOR.PATCH.
 
 Developer
@@ -191,6 +191,10 @@ try:                       # the toolbar icons are painted with it
     from PIL import Image, ImageDraw, ImageTk
 except ImportError:        # ... and the buttons keep their text without it
     Image = ImageDraw = ImageTk = None
+try:                       # the words on the icon of Export image
+    from PIL import ImageFont
+except ImportError:
+    ImageFont = None
 
 
 def excel_problem(error):
@@ -348,7 +352,7 @@ APP_WM_CLASS = "Aplot"
 # Each release also gets a line in VERSION_HISTORY (and VERSION_HISTORY.md), the
 # date below, the same number in the description at the top of this file -
 # and, with git, a tag: `git tag -a v1.0.0 -m "APlot 1.0.0"`.
-APP_VERSION = "1.12.4"
+APP_VERSION = "1.13.0"
 APP_VERSION_DATE = "2026-12-17"
 __version__ = APP_VERSION
 # The Quick Look extensions of a Mac (the APlotQuickLook folder) have their
@@ -409,6 +413,8 @@ PLOT_STYLES = [
     ("Bar Chart", "bar", "Vertical bar chart"),
     ("Stacked Bar Chart", "stacked_bar",
      "Vertical bars of every such column piled on top of each other"),
+    ("Grouped Bar Chart", "grouped_bar",
+     "Vertical bars of every such column side by side at each X"),
     ("Error Bar (Median, SD)", "errorbar",
      "Points with error bars of one length: x, median, SD, median, SD, ..."),
     ("Error Bar (Median, +error, -error)", "errorbar_pm",
@@ -779,12 +785,14 @@ Z_DEFAULT = {"shape": 5.0, "arrow": 5.0, "note": 6.0, "series": 2.0,
              "axis": 2.5}
 # the styles whose curve is a whole group of drawn things (every bar, every
 # slice), which the exported program has to move together
-STACK_CONTAINERS = ("bar", "stacked_bar", "errorbar", "errorbar_pm",
-                    "stairs", "pie", "histogram")
+STACK_CONTAINERS = ("bar", "stacked_bar", "grouped_bar", "errorbar",
+                    "errorbar_pm", "stairs", "pie", "histogram")
 # the styles drawn as bars of a given width by `refresh_bar`, with the same
-# settings: a plain bar chart, and the stacked bar chart, whose bars stand
-# on the bars of the stacked columns before it (on the same Y axis)
-BAR_STYLES = ("bar", "stacked_bar")
+# settings: a plain bar chart, the stacked bar chart, whose bars stand on
+# the bars of the stacked columns before it (on the same Y axis), and the
+# grouped bar chart, whose bars stand side by side with those of the other
+# grouped columns at the same X (one group for both Y axes)
+BAR_STYLES = ("bar", "stacked_bar", "grouped_bar")
 PASTE_STEP = 14.0           # pixels: how far a pasted copy sits from the original
 NUDGE_STEP = 1.0            # pixels: one press of an arrow key
 NUDGE_BIG_STEP = 10.0       # pixels: with Shift
@@ -793,6 +801,8 @@ PAGE_BACKDROP = "#8f8f96"   # the desk the page lies on
 PAGE_EDGE = "#5a5a61"       # a thin line around the page
 PAGE_MARGIN = 14            # pixels of desk left around the page
 ZOOM_MIN, ZOOM_MAX = 0.15, 6.0
+# `Zoom to the selected region` waits this long for its rectangle
+REGION_ZOOM_SECONDS = 30
 # ...and however far it is zoomed, the page is never drawn larger than
 # this many pixels altogether.  Drawing one is the slow part of zooming:
 # at the top of the range a page of A4 takes most of a second to draw.
@@ -6502,6 +6512,13 @@ def _paint_stacked_bar(draw, box):
             _bar(draw, box, x, high, x + 0.20, low, color, ICON_INK, 0.028)
 
 
+def _paint_grouped_bar(draw, box):
+    """Two groups of two bars standing side by side."""
+    for x, top, color in ((0.10, 0.46, ICON_BLUE), (0.27, 0.24, ICON_SAND),
+                          (0.56, 0.58, ICON_BLUE), (0.73, 0.36, ICON_SAND)):
+        _bar(draw, box, x, top, x + 0.17, 0.86, color, ICON_INK, 0.028)
+
+
 def _paint_histogram(draw, box):
     for x, top, color in ((0.10, 0.60, ICON_BLUE), (0.32, 0.30, ICON_BLUE),
                           (0.54, 0.42, ICON_BLUE), (0.76, 0.70, ICON_BLUE)):
@@ -6644,6 +6661,7 @@ PLOT_ICON_PAINTERS = {
     "scatter": _paint_scatter,
     "bar": _paint_bar,
     "stacked_bar": _paint_stacked_bar,
+    "grouped_bar": _paint_grouped_bar,
     "errorbar": _paint_errorbar,
     "errorbar_pm": _paint_errorbar_pm,
     "histogram": _paint_histogram,
@@ -6908,17 +6926,6 @@ FILE_ICON_PAINTERS = {"open": _paint_open, "save": _paint_save,
 
 # -- the tools of a diagram window, in the very same shades ----------------
 
-def _paint_zoom(draw, box):
-    """A magnifier: a piece of the diagram is pulled closer."""
-    draw.line([(0.56 * box, 0.56 * box), (0.92 * box, 0.92 * box)],
-              fill=ICON_EDGE, width=max(2, int(round(0.14 * box))))
-    draw.ellipse([0.06 * box, 0.06 * box, 0.70 * box, 0.70 * box],
-                 fill=ICON_BLUE, outline=ICON_ADD_EDGE,
-                 width=max(1, int(round(0.055 * box))))
-    draw.ellipse([0.17 * box, 0.17 * box, 0.59 * box, 0.59 * box],
-                 fill=ICON_PAPER)
-
-
 def _paint_text_tool(draw, box):
     """A sheet with a T on it: a text box is placed on the diagram."""
     _bar(draw, box, 0.06, 0.08, 0.94, 0.92, ICON_PAPER, ICON_EDGE, 0.028,
@@ -7040,8 +7047,106 @@ def picture_tool_icon(size=ICON_SIZE):
     return _icon_photo(_paint_picture, size)
 
 
+def _paint_round_arrow(clockwise, color):
+    """A round arrow: anticlockwise for Undo, clockwise for Redo."""
+    def painter(draw, box):
+        cx, cy, r = 0.50 * box, 0.55 * box, 0.32 * box
+        # the circle, open at the top: it is the same either way round
+        start, end = 325.0, 575.0
+        draw.arc([cx - r, cy - r, cx + r, cy + r], start, end, fill=color,
+                 width=max(1, int(round(0.105 * box))))
+        # the head at the right end of the opening, pointing over it - the
+        # arrow goes anticlockwise; mirrored, it goes clockwise
+        angle = math.radians(start)
+        px, py = cx + r * math.cos(angle), cy + r * math.sin(angle)
+        dx, dy = math.sin(angle), -math.cos(angle)
+        nx, ny = -dy, dx
+        length, half = 0.36 * box, 0.17 * box
+        tip = (px + dx * length * 0.85, py + dy * length * 0.85)
+        back = (px - dx * length * 0.15, py - dy * length * 0.15)
+        points = [tip, (back[0] + nx * half, back[1] + ny * half),
+                  (back[0] - nx * half, back[1] - ny * half)]
+        if clockwise:
+            points = [(box - x, y) for x, y in points]
+        draw.polygon(points, fill=color)
+    return painter
+
+
+def round_arrow_icon(clockwise=False, enabled=True, size=CHIP_ICON):
+    """The icon of Undo (anticlockwise) or Redo (clockwise), grey while
+    there is nothing to take back or to do again (or None)."""
+    return _icon_photo(_paint_round_arrow(bool(clockwise),
+                                          ICON_INK if enabled else ICON_MUTED),
+                       int(size))
+
+
+# the icon of Export image is wider than the others, so that the two
+# words on its page can be read
+EXPORT_ICON_SIZE = (38, 24)
+
+
+def export_tool_icon(width=EXPORT_ICON_SIZE[0], height=EXPORT_ICON_SIZE[1]):
+    """The icon of Export image: a graph, an arrow, and the page it becomes
+    (PNG, PDF).  None without Pillow."""
+    if Image is None or ImageTk is None or ImageDraw is None:
+        return None
+    big_w, big_h = int(width) * ICON_SCALE, int(height) * ICON_SCALE
+    picture = Image.new("RGBA", (big_w, big_h), (0, 0, 0, 0))
+    try:
+        draw = _WeightedDraw(ImageDraw.Draw(picture), big_h)
+        u = big_h / 24.0                       # one pixel of the icon
+        line = max(1, int(round(0.9 * u)))
+        # the graph: a frame, two axes and a curve
+        gx0, gy0, gx1, gy1 = 1 * u, 4 * u, 15 * u, 20 * u
+        draw.rounded_rectangle([gx0, gy0, gx1, gy1], radius=1.2 * u,
+                               fill=ICON_PAPER, outline=ICON_EDGE, width=line)
+        draw.line([(gx0 + 2.5 * u, gy0 + 2 * u), (gx0 + 2.5 * u, gy1 - 2.5 * u),
+                   (gx1 - 1.5 * u, gy1 - 2.5 * u)], fill=ICON_INK, width=line)
+        curve = [(gx0 + 3.5 * u + i * 0.6 * u,
+                  gy1 - 4 * u - 8.5 * u
+                  * (0.5 - 0.5 * math.cos(i / 16 * 2.2 * math.pi))
+                  * (0.4 + 0.6 * i / 16)) for i in range(17)]
+        draw.line(curve, fill=ICON_STROKE, width=max(1, int(round(1.3 * u))),
+                  joint="curve")
+        # the arrow out of it
+        middle = 12 * u
+        draw.line([(16.2 * u, middle), (20.0 * u, middle)], fill=ICON_ADD_EDGE,
+                  width=max(1, int(round(1.8 * u))))
+        draw.polygon([(23.2 * u, middle), (19.6 * u, middle - 3.2 * u),
+                      (19.6 * u, middle + 3.2 * u)], fill=ICON_ADD_EDGE)
+        # the page, with a folded corner and the kinds of file on it
+        px0, py0, px1, py1, fold = 24.0 * u, 0.5 * u, 37.5 * u, 23.5 * u, 3.8 * u
+        draw.polygon([(px0, py0), (px1 - fold, py0), (px1, py0 + fold),
+                      (px1, py1), (px0, py1)], fill="#ffffff",
+                     outline=ICON_EDGE, width=line)
+        draw.polygon([(px1 - fold, py0), (px1 - fold, py0 + fold),
+                      (px1, py0 + fold)], fill=ICON_MUTED, outline=ICON_EDGE,
+                     width=max(1, int(round(0.6 * u))))
+        try:
+            font = ImageFont.load_default(size=int(6.4 * u))
+        except (AttributeError, TypeError, OSError):
+            font = None              # Pillow before 10.1, or no ImageFont
+        for row, (word, colour) in enumerate((("PNG", ICON_ADD_EDGE),
+                                              ("PDF", ICON_ROSE))):
+            y = py0 + (8.2 + 8.0 * row) * u
+            if font is not None:
+                draw.text(((px0 + px1) / 2.0, y), word, fill=colour, font=font,
+                          anchor="mm", stroke_width=max(0, int(0.35 * u)),
+                          stroke_fill=colour)
+            else:                    # a line of writing instead of the word
+                draw.line([(px0 + 2.5 * u, y), (px1 - 2.5 * u, y)],
+                          fill=colour, width=max(1, int(round(2.4 * u))))
+        picture = picture.resize((int(width), int(height)),
+                                 Image.Resampling.LANCZOS)
+        photo = ImageTk.PhotoImage(picture)
+        photo.source = picture
+        return photo
+    except (OSError, ValueError, TypeError, AttributeError):
+        return None
+
+
 PLOT_TOOL_PAINTERS = {
-    "zoom": _paint_zoom, "save": _paint_save, "text": _paint_text_tool,
+    "save": _paint_save, "text": _paint_text_tool,
     "picture": _paint_picture, "align": _paint_align_tool,
 }
 
@@ -11109,6 +11214,10 @@ class SeriesStyleDialog(DiagramMirror, PairedFields, ToolDialog):
         else:
             self.hist_bins_label.grid_remove()
             self.hist_bins_spin.grid_remove()
+            # the bars of a group share one width: that of the whole group
+            self.bar_width_label.configure(
+                text="Group width:" if self.style_code() == "grouped_bar"
+                else "Width:")
             self.bar_width_label.grid()
             self.bar_width_spin.grid()
 
@@ -11119,6 +11228,7 @@ class SeriesStyleDialog(DiagramMirror, PairedFields, ToolDialog):
         "scatter": ("marker_box", "fill_box"),
         "bar": ("bar_box",),
         "stacked_bar": ("bar_box",),
+        "grouped_bar": ("bar_box",),
         "histogram": ("bar_box",),
         "errorbar": ("marker_box", "line_box", "error_box"),
         "errorbar_pm": ("marker_box", "line_box", "error_box"),
@@ -19675,19 +19785,31 @@ class ZoomSlider(tk.Frame):
 class PlotToolbar(NavigationToolbar2Tk):
     """matplotlib's toolbar of a diagram window, without its own buttons.
 
-    The window puts its own chips on it (Save, Zoom, and the tools of the
-    diagram).  The toolbar still keeps what its buttons used to do - the
-    views looked at (previous, next, the original one), the zoom to a
-    rectangle and the pan - for the `Zoom` menu of a right click on the
-    paper, and its message area on the right.  `on_mode` is told whenever
-    the zoom or the pan is switched on or off.
+    The window puts its own chips on it (Export image, Undo, Redo, and the
+    tools of the diagram).  The toolbar still keeps what its buttons used
+    to do - the views looked at (previous, next, the original one), the
+    zoom to a region and the pan - for the `Zoom` menu of a right click on
+    the paper.  Its messages (where the pointer is, what was copied...)
+    are shown at the bottom left of the window (`message_label`), so the
+    toolbar is one row of buttons high.  `on_mode` is told whenever the
+    zoom or the pan is switched on or off.
     """
 
     toolitems = ()
+    # what matplotlib puts on the right of its toolbar to keep it two lines
+    # of text high
+    FILLER_TEXT = "\N{NO-BREAK SPACE}\n\N{NO-BREAK SPACE}"
 
     def __init__(self, canvas, window, on_mode=None, **kwargs):
         self._on_mode = on_mode
         super().__init__(canvas, window, **kwargs)
+        for child in self.winfo_children():
+            try:
+                if (child is getattr(self, "_message_label", None)
+                        or str(child.cget("text")) == self.FILLER_TEXT):
+                    child.pack_forget()
+            except tk.TclError:
+                pass
 
     def _update_buttons_checked(self):
         own = getattr(super(), "_update_buttons_checked", None)
@@ -19816,6 +19938,8 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         self._quiet_draws = False       # while a rebuild is under way
         self._zoom_wanted = None        # where the pushes of the wheel add up
         self._zoom_job = None           # ...and the moment they are drawn
+        self._region_zoom = False       # Zoom to the selected region is on
+        self._region_zoom_job = None    # ...and the timer that ends it
         self._zoom_spot = None          # the point they should keep still
         self._zoom_cost = 0.0           # what the last drawing really took
         self._drag_before = None        # the diagram before the drag started
@@ -20034,66 +20158,18 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         if self.app is not None:
             self.app.refresh_window_menus()
 
-    def context_hint(self):
-        """A concise single-line hint matching the current tool or selection."""
-        if getattr(self, "_pending_text", False):
-            return "Click anywhere on the diagram to place a text box  \u00b7  Esc to cancel"
-        if getattr(self, "_pending_shape", False):
-            return "Drag on the diagram to draw the shape (click for default size)  \u00b7  Esc to cancel"
-        if getattr(self, "_pending_arrow", False):
-            return "Drag from tail to tip to draw an arrow (Shift: 45\u00b0 steps)  \u00b7  Esc to cancel"
-        mode = self.view_mode() if hasattr(self, "toolbar") else ""
-        if mode == "zoom":
-            return ("Drag a rectangle to zoom in  \u00b7  "
-                    "right click the paper: Zoom > Previous / Original view  "
-                    "\u00b7  Esc to stop")
-        if mode == "pan":
-            return ("Drag to move the curves  \u00b7  "
-                    "right click the paper: Zoom > Original view  \u00b7  Esc to stop")
-        if len(getattr(self, "group", ())) > 1:
-            locked_n = sum(1 for k, v in self.group if self.is_object_locked(k, v))
-            lock_note = f" ({locked_n} locked)" if locked_n else ""
-            return (f"{len(self.group)} objects selected{lock_note}  \u00b7  "
-                    f"Drag or arrow keys to move ({ACCEL_NAME}: no snap)  \u00b7  "
-                    f"{ACCEL_NAME}+G group  \u00b7  "
-                    f"{ACCEL_NAME}+L lock  \u00b7  Align ▾ on toolbar")
-        sel = getattr(self, "selection", None)
-        if sel is not None:
-            kind = sel[0]
-            if self.is_object_locked(kind, sel[1]):
-                return (f"\U0001f512 Locked  \u00b7  {ACCEL_NAME}+L or Lock button "
-                        "to unlock  \u00b7  Double-click for properties")
-            if kind in ("text", "note", "legend", "barlabel"):
-                extra = "  \u00b7  Del removes" if kind == "note" else ""
-                return ("Drag or arrow keys to move (Shift: 10 px)  \u00b7  "
-                        "Slow second click edits text in place  \u00b7  "
-                        f"Double-click for properties{extra}")
-            if kind == "shape":
-                return ("Drag to move  \u00b7  Drag handles to resize (Shift: aspect)  "
-                        "\u00b7  Double-click for properties  \u00b7  Del removes")
-            if kind == "arrow":
-                return ("Drag to move  \u00b7  Drag ends to resize (Shift: 45\u00b0 steps)  "
-                        "\u00b7  Double-click for properties  \u00b7  Del removes")
-            if kind == "axis":
-                return ("Drag axis line to move graph  \u00b7  Drag end handles to resize  "
-                        "\u00b7  Arrow keys nudge  \u00b7  Double-click for frame")
-            if kind == "colorbar":
-                return ("Drag to move  \u00b7  Drag handles to resize (wide = horizontal)  "
-                        "\u00b7  Double-click for colour scale & range")
-        if hasattr(self, "ax3d") and self.ax3d is not None:
-            return ("Drag surface to rotate  \u00b7  Click axis to resize  \u00b7  "
-                    "Double-click surface or axis for properties  \u00b7  "
-                    f"{ACCEL_NAME}+wheel to zoom")
-        return ("Click to select  \u00b7  Double-click curve or axis for properties  \u00b7  "
-                "Drag background to multi-select  \u00b7  Right-click paper for options")
-
-    def update_status_hint(self):
-        """Update the single-line context hint at the bottom of the diagram."""
-        label = getattr(self, "hint_label", None)
+    def _show_message(self):
+        """The message of the toolbar, on one line at the bottom left: a
+        message of two lines (the coordinates of an image) is put on one,
+        so that the status line never changes its height."""
+        label = getattr(self, "message_label", None)
         if label is None:
             return
+        text = str(self.toolbar.message.get())
         try:
-            label.configure(text=self.context_hint())
+            label.configure(text="   ".join(part.strip()
+                                            for part in text.splitlines()
+                                            if part.strip()))
         except tk.TclError:
             pass
 
@@ -20154,6 +20230,10 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         toolbar.update()
         self.toolbar = toolbar
         self._build_tool_row(toolbar)
+        # `Zoom to the selected region` ends with the first rectangle: told
+        # after the toolbar, which zooms on the same release of the button
+        self.canvas.mpl_connect("button_release_event",
+                                self._region_zoom_release)
 
         # a picture dropped from the Finder, when the system can do it
         self.drop_ready = enable_file_drop(self.canvas.get_tk_widget(),
@@ -20165,23 +20245,18 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         self._bind_keys()
         toolbar.pack(side="top", fill="x")
         self._build_format_toolbar()
+        # the status line: the messages on the left (where the pointer is,
+        # what was copied...), the zoom slider in the right corner
         status = ttk.Frame(self, padding=(8, 3))
         status.pack(side="bottom", fill="x")
         self._status_bar = status
-        help_btn = ttk.Button(
-            status, text="?", width=2, style=TOOLBAR_STYLE,
-            command=(self.app.show_shortcuts if self.app is not None
-                     else self.show_shortcuts_hint))
-        help_btn.pack(side="right", padx=(6, 0))
-        self.shortcuts_btn = help_btn
-        Tooltip(help_btn, "Keyboard shortcuts and diagram tips")
         self._build_zoom_slider(status)
-        # packed after the right-hand side, so a long hint never pushes
-        # the zoom or the "?" out of the window
-        self.hint_label = ttk.Label(status, text="", anchor="w",
-                                    foreground="#555")
-        self.hint_label.pack(side="left", fill="x", expand=True)
-        self.update_status_hint()
+        # packed after the slider, so a long message never pushes the
+        # slider out of the window
+        # in the colour of the system's text, so it reads in dark mode too
+        self.message_label = ttk.Label(status, text="", anchor="w")
+        self.message_label.pack(side="left", fill="x", expand=True)
+        toolbar.message.trace_add("write", lambda *_a: self._show_message())
         self._place_page()
 
     # -- the page: a canvas of its own size, on a desk that scrolls --------
@@ -20846,30 +20921,40 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         return chip
 
     def _build_tool_row(self, toolbar):
-        """The first toolbar row: Save | Zoom | Text, Draw, Arrow, Picture.
+        """The first toolbar row: Export image | Undo, Redo | Text, Draw,
+        Arrow, Picture, Align, Lock - and `?` in the right corner.
 
         The buttons look like the ones of the second row - chips with
-        16-pixel icons.  The views (previous, next, original) and the pan
-        are in the `Zoom` menu of a right click on the paper."""
+        16-pixel icons; Export image has a wider one.  The zoom to a region,
+        the pan and the views (previous, next, original) are in the `Zoom`
+        menu of a right click on the paper."""
         def group_gap():
             ttk.Separator(toolbar, orient="vertical").pack(
                 side="left", fill="y", padx=6, pady=4)
 
-        self._save_icon = plot_tool_icon("save")
-        self.save_button = self._chip(
-            toolbar, "" if self._save_icon else "Save", self.save_figure_clean,
-            "Save the figure as a picture (PNG, PDF, SVG...)",
-            padx=4, image=self._save_icon)
-        self.save_button.pack(side="left", padx=(6, 0), pady=3)
+        self._export_icon = export_tool_icon()
+        self.export_button = self._chip(
+            toolbar, "" if self._export_icon else "Export",
+            self.save_figure_clean,
+            f"Export image ({ACCEL_NAME}+E): PNG, PDF, JPG, SVG...",
+            padx=4, image=self._export_icon)
+        self.export_button.pack(side="left", padx=(6, 0), pady=3)
         group_gap()
 
-        self._zoom_icon = plot_tool_icon("zoom")
-        self.zoom_rect_button = self._chip(
-            toolbar, "" if self._zoom_icon else "Zoom", self.toggle_zoom_rect,
-            "Zoom to rectangle: drag a rectangle over the part to look at "
-            "(right click the paper: Zoom - previous, next and original view)",
-            padx=4, image=self._zoom_icon)
-        self.zoom_rect_button.pack(side="left", pady=3)
+        # Undo and Redo of the whole program, as in the Edit menu
+        self._undo_icons = {way: {state: round_arrow_icon(way, state)
+                                  for state in (True, False)}
+                            for way in (False, True)}
+        self.undo_button = self._chip(
+            toolbar, "" if self._undo_icons[False][True] else "Undo",
+            lambda: self._undo_redo(False), f"Undo ({ACCEL_NAME}+Z)",
+            padx=4, image=self._undo_icons[False][True])
+        self.undo_button.pack(side="left", padx=(0, 3), pady=3)
+        self.redo_button = self._chip(
+            toolbar, "" if self._undo_icons[True][True] else "Redo",
+            lambda: self._undo_redo(True), f"Redo (Shift+{ACCEL_NAME}+Z)",
+            padx=4, image=self._undo_icons[True][True])
+        self.redo_button.pack(side="left", pady=3)
         group_gap()
 
         self._text_icon = plot_tool_icon("text")
@@ -20908,8 +20993,67 @@ class PlotWindow(AfterGuard, tk.Toplevel):
             "Picture: choose a file - or paste one, or drop one "
             "into the diagram",
             padx=4, image=self._picture_icon)
-        self.picture_button.pack(side="left", pady=3)
+        self.picture_button.pack(side="left", padx=(0, 3), pady=3)
+
+        self._align_icon = align_tool_icon(size=CHIP_ICON, master=self)
+        self.align_menu_button = self._chip(
+            toolbar, " ▾", self.show_align_menu,
+            "Align, distribute, group or ungroup selected objects",
+            padx=5, image=self._align_icon)
+        self.align_menu_button.pack(side="left", padx=(0, 3), pady=3)
+
+        # snapping is always on while an object is dragged; holding
+        # Cmd / Ctrl during the drag moves it freely (see _snap_held_off)
+        self._lock_icons = {True: padlock_icon(True, size=CHIP_ICON),
+                            False: padlock_icon(False, size=CHIP_ICON)}
+        unlocked_icon = self._lock_icons[False]
+        self.lock_button = self._chip(
+            toolbar, "" if unlocked_icon is not None else "Lock",
+            self.toggle_lock_selection,
+            f"Lock or unlock selected object(s) against moving or "
+            f"deleting ({ACCEL_NAME}+L)",
+            padx=4, image=unlocked_icon)
+        self.lock_button.pack(side="left", pady=3)
+
+        self.shortcuts_btn = self._chip(
+            toolbar, "?",
+            (self.app.show_shortcuts if self.app is not None
+             else self.show_shortcuts_hint),
+            "Keyboard shortcuts and diagram tips", padx=6, min_w=2)
+        self.shortcuts_btn.pack(side="right", padx=(3, 6), pady=3)
+        self.sync_undo_buttons()
         return toolbar
+
+    def _undo_redo(self, again):
+        """The Undo (again=False) and the Redo button: the steps of the
+        whole program, as in the Edit menu."""
+        if self.app is None:
+            self.flash("Undo and Redo work in a diagram of the program")
+            return False
+        return (self.app.redo_step() if again else self.app.undo_step())
+
+    def sync_undo_buttons(self, history=None):
+        """Grey the Undo and the Redo button while there is nothing to take
+        back or to do again."""
+        if history is None:
+            history = getattr(self.app, "undo", None)
+        for chip, way, can in (
+                (getattr(self, "undo_button", None), False,
+                 bool(history is not None and history.can_undo())),
+                (getattr(self, "redo_button", None), True,
+                 bool(history is not None and history.can_redo()))):
+            if chip is None:
+                continue
+            chip._enabled = can
+            icon = self._undo_icons[way][can]
+            try:
+                if icon is not None:
+                    chip.configure(image=icon)
+                else:
+                    chip.configure(foreground="#111111" if can else "#9aa3ad")
+            except tk.TclError:
+                pass
+        return True
 
     # -- the zoom and the pan of the axes (the Zoom menu of a right click) --
     def view_mode(self):
@@ -20922,14 +21066,10 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         return ""
 
     def _sync_view_tools(self):
-        """The Zoom chip is pressed in while the zoom tool is on."""
-        chip = getattr(self, "zoom_rect_button", None)
-        if chip is not None:
-            self._set_chip_active(chip, self.view_mode() == "zoom")
-        try:
-            self.update_status_hint()
-        except (AttributeError, tk.TclError):
-            pass
+        """The zoom or the pan went on or off: a zoom to one region that
+        was switched off some other way (Escape, another tool) is over."""
+        if self.view_mode() != "zoom":
+            self._end_region_zoom()
 
     def _switch_view_mode(self, wanted):
         """Turn the zoom ("zoom") or the pan ("pan") on or off; the text,
@@ -20948,9 +21088,53 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         self._sync_view_tools()
         return self.view_mode()
 
-    def toggle_zoom_rect(self):
-        """The Zoom button: drag a rectangle to look at a part closer."""
-        return self._switch_view_mode("zoom")
+    def zoom_to_region(self):
+        """Zoom > Zoom to the selected region: drag a rectangle over the part
+        to look at.  It is good for one rectangle: the zoom goes off when the
+        button is let go - a click that drew no rectangle ends it too - or
+        after `REGION_ZOOM_SECONDS`, so a later click never zooms by surprise.
+        """
+        self._end_region_zoom()
+        if self._switch_view_mode("zoom") != "zoom":
+            return False
+        self._region_zoom = True
+        self._region_zoom_job = self.after(
+            int(REGION_ZOOM_SECONDS * 1000),
+            lambda: self._end_region_zoom(expired=True))
+        try:                 # it stays until the zoom is over
+            self.toolbar.set_message("Drag a rectangle over the region to "
+                                     "zoom in  \u00b7  Esc cancels")
+        except (tk.TclError, AttributeError):
+            pass
+        return True
+
+    def _region_zoom_release(self, _event=None):
+        """The button let go on the paper: the region was chosen (or the
+        click chose none), and the zoom to a region is over."""
+        if getattr(self, "_region_zoom", False):
+            self.after_idle(self._end_region_zoom)
+
+    def _end_region_zoom(self, expired=False):
+        """Switch the zoom to a region off, if it is on; `expired`: its time
+        ran out, which the status line says."""
+        job = getattr(self, "_region_zoom_job", None)
+        self._region_zoom_job = None
+        if job is not None:
+            try:
+                self.after_cancel(job)
+            except (ValueError, tk.TclError):
+                pass
+        if not getattr(self, "_region_zoom", False):
+            return False
+        self._region_zoom = False
+        if self.view_mode() == "zoom":
+            self._switch_view_mode("zoom")
+        if expired:
+            self.flash("Zoom to the selected region stopped: no region "
+                       f"was chosen in {REGION_ZOOM_SECONDS} seconds")
+        else:
+            self.flash("")
+        return True
 
     def toggle_pan(self):
         """Zoom > Pan: drag the curves about inside the axes."""
@@ -20985,11 +21169,9 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         """The `Zoom` menu of a right click on the paper."""
         menu = tk.Menu(parent, tearoff=0)
         mode = self.view_mode()
-        self._view_vars = {"zoom": tk.BooleanVar(master=menu, value=mode == "zoom"),
-                           "pan": tk.BooleanVar(master=menu, value=mode == "pan")}
-        menu.add_checkbutton(label="Zoom to rectangle",
-                             variable=self._view_vars["zoom"],
-                             command=self.toggle_zoom_rect)
+        self._view_vars = {"pan": tk.BooleanVar(master=menu, value=mode == "pan")}
+        menu.add_command(label="Zoom to the selected region",
+                         command=self.zoom_to_region)
         menu.add_checkbutton(label="Pan (drag the curves)",
                              variable=self._view_vars["pan"],
                              command=self.toggle_pan)
@@ -21088,28 +21270,6 @@ class PlotWindow(AfterGuard, tk.Toplevel):
                 font_spec=("", 11), padx=5, min_w=2)
             chip.pack(side="left", padx=(0, 2))
             self.quick_symbol_buttons.append(chip)
-
-        ttk.Separator(row, orient="vertical").pack(
-            side="left", fill="y", padx=6, pady=1)
-
-        self._align_icon = align_tool_icon(size=18, master=self)
-        self.align_menu_button = tool_chip(
-            row, " ▾", self.show_align_menu,
-            "Align, distribute, group or ungroup selected objects",
-            padx=5, image=self._align_icon)
-        self.align_menu_button.pack(side="left", padx=(0, 4))
-
-        # snapping is always on while an object is dragged; holding
-        # Cmd / Ctrl during the drag moves it freely (see _snap_held_off)
-        self._lock_icons = {True: padlock_icon(True, size=16),
-                            False: padlock_icon(False, size=16)}
-        unlocked_icon = self._lock_icons[False]
-        self.lock_button = tool_chip(
-            row, "" if unlocked_icon is not None else "Lock",
-            self.toggle_lock_selection,
-            f"Lock or unlock selected object(s) against moving or deleting ({ACCEL_NAME}+L)",
-            padx=4, image=unlocked_icon)
-        self.lock_button.pack(side="left", padx=(0, 2))
 
         row.bind("<Destroy>", self._close_toolbar_symbols, add="+")
         self._sync_format_toolbar()
@@ -22818,6 +22978,100 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         finally:
             self._restacking = False
 
+    def grouped_columns(self):
+        """The curves drawn as grouped bars, in the order of the legend.
+
+        Unlike a stacked pile, there is one group for both Y axes: the bars
+        on the left and on the right scale stand at the same X values, so
+        they take their places side by side in the same group instead of
+        covering each other.
+        """
+        return [column for column in self.series
+                if self.series_style.get(column, self.plot_style)
+                == "grouped_bar"]
+
+    @staticmethod
+    def x_step(values):
+        """The smallest positive distance between X values, or None."""
+        try:
+            x_arr = np.asarray(values, dtype=float).ravel()
+        except (ValueError, TypeError):
+            return None
+        x_arr = np.unique(x_arr[np.isfinite(x_arr)])
+        if len(x_arr) < 2:
+            return None
+        diffs = np.diff(x_arr)
+        diffs = diffs[diffs > 0]
+        return float(np.min(diffs)) if len(diffs) else None
+
+    def bar_geometry(self, column, x_data=None):
+        """Where the bars of one curve stand and how wide they are.
+
+        Returns (shift, width) in units of X.  `width` of the bar settings
+        up to 1 is a share of the smallest step between the X values (0.8:
+        a fifth of the step left between bars), above 1 a width in units
+        of X.  Plain and stacked bars stand at their X values (shift 0).
+
+        A grouped bar chart has one width, that of the whole group (the
+        width of its first curve; the window gives a new width to every
+        grouped curve).  The k-th of n grouped curves takes the k-th of n
+        equal places in it, so the bars of a group touch, and the step is
+        measured over the X values of the whole group.
+        """
+        st = self.series_style.get(column, self.plot_style)
+        group = self.grouped_columns() if st == "grouped_bar" else []
+        if column not in group:
+            own = float(self.bar_cfg.get(column, {}).get("width", 0.8))
+            if x_data is None:
+                line = self.series.get(column)
+                x_data = line.get_data()[0] if line is not None else []
+            step = self.x_step(x_data)
+            return 0.0, (own * step if step is not None and own <= 1.0
+                         else own)
+        xs = [np.asarray(self.series[other].get_data()[0], dtype=float).ravel()
+              for other in group]
+        step = self.x_step(np.concatenate(xs) if xs else [])
+        width = float(self.bar_cfg.get(group[0], {}).get("width", 0.8))
+        if step is not None and width <= 1.0:
+            width *= step
+        count, place = len(group), group.index(column)
+        slot = width / count
+        return (place - (count - 1) / 2.0) * slot, slot
+
+    def apply_bar_cfg(self, column, cfg):
+        """New bar settings of one curve, from its property window.
+
+        A grouped bar chart has one width, that of the whole group: a new
+        width of one grouped curve is given to all of them.
+        """
+        if column is None or cfg == self.bar_cfg.get(column):
+            return
+        old = self.bar_cfg.get(column, {}).get("width")
+        self.bar_cfg[column] = cfg
+        if (self.series_style.get(column, self.plot_style) == "grouped_bar"
+                and cfg.get("width") != old):
+            for other in self.grouped_columns():
+                if other != column:
+                    self.bar_cfg.setdefault(other, {})["width"] = \
+                        cfg.get("width", 0.8)
+        self.refresh_series_visuals(column)
+
+    def regroup_others(self, column=None):
+        """Draw the bars of the other grouped curves again.
+
+        A curve that joins the group or leaves it, or changes its X values
+        or its width, moves the places of all the others.
+        """
+        if getattr(self, "_regrouping", False):
+            return
+        self._regrouping = True
+        try:
+            for other in self.grouped_columns():
+                if other != column:
+                    self.refresh_bar(other)
+        finally:
+            self._regrouping = False
+
     def refresh_bar(self, column):
         self._clear_bar(column)
         st = self.series_style.get(column, self.plot_style)
@@ -22842,16 +23096,10 @@ class PlotWindow(AfterGuard, tk.Toplevel):
             "hatch": ""
         })
         cfg.setdefault("hatch", "")
-        w = float(cfg.get("width", 0.8))
-        try:
-            x_arr = np.asarray(x_data, dtype=float)
-            if len(x_arr) > 1:
-                diffs = np.diff(np.sort(x_arr))
-                pos_diffs = diffs[diffs > 0]
-                if len(pos_diffs) > 0 and w <= 1.0:
-                    w = float(cfg.get("width", 0.8)) * float(np.min(pos_diffs))
-        except (ValueError, TypeError):
-            pass
+        shift, w = self.bar_geometry(column, x_data)
+        if shift:
+            # a grouped bar stands beside the others of its group
+            x_data = np.asarray(x_data, dtype=float) + shift
 
         container = target.bar(
             x_data, y_data, width=w, bottom=bottom,
@@ -26183,11 +26431,12 @@ class PlotWindow(AfterGuard, tk.Toplevel):
 
     # -- what every style draws beside (or instead of) its curve -----------
     # the styles that draw an artist of their own next to the curve
-    EXTRA_ARTISTS = ("bar", "stacked_bar", "errorbar", "errorbar_pm",
-                     "histogram", "stairs", "hist2d", "pie") + SURFACE_STYLES
+    EXTRA_ARTISTS = ("bar", "stacked_bar", "grouped_bar", "errorbar",
+                     "errorbar_pm", "histogram", "stairs", "hist2d",
+                     "pie") + SURFACE_STYLES
     # ... and those whose curve is not drawn at all: that artist is the plot
-    CARRIER_ONLY = ("bar", "stacked_bar", "histogram", "stairs", "hist2d",
-                    "pie") + SURFACE_STYLES
+    CARRIER_ONLY = ("bar", "stacked_bar", "grouped_bar", "histogram",
+                    "stairs", "hist2d", "pie") + SURFACE_STYLES
 
     @staticmethod
     def artist_family(style):
@@ -26248,8 +26497,10 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         self.refresh_fill(column)
         self._check_bar_selection(column)   # its bar is a new one, or gone
         if line is not None:
-            # the stacked bars standing on this curve move with it
+            # the stacked bars standing on this curve move with it, and the
+            # grouped bars beside it make room for it (or close the gap)
             self.restack_above(column)
+            self.regroup_others(column)
 
     # -- filled area under a curve -----------------------------------------
     @staticmethod
@@ -26539,9 +26790,11 @@ class PlotWindow(AfterGuard, tk.Toplevel):
             legend.remove()
         self.legend_state.pop(column, None)
         self.series_axis.pop(column, None)
-        # the stacked bars that stood on this curve come down
+        # the stacked bars that stood on this curve come down, and the
+        # grouped bars that stood beside it close the gap
         self.restack_above(column, axes=line.axes if line.axes is not None
                            else self.ax)
+        self.regroup_others(column)
         line.remove()
         return True
 
@@ -26594,6 +26847,7 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         self.series_axis = {name: self.series_axis[name] for name in order
                             if name in self.series_axis}
         self.restack_all()       # the stacked bars pile up in that order
+        self.regroup_others()    # ... and the grouped ones stand in it
 
         self._refresh_x_label()  # a second filled column ends the row numbers
         self.apply_style_axes()  # the axes follow the styles that are drawn
@@ -27408,7 +27662,12 @@ class PlotWindow(AfterGuard, tk.Toplevel):
             tag = f"s{number}"
             if st in BAR_STYLES:
                 b_cfg = self.bar_cfg.get(column, {})
-                bw = float(b_cfg.get("width", 0.8))
+                # the width in units of X and the place beside the other
+                # grouped bars, as the diagram draws them
+                shift, bw = self.bar_geometry(column)
+                bx = (f"np.asarray({x_data}, float) "
+                      f"{'-' if shift < 0 else '+'} {lit(abs(float(shift)))}"
+                      if shift else x_data)
                 ba = float(b_cfg.get("alpha", 0.85))
                 bc = store_color(b_cfg.get("color", line.get_color()))
                 bec = store_color(b_cfg.get("edgecolor", line.get_color()))
@@ -27428,9 +27687,10 @@ class PlotWindow(AfterGuard, tk.Toplevel):
                                f"up_{target}, down_{target})")
                     bottom = f"bottom=base_{tag}, "
                 out.append(
-                    f"bars_{tag} = {target}.bar({x_data}, "
+                    f"bars_{tag} = {target}.bar({bx}, "
                     f"DATA[{lit(str(column))}], {bottom}"
-                    f"width={bw}, color={lit(bc)}, edgecolor={lit(bec)}, "
+                    f"width={lit(float(bw))}, color={lit(bc)}, "
+                    f"edgecolor={lit(bec)}, "
                     f"linewidth={bew}, alpha={ba}, "
                     f"label={lit(str(line.get_label()))})"
                 )
@@ -28857,7 +29117,6 @@ class PlotWindow(AfterGuard, tk.Toplevel):
             pass
         if not self._pending_shape:
             self._cursor = ""
-        self.update_status_hint()
         return self._pending_shape
 
     def show_shape_menu(self, event=None, popup=True):
@@ -29095,7 +29354,6 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         self.refresh_shape(key)
         self._refresh_handles()
         self._refresh_highlight()
-        self.update_status_hint()
         self._sync_format_toolbar()
         self.draw()
         return True
@@ -29272,7 +29530,6 @@ class PlotWindow(AfterGuard, tk.Toplevel):
             self.refresh_note(key)
         self._refresh_handles()
         self._refresh_highlight()
-        self.update_status_hint()
         self._sync_format_toolbar()
         self.draw()
         return True
@@ -29313,7 +29570,6 @@ class PlotWindow(AfterGuard, tk.Toplevel):
             pass
         if not self._pending_arrow:
             self._cursor = ""
-        self.update_status_hint()
         return self._pending_arrow
 
     def show_arrow_menu(self, event=None, popup=True):
@@ -29582,7 +29838,6 @@ class PlotWindow(AfterGuard, tk.Toplevel):
             self.selection = None
         self._refresh_handles()
         self._refresh_highlight()
-        self.update_status_hint()
         self._sync_format_toolbar()
 
     def selected_state(self):
@@ -31194,7 +31449,6 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         self._move_object(kind, key, dx_pixels, dy_pixels)
         self._refresh_handles()
         self._refresh_highlight()
-        self.update_status_hint()
         self._sync_format_toolbar()
         self.draw()
         return True
@@ -31269,14 +31523,12 @@ class PlotWindow(AfterGuard, tk.Toplevel):
                 self.flash(f"{len(unique)} objects selected - drag any of "
                            "them to move them all, or use the arrow keys")
         self._refresh_group_marks()
-        self.update_status_hint()
         return list(self.group)
 
     def clear_group(self):
         if self.group:
             self.group = []
             self._refresh_group_marks()
-            self.update_status_hint()
             return True
         return False
 
@@ -31391,7 +31643,6 @@ class PlotWindow(AfterGuard, tk.Toplevel):
             for k, v in items:
                 self.set_object_locked(k, v, want_lock)
         self._refresh_group_marks()
-        self.update_status_hint()
         self._sync_format_toolbar()
         self.draw()
         noun = "object" if len(items) == 1 else f"{len(items)} objects"
@@ -31413,7 +31664,6 @@ class PlotWindow(AfterGuard, tk.Toplevel):
                         st["locked"] = False
                         count += 1
         self._refresh_group_marks()
-        self.update_status_hint()
         self._sync_format_toolbar()
         self.draw()
         self.flash(f"Unlocked {count} object{'s' if count != 1 else ''}")
@@ -31532,7 +31782,7 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         return menu
 
     def show_align_menu(self):
-        """Show the Align, Distribute & Group dropdown under the Row 2 Align button."""
+        """Show the Align, Distribute & Group dropdown under the Align button."""
         menu = self._populate_align_menu(tk.Menu(self, tearoff=0))
         self._align_toolbar_menu = menu
         btn = self.align_menu_button
@@ -32167,7 +32417,7 @@ class PlotWindow(AfterGuard, tk.Toplevel):
             self.canvas.draw_idle()
 
     def flash(self, message, ms=2500):
-        """A short note in the message area of the toolbar."""
+        """A short note in the message area, at the bottom left."""
         try:
             self.toolbar.set_message(message)
             self.after(int(ms), lambda: self.toolbar.set_message(""))
@@ -32496,7 +32746,6 @@ class PlotWindow(AfterGuard, tk.Toplevel):
                 self.toolbar.set_message("")
         except (tk.TclError, AttributeError):
             pass
-        self.update_status_hint()
         return self._pending_text
 
     def _shift_active(self, event=None):
@@ -34970,9 +35219,7 @@ class PlotWindow(AfterGuard, tk.Toplevel):
                 self.draw()
 
         def set_bar_cfg(cfg):
-            if column is not None and cfg != self.bar_cfg.get(column):
-                self.bar_cfg[column] = cfg
-                self.refresh_series_visuals(column)
+            self.apply_bar_cfg(column, cfg)
 
         def set_histogram_cfg(cfg):
             if column is None or cfg == self.histogram_cfg.get(column):
@@ -35316,7 +35563,7 @@ It also answers a few questions on the command line:
 
 ## Version
 
-This is **APlot 1.12.4 (2026-12-17)**.  The number is written in one place
+This is **APlot 1.13.0 (2026-12-17)**.  The number is written in one place
 only, `APP_VERSION` near the top of `aplot.py` (with `APP_VERSION_DATE`
 beside it); the About window, `python3 aplot.py --version`, APlot.app on a
 Mac and every saved `.aplt` file (`application_version` in
@@ -35514,9 +35761,9 @@ Installing them:
   (once) - or in Terminal `xattr -dr com.apple.quarantine
   /Applications/APlot.app`.  "Read me first.txt" in the disk image says
   this, and the Quick Look extensions are in it as an optional `.zip`.
-* **.deb**: `sudo apt install ./aplot_1.12.4_amd64.deb` (a double click
+* **.deb**: `sudo apt install ./aplot_1.13.0_amd64.deb` (a double click
   opens it in the software installer too).  **.rpm**: `sudo dnf install
-  ./aplot-1.12.4-1.x86_64.rpm` (openSUSE: `sudo zypper install
+  ./aplot-1.13.0-1.x86_64.rpm` (openSUSE: `sudo zypper install
   --allow-unsigned-rpm ...`).  APlot is then in the applications menu,
   `aplot` starts it in a terminal, and the graph files have their icon and
   picture; it lives in `/usr/lib/aplot`, and even the thumbnailer runs on
@@ -35580,8 +35827,8 @@ updated with the newest `aplot.py` of the `main` branch, as always.
   the `.rpm` on Fedora and the `.msi` on Windows and tests each, and only
   then publishes the release with every package at once:
 
-        git tag -a v1.12.4 -m "APlot 1.12.4"
-        git push origin v1.12.4
+        git tag -a v1.13.0 -m "APlot 1.13.0"
+        git push origin v1.13.0
 
   (`Actions > Packages > Run workflow` builds and tests everything without
   a release; the packages are then downloads of that run.)  The releases
@@ -36283,19 +36530,28 @@ The three file tools beside them - an open folder, an arrow running into a
 sheet and a disk - are drawn in the same shades.
 
 **The diagram window uses the very same set.**  Its first toolbar row
-is `Save` (the same disk as on the spreadsheet: the figure as a picture),
-then `Zoom` (a magnifier: drag a rectangle over the part to look at), then
-the tools that put something on the diagram - the `T` of the text tool,
-the drawing tool, the arrow tool and the picture button - each group
-apart from the next by a thin line.  The buttons are the same **chips** as
-the ones of the second row (`B`, `I`, `U`...): a light plate with a thin
-grey edge and a 16-pixel icon, light blue under the pointer, and pressed
+is `Export image` (a graph with an arrow to a page marked PNG and PDF: the
+figure as a picture, `Cmd/Ctrl+E`), then `Undo` and `Redo` (an
+anticlockwise and a clockwise round arrow, `Cmd/Ctrl+Z` and
+`Shift+Cmd/Ctrl+Z`: the steps of the whole program, as in the `Edit` menu,
+grey while there is nothing to take back or to do again), then the tools
+that put something on the diagram - the `T` of the text tool, the drawing
+tool, the arrow tool and the picture button - and the layout tools,
+`Align ▾` and the padlock of `Lock`; each group stands apart from the next
+by a thin line, and the `?` of the keyboard shortcuts sits in the right
+corner.  The buttons are the same **chips** as the ones of the second row
+(`B`, `I`, `U`...): a light plate with a thin grey edge and a 16-pixel icon
+(`Export image` has a wider one), light blue under the pointer, and pressed
 in, deeper blue, while the tool is on and waiting for the diagram.  The
-rectangle of `Zoom` is drawn in **light grey**, so it shows on a white
-page.  What the other buttons of matplotlib did - the previous, the next
-and the original view, and `Pan` - is in the **`Zoom` menu of a right
-click on the paper** (see `Resizing the graph on the page`); `Esc`
-switches the zoom and the pan off.
+zoom to a region, the pan and the views - the previous, the next and the
+original one - are in the **`Zoom` menu of a right click on the paper**
+(see `Resizing the graph on the page`); the rectangle of the zoom is drawn
+in **light grey**, so it shows on a white page, and `Esc` switches the
+zoom and the pan off.
+
+**The status line** at the bottom of a diagram window has the messages on
+the left - where the pointer is on the axes, what was copied or pasted,
+what a tool waits for - and the zoom slider in the right corner.
 
 Resting the pointer on any of them brings a **popup text** that spells the
 operation out in words - *"Insert row below (click arrow for options)"*,
@@ -36367,6 +36623,12 @@ an immediate action with a style menu:
     Columns on the left and on the right Y axis make two separate piles, and
     negative values hang below the zero line.  It has the same settings as
     the Bar Chart.
+  * **Grouped Bar Chart**: The bars of every column drawn in this style
+    stand side by side at each X - one equal place for each column, in the
+    order of the legend.  Columns on the left and on the right Y axis make
+    **one group**, because they stand at the same X values; the group
+    closes up when a column leaves it.  The group has one width, set by
+    `Group width` in Curve Properties for all its columns.
   * **Error Bar (Median, SD)**: Data points with vertical error bars and
     horizontal end caps, the **same length up and down**.  The columns are
     read **in pairs** - `x`, median, SD, median, SD, ... - so two Y columns
@@ -36740,7 +37002,7 @@ depends on the kind of diagram:
 
 | Diagram | The columns |
 | --- | --- |
-| Line + Symbol, Line, Scatter, Bar Chart, Stacked Bar Chart | `x`, `y1`, `y2`, `y3`, ... - one curve per column |
+| Line + Symbol, Line, Scatter, Bar Chart, Stacked Bar Chart, Grouped Bar Chart | `x`, `y1`, `y2`, `y3`, ... - one curve per column |
 | Error Bar (Median, SD) | `x`, `mean1`, `std1`, `mean2`, `std2`, ... - **in pairs** |
 | Error Bar (Median, +error, -error) | `x`, `mean1`, `up1`, `down1`, `mean2`, ... - **in threes** |
 | Histogram | **every** column on its own: a sample of raw values that the diagram counts itself |
@@ -37216,8 +37478,8 @@ whatever happens to the window.  The window is only a view of the page:
   * `Ctrl/Cmd` held while the **wheel** turns, which is also what two
     fingers sliding on a trackpad send - it zooms around the **pointer**,
     the point under it stays under it;
-  * the **zoom slider** at the bottom right of the window, left of the
-    `?`, as in an office program: a grey line with **`-`** and **`+`** at
+  * the **zoom slider** in the bottom right corner of the window, as in
+    an office program: a grey line with **`-`** and **`+`** at
     its ends and a round knob on it.  Slide the knob to the **right** to
     zoom in, to the **left** to zoom out (or click on the line); its middle
     is the true size, 100%, where the knob stops for a moment, and its
@@ -37628,9 +37890,10 @@ back where it was.  The arrow keys still move it by single pixels while an
 axis is selected, and `Frame and origin` still takes the same two distances
 as numbers.
 
-While the **zoom** tool of the toolbar (or `Pan`, in the `Zoom` menu of a
-right click on the paper) is switched on the canvas belongs to that tool,
-and dragging does what the tool says instead; `Esc` switches it off.
+While `Zoom to the selected region` waits for its rectangle, or `Pan` is
+switched on (both in the `Zoom` menu of a right click on the paper), the
+canvas belongs to that tool, and dragging does what the tool says instead;
+`Esc` switches it off.
 
 ### Resizing the graph on the page
 
@@ -37639,7 +37902,7 @@ has a **`Zoom`** menu for the ranges the axes show:
 
 | Item | What it does |
 | --- | --- |
-| `Zoom to rectangle` | The same as the `Zoom` button: drag a rectangle over the part to look at (on while ticked). |
+| `Zoom to the selected region` | Drag a rectangle over the part to look at.  It is good for **one** rectangle: the zoom goes off when the button is let go (a click that drew no rectangle ends it too), or after 30 seconds without a rectangle, or with `Esc` - so a later click never zooms by surprise. |
 | `Pan (drag the curves)` | Dragging moves the curves inside the axes (on while ticked). |
 | `Previous view`, `Next view` | Back to the ranges before the last zoom or pan, and on again. |
 | `Original view` | The ranges the diagram had before the first zoom or pan. |
@@ -38101,7 +38364,8 @@ formatting and symbol insertion:
 
 ### Precision diagram layout (Align, Distribute, Smart Snap, Lock & Group)
 
-Row 2 of every diagram window and the object right-click menu include
+The first toolbar row of every diagram window (`Align ▾` and the padlock,
+after the picture button) and the object right-click menu include
 precision layout tools for publication-quality annotations and diagrams:
 
 * **Align & Distribute (`Align ▾`)**: select two or more objects (drag a
@@ -38119,9 +38383,9 @@ precision layout tools for publication-quality annotations and diagrams:
   freely, without snapping; let it go and snapping is back.
 * **Object Locking (padlock button / `Cmd/Ctrl+L`)**: locks selected object(s)
   against accidental dragging, resizing, rotating, arrow-key nudging, or
-  deletion (locked items display an amber dashed border in groups and a
-  `🔒 Locked` status hint; the padlock of Row 2 is shut and pressed in).
-  Unlock any object with `Cmd/Ctrl+L`, the Row 2 padlock button, the
+  deletion (locked items display an amber dashed border in groups; the
+  padlock of the first toolbar row is shut and pressed in).
+  Unlock any object with `Cmd/Ctrl+L`, the padlock button, the
   right-click menu, or right-click paper → **`Unlock
   all objects`**.
 * **Persistent Grouping (`Cmd/Ctrl+G` / `Shift+Cmd/Ctrl+G`)**: groups two or
@@ -38410,9 +38674,9 @@ opening a window for each of them; the title of the window names the curve
 it shows.
 
 At the top of the dialog, a **Plot Style** dropdown selector allows switching the
-representation of any individual curve between all 16 styles: **Line +
+representation of any individual curve between all 17 styles: **Line +
 Symbol**, **Line**, **Scatter**, **Bar Chart**, **Stacked Bar Chart**,
-**Error Bar (Median, SD)**,
+**Grouped Bar Chart**, **Error Bar (Median, SD)**,
 **Error Bar (Median, +error, -error)**, **Histogram**, **Stairs**,
 **2D Histogram**, **Colour Surface (pcolor)**, **Contour Lines**,
 **Filled Contours**, **3D Surface**, **3D Wireframe** and **Pie Chart**.  A single curve switched to an error
@@ -38428,6 +38692,7 @@ the sections that style can use, and nothing else:
 | Scatter | Legend, Marker, Fill under the curve |
 | Bar Chart | Legend, Bar properties |
 | Stacked Bar Chart | Legend, Bar properties |
+| Grouped Bar Chart | Legend, Bar properties |
 | Error Bar (Median, SD) | Legend, Marker, Line, Error bar properties |
 | Error Bar (Median, +error, -error) | Legend, Marker, Line, Error bar properties |
 | Histogram | Legend, Histogram properties |
@@ -38478,8 +38743,12 @@ for contour lines).  A diagram opened as a surface or as contours starts
 **without** a legend box - its colour bar is its legend - and the box can be
 switched on in `Curve properties` like any other.
 
-* **Bar properties** (visible for Bar Charts and Stacked Bar Charts):
-  * `Width`: the width of the bars in X-axis data units.
+* **Bar properties** (visible for Bar Charts, Stacked Bar Charts and
+  Grouped Bar Charts):
+  * `Width`: up to 1 a share of the step between the X values (0.8 leaves
+    a fifth of it between the bars), above 1 a width in X-axis data units.
+    A Grouped Bar Chart has `Group width` in its place: the width of the
+    whole group, which every column of the group shares.
   * `Opacity (0-1)`: transparency of the bar fill (0.0 transparent, 1.0 opaque).
   * `Edge width`: thickness of the bar outline.
   * `Bar colour` and `Edge colour`: independently selectable colours for the
@@ -39010,7 +39279,7 @@ place on the page.
   automatic the two boxes are a *report*, not a setting: the axis works
   its two ends out from the data, and the boxes are read again whenever
   the diagram changes - new data, a curve carried to the other scale, a
-  step of `Undo`, even the zoom and the pan tools of the toolbar, which
+  step of `Undo`, even the zoom and the pan of the `Zoom` menu, which
   move the ends without going through the program at all.  Each of the
   three pages reports its own axis, so the left and the right Y scale can
   never be mistaken for one another.
@@ -39120,11 +39389,10 @@ A diagram window carries the same menu bar as the spreadsheet window
 (`APlot`, `File`, `Edit`, `Plot`, `Window`, `Help`), so files can be opened and
 saved, open windows can be switched (`Window`, or `F6` to cycle between the
 spreadsheet and open diagrams), closed diagrams opened again (`Window`), and the settings, keyboard shortcuts
-(`Help > Keyboard shortcuts`, or the `?` button at the bottom right of any
+(`Help > Keyboard shortcuts`, or the `?` button at the top right of any
 diagram) and documentation can be reached without going back to the main
 window.  Each diagram window is titled `Graph N — <Title or Tab Name>` so
-multiple open diagrams are easy to tell apart, and its bottom status bar shows
-a concise context-sensitive hint for whichever object or tool is active.  The `Edit` menu acts on the window it was opened from, so
+multiple open diagrams are easy to tell apart.  The `Edit` menu acts on the window it was opened from, so
 the very same `Cut`, `Copy`, `Paste` and `Duplicate` work on the selected
 object here and on the block of cells there (section 3).  This matters on macOS, where the menu bar always belongs to
 the window that has the focus.  In a diagram window the `Plot` menu holds
@@ -39502,7 +39770,7 @@ made by hand.
 | `graph.save("x.aplt")`, `graph.export("x.png", dpi=300)` | The graph file; the pictures (several diagrams give `x_1.png`, `x_2.png`, ...). |
 | `d.title(text, size, color)` | The title. |
 | `d.axis("x" / "y" / "y2", label, range=(low, high) or "auto", step, minor, scale, grid, tick_labels, tick_rotation, ...)` | An axis.  `tick_labels` writes texts at chosen ticks instead of the numbers: `(position, text)` pairs, or the texts alone for the positions 1, 2, 3 ... (a bar per row); `[]` gives the numbers back.  `tick_rotation` turns the numbers or the texts, in degrees (90 stands them upright). |
-| `d.curve(column, label, legend, color, width, linestyle, marker, markersize, style, axis, visible, ...)` | A curve; `legend=False` takes its legend box away, `style` gives it a plot style of its own (symbols among lines), `axis="right"` puts it on the right Y axis. |
+| `d.curve(column, label, legend, color, width, linestyle, marker, markersize, style, axis, visible, bar, ...)` | A curve; `legend=False` takes its legend box away, `style` gives it a plot style of its own (symbols among lines), `axis="right"` puts it on the right Y axis.  `color` colours the bars of a bar chart or a histogram too; `bar={"width": 0.6, "alpha": 0.5, ...}` sets the bar settings (`width`, `color`, `alpha`, `edgecolor`, `edgewidth`, `hatch`). |
 | `d.surface(column, style, cmap, range, colorbar, bar_label, shading, levels, color, ...)` | The colour scale of a colour surface or contour plot; `color` draws contour lines in one colour. |
 | `d.legend(visible, position, size, step)` | The legend boxes, stacked from a corner (`"upper right"`, ...) or `"outside right"` of the plot area. |
 | `d.page(width, height, dpi)` | The page in cm. |
@@ -39703,6 +39971,7 @@ The numbers follow Semantic Versioning, `MAJOR.MINOR.PATCH` - see
 
 | Version | Date | What changed |
 | --- | --- | --- |
+| 1.13.0 | 2026-12-17 | **Grouped bar chart**: a new plot style, `Grouped Bar Chart` (`grouped_bar` in a program), puts the bars of its columns side by side at each X - one equal place for each column, in the order of the legend.  The columns on the left and on the right Y axis make **one group**, because they stand at the same X values; the group closes up when a column leaves it (unticked, deleted or given another style) and takes the step of the X values of all its columns (with a first column of names, one group per name).  A grouped bar chart has **one width**, that of the whole group: `Group width` in `Curve properties` changes it for every grouped column.  The exported matplotlib program puts the bars in the same places.  **Bar colours from a program**: `d.curve(column, color=...)` colours the bars of a bar chart and of a histogram as well - before, only the hidden curve took the colour and the bars kept that of the palette - and the new `bar={...}` sets the bar settings (`width`, `color`, `alpha`, `edgecolor`, `edgewidth`, `hatch`).  **Fix**: the exported matplotlib program gave a bar its width in units of X, while the diagram takes it as a share of the step between the X values; with X values 10 apart the bars of the program were ten times too narrow.  They now have the width of the diagram.  **The diagram window, tidied up**: the first toolbar row is `Export image` (a new icon - a graph and an arrow to a page marked PNG and PDF; `Cmd/Ctrl+E`) | **`Undo` and `Redo`** (an anticlockwise and a clockwise round arrow, `Cmd/Ctrl+Z` and `Shift+Cmd/Ctrl+Z`, grey while there is nothing to take back or to do again) | the text, drawing, arrow and picture tools with `Align` and `Lock`, which came up from the second row - and `?` in the right corner.  The **magnifier is gone**: it stayed on after zooming, so the next click somewhere else zoomed again and spoiled the view.  Its place is `Zoom to the selected region` in the `Zoom` menu of a right click on the paper, which is good for **one** rectangle: the zoom goes off when the button is let go (a click that drew none ends it too), after 30 seconds without a rectangle, or with `Esc`.  **The status line** has the messages on the left - where the pointer is, what was copied, what a tool waits for; they were in the top right corner - and the zoom slider in the right corner; the hints it showed are gone. |
 | 1.12.4 | 2026-12-17 | **Closed diagrams stay in the graph**: closing a diagram window only puts the diagram away - it is still part of the graph, is saved with it (marked closed in the file) and keeps following the sheets.  Before, closing a diagram took it out of the graph, and the next `Save` wrote the file without it, even after `Save` had been chosen when it was closed.  **The `Window` menu lists every diagram**: the ones on the screen, then the closed ones under `Closed diagrams` - choosing one opens it again where and as it was, `Open All Closed Diagrams` brings back all of them, and a diagram keeps its number while it is closed.  A graph opens with the diagrams that were on the screen when it was saved.  **`Plot > Delete this diagram...`** takes a diagram out of the graph, after asking.  Closing a diagram no longer asks about saving, so the question of 1.12.2 and its line in `Settings > Questions` are gone.  **The first toolbar row of a diagram window** is `Save` | `Zoom` | the text, drawing, arrow and picture tools, as the same chips as the second row (16-pixel icons, pressed in while on); matplotlib's `Home`, `Back`, `Forward`, `Pan` and `Subplots` buttons are gone - the views and `Pan` are in the new **`Zoom` menu of a right click on the paper** (`Zoom to rectangle`, `Pan`, `Previous view`, `Next view`, `Original view`), and `Esc` switches the zoom and the pan off.  **The zoom rectangle is light grey**: it was a white dashed line, which a white page hid.  **The tests never wait**: the zoom slider test no longer opens a real menu (on a Mac it stood open until a zoom was chosen), and `tests/runall.sh` names each test before running it and stops one that runs longer than ten minutes (`TIMED OUT`, `TEST_TIMEOUT` sets the limit). |
 | 1.12.3 | 2026-12-16 | **About APlot names the website and the citation**: `Help > About APlot` shows the website, <https://varallyay.github.io/aplot.html>, as a link that opens in the browser, and how to cite APlot - Z. Várallyay, “APlot – Data Visualizer,” Zenodo, 2026, doi: 10.5281/zenodo.24778936 - with a `Copy citation` button; the developer line no longer carries a date and a place.  The window is APlot's own on macOS as well now, because the message box of the system cannot hold a link.  **The tests are in the repository**: the `tests` folder beside `aplot.py` takes the place of `aplot-tests.zip`, with a new test of the About window, and `tests/runall.sh` runs on a Mac too (without `xvfb-run` the tests open on the desktop).  The README gives the citation, and its new section `Tests` says how to run them. |
 | 1.12.2 | 2026-12-14 | **The zoom slider**: the slider, `-` / `+` and the zoom menu zoom around the **middle of the window** (the point of the page there stays there; before, the page slid off towards its top left corner), and the zoom reaches **600%** - it stopped at about 250% for an A4 page (the page may now be drawn up to 40 million pixels).  **Closing one of several diagrams asks**: when the graph has unsaved edits, closing one diagram while others stay open offers `Save` / `Don't save` / `Cancel` (before, only the last one asked), with a `Don't ask me again` box; `Settings > Questions` brings the question back.  **A graph opens with the slider at its zoom**: a graph saved at 133% was shown at 133%, but the slider stood at 100%, and its first touch zoomed the page back to 100%; the slider now shows the zoom the graph opens with, and a press on the knob takes hold of it where it is - the zoom changes only when it is moved (a press beside the knob on the line still puts it there). |
@@ -43272,6 +43541,13 @@ class App:
                     label=f"Redo {again}" if again else "Redo")
             except tk.TclError:
                 continue
+        # ... and the Undo and Redo buttons of the diagrams
+        for window in list(getattr(self, "plot_windows", [])):
+            try:
+                if window.winfo_exists():
+                    window.sync_undo_buttons(self.undo)
+            except (tk.TclError, AttributeError):
+                continue
         return True
 
     def project_document(self):
@@ -45647,19 +45923,35 @@ class Diagram:
             cfg["tick_rotation"] = float(tick_rotation)
         return self
 
+    # the settings of the bars of a bar chart (and of a histogram), as the
+    # `bar` argument of `curve` takes them
+    BAR_KEYS = ("width", "color", "alpha", "edgecolor", "edgewidth", "hatch")
+
     def curve(self, column, *, label=None, legend=None, color=None,
               width=None, linestyle=None, marker=None, markersize=None,
               markerfacecolor=None, style=None, axis=None, visible=None,
-              **more):
+              bar=None, **more):
         """The look of one curve.  `legend=False` takes its legend box away
         (the label is kept); `style` is a plot style of its own (a curve of
-        symbols among lines); `axis` "left" or "right"; anything else of
-        the curve's description can be given by its name (`more`)."""
+        symbols among lines); `axis` "left" or "right"; `color` also
+        colours its bars (bar charts, histograms); `bar` a dict of the bar
+        settings (width, color, alpha, edgecolor, edgewidth, hatch);
+        anything else of the curve's description can be given by its name
+        (`more`)."""
         curve = self._curve(column)
         if style is not None:
             if style not in [code for _, code, _ in PLOT_STYLES]:
                 raise APlotError(f"unknown style {style!r}")
             curve["plot_style"] = style
+        if bar is not None:
+            if not isinstance(bar, dict):
+                raise APlotError("bar is a dict of bar settings, e.g. "
+                                 "bar={'width': 0.6}")
+            unknown = [key for key in bar if key not in self.BAR_KEYS]
+            if unknown:
+                raise APlotError(f"a bar has no setting {unknown[0]!r}; "
+                                 "the settings are "
+                                 + ", ".join(self.BAR_KEYS))
         if label is not None:
             curve["label"] = str(label)
             curve["auto_label"] = False
@@ -45677,6 +45969,30 @@ class Diagram:
             for key in ("markerfacecolor", "markeredgecolor"):
                 if curve.get(key) in (old, None):
                     curve[key] = color
+            # the bars keep colours of their own: they follow the curve, as
+            # they do when a palette is applied in the window - an edge of
+            # the colour of the bar stays so, another edge colour is kept
+            for key in ("bar_cfg", "histogram_cfg"):
+                cfg = curve.get(key)
+                if cfg and "color" in cfg:
+                    if cfg.get("edgecolor") == cfg["color"]:
+                        cfg["edgecolor"] = color
+                    cfg["color"] = color
+        if bar is not None:
+            st = curve.get("plot_style") or self.state.get("plot_style")
+            cfg = curve.setdefault("histogram_cfg" if st == "histogram"
+                                   else "bar_cfg", {})
+            for key, value in bar.items():
+                cfg[key] = (float(value) if key in ("width", "alpha",
+                                                    "edgewidth")
+                            else value)
+            if st == "grouped_bar" and "width" in bar:
+                # a grouped bar chart has one width, that of the group
+                for other in self.state.get("series") or []:
+                    if (other.get("plot_style") or self.state.get(
+                            "plot_style")) == "grouped_bar":
+                        other.setdefault("bar_cfg", {})["width"] = \
+                            float(bar["width"])
         if width is not None:
             curve["linewidth"] = float(width)
         if linestyle is not None:

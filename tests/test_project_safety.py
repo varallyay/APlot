@@ -208,15 +208,16 @@ assert not any(l.startswith("2.") for l in labels), labels
 print("Graph N titles, the Window menu and F6 go round the windows ok")
 
 # -- 5. the status bar and the shortcuts --------------------------------------
-hint = one.hint_label.cget("text")
-assert "Click to select" in hint, hint
+# the status line has no hints any more (1.13.0): the messages on the left,
+# the zoom slider on the right
+assert not hasattr(one, "hint_label")
 note = one.add_note((0.4, 0.4), text="hello")
 one.select_object("note", note)
 settle(2)
-assert "Del removes" in one.hint_label.cget("text"), one.hint_label.cget("text")
 one.toggle_lock_selection()
 settle(2)
-assert "Locked" in one.hint_label.cget("text")
+assert one.is_object_locked("note", note)
+assert one.message_label.master is one._status_bar
 one.toggle_lock_selection()
 one.select_object(None, None) if False else one.clear_selection() \
     if hasattr(one, "clear_selection") else None

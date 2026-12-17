@@ -43,7 +43,7 @@ It also answers a few questions on the command line:
 
 ## Version
 
-This is **APlot 1.12.4 (2026-12-17)**.  The number is written in one place
+This is **APlot 1.13.0 (2026-12-17)**.  The number is written in one place
 only, `APP_VERSION` near the top of `aplot.py` (with `APP_VERSION_DATE`
 beside it); the About window, `python3 aplot.py --version`, APlot.app on a
 Mac and every saved `.aplt` file (`application_version` in
@@ -241,9 +241,9 @@ Installing them:
   (once) - or in Terminal `xattr -dr com.apple.quarantine
   /Applications/APlot.app`.  "Read me first.txt" in the disk image says
   this, and the Quick Look extensions are in it as an optional `.zip`.
-* **.deb**: `sudo apt install ./aplot_1.12.4_amd64.deb` (a double click
+* **.deb**: `sudo apt install ./aplot_1.13.0_amd64.deb` (a double click
   opens it in the software installer too).  **.rpm**: `sudo dnf install
-  ./aplot-1.12.4-1.x86_64.rpm` (openSUSE: `sudo zypper install
+  ./aplot-1.13.0-1.x86_64.rpm` (openSUSE: `sudo zypper install
   --allow-unsigned-rpm ...`).  APlot is then in the applications menu,
   `aplot` starts it in a terminal, and the graph files have their icon and
   picture; it lives in `/usr/lib/aplot`, and even the thumbnailer runs on
@@ -307,8 +307,8 @@ updated with the newest `aplot.py` of the `main` branch, as always.
   the `.rpm` on Fedora and the `.msi` on Windows and tests each, and only
   then publishes the release with every package at once:
 
-        git tag -a v1.12.4 -m "APlot 1.12.4"
-        git push origin v1.12.4
+        git tag -a v1.13.0 -m "APlot 1.13.0"
+        git push origin v1.13.0
 
   (`Actions > Packages > Run workflow` builds and tests everything without
   a release; the packages are then downloads of that run.)  The releases
@@ -1010,19 +1010,28 @@ The three file tools beside them - an open folder, an arrow running into a
 sheet and a disk - are drawn in the same shades.
 
 **The diagram window uses the very same set.**  Its first toolbar row
-is `Save` (the same disk as on the spreadsheet: the figure as a picture),
-then `Zoom` (a magnifier: drag a rectangle over the part to look at), then
-the tools that put something on the diagram - the `T` of the text tool,
-the drawing tool, the arrow tool and the picture button - each group
-apart from the next by a thin line.  The buttons are the same **chips** as
-the ones of the second row (`B`, `I`, `U`...): a light plate with a thin
-grey edge and a 16-pixel icon, light blue under the pointer, and pressed
+is `Export image` (a graph with an arrow to a page marked PNG and PDF: the
+figure as a picture, `Cmd/Ctrl+E`), then `Undo` and `Redo` (an
+anticlockwise and a clockwise round arrow, `Cmd/Ctrl+Z` and
+`Shift+Cmd/Ctrl+Z`: the steps of the whole program, as in the `Edit` menu,
+grey while there is nothing to take back or to do again), then the tools
+that put something on the diagram - the `T` of the text tool, the drawing
+tool, the arrow tool and the picture button - and the layout tools,
+`Align ▾` and the padlock of `Lock`; each group stands apart from the next
+by a thin line, and the `?` of the keyboard shortcuts sits in the right
+corner.  The buttons are the same **chips** as the ones of the second row
+(`B`, `I`, `U`...): a light plate with a thin grey edge and a 16-pixel icon
+(`Export image` has a wider one), light blue under the pointer, and pressed
 in, deeper blue, while the tool is on and waiting for the diagram.  The
-rectangle of `Zoom` is drawn in **light grey**, so it shows on a white
-page.  What the other buttons of matplotlib did - the previous, the next
-and the original view, and `Pan` - is in the **`Zoom` menu of a right
-click on the paper** (see `Resizing the graph on the page`); `Esc`
-switches the zoom and the pan off.
+zoom to a region, the pan and the views - the previous, the next and the
+original one - are in the **`Zoom` menu of a right click on the paper**
+(see `Resizing the graph on the page`); the rectangle of the zoom is drawn
+in **light grey**, so it shows on a white page, and `Esc` switches the
+zoom and the pan off.
+
+**The status line** at the bottom of a diagram window has the messages on
+the left - where the pointer is on the axes, what was copied or pasted,
+what a tool waits for - and the zoom slider in the right corner.
 
 Resting the pointer on any of them brings a **popup text** that spells the
 operation out in words - *"Insert row below (click arrow for options)"*,
@@ -1094,6 +1103,12 @@ an immediate action with a style menu:
     Columns on the left and on the right Y axis make two separate piles, and
     negative values hang below the zero line.  It has the same settings as
     the Bar Chart.
+  * **Grouped Bar Chart**: The bars of every column drawn in this style
+    stand side by side at each X - one equal place for each column, in the
+    order of the legend.  Columns on the left and on the right Y axis make
+    **one group**, because they stand at the same X values; the group
+    closes up when a column leaves it.  The group has one width, set by
+    `Group width` in Curve Properties for all its columns.
   * **Error Bar (Median, SD)**: Data points with vertical error bars and
     horizontal end caps, the **same length up and down**.  The columns are
     read **in pairs** - `x`, median, SD, median, SD, ... - so two Y columns
@@ -1467,7 +1482,7 @@ depends on the kind of diagram:
 
 | Diagram | The columns |
 | --- | --- |
-| Line + Symbol, Line, Scatter, Bar Chart, Stacked Bar Chart | `x`, `y1`, `y2`, `y3`, ... - one curve per column |
+| Line + Symbol, Line, Scatter, Bar Chart, Stacked Bar Chart, Grouped Bar Chart | `x`, `y1`, `y2`, `y3`, ... - one curve per column |
 | Error Bar (Median, SD) | `x`, `mean1`, `std1`, `mean2`, `std2`, ... - **in pairs** |
 | Error Bar (Median, +error, -error) | `x`, `mean1`, `up1`, `down1`, `mean2`, ... - **in threes** |
 | Histogram | **every** column on its own: a sample of raw values that the diagram counts itself |
@@ -1943,8 +1958,8 @@ whatever happens to the window.  The window is only a view of the page:
   * `Ctrl/Cmd` held while the **wheel** turns, which is also what two
     fingers sliding on a trackpad send - it zooms around the **pointer**,
     the point under it stays under it;
-  * the **zoom slider** at the bottom right of the window, left of the
-    `?`, as in an office program: a grey line with **`-`** and **`+`** at
+  * the **zoom slider** in the bottom right corner of the window, as in
+    an office program: a grey line with **`-`** and **`+`** at
     its ends and a round knob on it.  Slide the knob to the **right** to
     zoom in, to the **left** to zoom out (or click on the line); its middle
     is the true size, 100%, where the knob stops for a moment, and its
@@ -2355,9 +2370,10 @@ back where it was.  The arrow keys still move it by single pixels while an
 axis is selected, and `Frame and origin` still takes the same two distances
 as numbers.
 
-While the **zoom** tool of the toolbar (or `Pan`, in the `Zoom` menu of a
-right click on the paper) is switched on the canvas belongs to that tool,
-and dragging does what the tool says instead; `Esc` switches it off.
+While `Zoom to the selected region` waits for its rectangle, or `Pan` is
+switched on (both in the `Zoom` menu of a right click on the paper), the
+canvas belongs to that tool, and dragging does what the tool says instead;
+`Esc` switches it off.
 
 ### Resizing the graph on the page
 
@@ -2366,7 +2382,7 @@ has a **`Zoom`** menu for the ranges the axes show:
 
 | Item | What it does |
 | --- | --- |
-| `Zoom to rectangle` | The same as the `Zoom` button: drag a rectangle over the part to look at (on while ticked). |
+| `Zoom to the selected region` | Drag a rectangle over the part to look at.  It is good for **one** rectangle: the zoom goes off when the button is let go (a click that drew no rectangle ends it too), or after 30 seconds without a rectangle, or with `Esc` - so a later click never zooms by surprise. |
 | `Pan (drag the curves)` | Dragging moves the curves inside the axes (on while ticked). |
 | `Previous view`, `Next view` | Back to the ranges before the last zoom or pan, and on again. |
 | `Original view` | The ranges the diagram had before the first zoom or pan. |
@@ -2828,7 +2844,8 @@ formatting and symbol insertion:
 
 ### Precision diagram layout (Align, Distribute, Smart Snap, Lock & Group)
 
-Row 2 of every diagram window and the object right-click menu include
+The first toolbar row of every diagram window (`Align ▾` and the padlock,
+after the picture button) and the object right-click menu include
 precision layout tools for publication-quality annotations and diagrams:
 
 * **Align & Distribute (`Align ▾`)**: select two or more objects (drag a
@@ -2846,9 +2863,9 @@ precision layout tools for publication-quality annotations and diagrams:
   freely, without snapping; let it go and snapping is back.
 * **Object Locking (padlock button / `Cmd/Ctrl+L`)**: locks selected object(s)
   against accidental dragging, resizing, rotating, arrow-key nudging, or
-  deletion (locked items display an amber dashed border in groups and a
-  `🔒 Locked` status hint; the padlock of Row 2 is shut and pressed in).
-  Unlock any object with `Cmd/Ctrl+L`, the Row 2 padlock button, the
+  deletion (locked items display an amber dashed border in groups; the
+  padlock of the first toolbar row is shut and pressed in).
+  Unlock any object with `Cmd/Ctrl+L`, the padlock button, the
   right-click menu, or right-click paper → **`Unlock
   all objects`**.
 * **Persistent Grouping (`Cmd/Ctrl+G` / `Shift+Cmd/Ctrl+G`)**: groups two or
@@ -3137,9 +3154,9 @@ opening a window for each of them; the title of the window names the curve
 it shows.
 
 At the top of the dialog, a **Plot Style** dropdown selector allows switching the
-representation of any individual curve between all 16 styles: **Line +
+representation of any individual curve between all 17 styles: **Line +
 Symbol**, **Line**, **Scatter**, **Bar Chart**, **Stacked Bar Chart**,
-**Error Bar (Median, SD)**,
+**Grouped Bar Chart**, **Error Bar (Median, SD)**,
 **Error Bar (Median, +error, -error)**, **Histogram**, **Stairs**,
 **2D Histogram**, **Colour Surface (pcolor)**, **Contour Lines**,
 **Filled Contours**, **3D Surface**, **3D Wireframe** and **Pie Chart**.  A single curve switched to an error
@@ -3155,6 +3172,7 @@ the sections that style can use, and nothing else:
 | Scatter | Legend, Marker, Fill under the curve |
 | Bar Chart | Legend, Bar properties |
 | Stacked Bar Chart | Legend, Bar properties |
+| Grouped Bar Chart | Legend, Bar properties |
 | Error Bar (Median, SD) | Legend, Marker, Line, Error bar properties |
 | Error Bar (Median, +error, -error) | Legend, Marker, Line, Error bar properties |
 | Histogram | Legend, Histogram properties |
@@ -3205,8 +3223,12 @@ for contour lines).  A diagram opened as a surface or as contours starts
 **without** a legend box - its colour bar is its legend - and the box can be
 switched on in `Curve properties` like any other.
 
-* **Bar properties** (visible for Bar Charts and Stacked Bar Charts):
-  * `Width`: the width of the bars in X-axis data units.
+* **Bar properties** (visible for Bar Charts, Stacked Bar Charts and
+  Grouped Bar Charts):
+  * `Width`: up to 1 a share of the step between the X values (0.8 leaves
+    a fifth of it between the bars), above 1 a width in X-axis data units.
+    A Grouped Bar Chart has `Group width` in its place: the width of the
+    whole group, which every column of the group shares.
   * `Opacity (0-1)`: transparency of the bar fill (0.0 transparent, 1.0 opaque).
   * `Edge width`: thickness of the bar outline.
   * `Bar colour` and `Edge colour`: independently selectable colours for the
@@ -3737,7 +3759,7 @@ place on the page.
   automatic the two boxes are a *report*, not a setting: the axis works
   its two ends out from the data, and the boxes are read again whenever
   the diagram changes - new data, a curve carried to the other scale, a
-  step of `Undo`, even the zoom and the pan tools of the toolbar, which
+  step of `Undo`, even the zoom and the pan of the `Zoom` menu, which
   move the ends without going through the program at all.  Each of the
   three pages reports its own axis, so the left and the right Y scale can
   never be mistaken for one another.
@@ -3847,11 +3869,10 @@ A diagram window carries the same menu bar as the spreadsheet window
 (`APlot`, `File`, `Edit`, `Plot`, `Window`, `Help`), so files can be opened and
 saved, open windows can be switched (`Window`, or `F6` to cycle between the
 spreadsheet and open diagrams), closed diagrams opened again (`Window`), and the settings, keyboard shortcuts
-(`Help > Keyboard shortcuts`, or the `?` button at the bottom right of any
+(`Help > Keyboard shortcuts`, or the `?` button at the top right of any
 diagram) and documentation can be reached without going back to the main
 window.  Each diagram window is titled `Graph N — <Title or Tab Name>` so
-multiple open diagrams are easy to tell apart, and its bottom status bar shows
-a concise context-sensitive hint for whichever object or tool is active.  The `Edit` menu acts on the window it was opened from, so
+multiple open diagrams are easy to tell apart.  The `Edit` menu acts on the window it was opened from, so
 the very same `Cut`, `Copy`, `Paste` and `Duplicate` work on the selected
 object here and on the block of cells there (section 3).  This matters on macOS, where the menu bar always belongs to
 the window that has the focus.  In a diagram window the `Plot` menu holds
@@ -4229,7 +4250,7 @@ made by hand.
 | `graph.save("x.aplt")`, `graph.export("x.png", dpi=300)` | The graph file; the pictures (several diagrams give `x_1.png`, `x_2.png`, ...). |
 | `d.title(text, size, color)` | The title. |
 | `d.axis("x" / "y" / "y2", label, range=(low, high) or "auto", step, minor, scale, grid, tick_labels, tick_rotation, ...)` | An axis.  `tick_labels` writes texts at chosen ticks instead of the numbers: `(position, text)` pairs, or the texts alone for the positions 1, 2, 3 ... (a bar per row); `[]` gives the numbers back.  `tick_rotation` turns the numbers or the texts, in degrees (90 stands them upright). |
-| `d.curve(column, label, legend, color, width, linestyle, marker, markersize, style, axis, visible, ...)` | A curve; `legend=False` takes its legend box away, `style` gives it a plot style of its own (symbols among lines), `axis="right"` puts it on the right Y axis. |
+| `d.curve(column, label, legend, color, width, linestyle, marker, markersize, style, axis, visible, bar, ...)` | A curve; `legend=False` takes its legend box away, `style` gives it a plot style of its own (symbols among lines), `axis="right"` puts it on the right Y axis.  `color` colours the bars of a bar chart or a histogram too; `bar={"width": 0.6, "alpha": 0.5, ...}` sets the bar settings (`width`, `color`, `alpha`, `edgecolor`, `edgewidth`, `hatch`). |
 | `d.surface(column, style, cmap, range, colorbar, bar_label, shading, levels, color, ...)` | The colour scale of a colour surface or contour plot; `color` draws contour lines in one colour. |
 | `d.legend(visible, position, size, step)` | The legend boxes, stacked from a corner (`"upper right"`, ...) or `"outside right"` of the plot area. |
 | `d.page(width, height, dpi)` | The page in cm. |
