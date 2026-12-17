@@ -197,8 +197,14 @@ two.close_window()
 settle(6)
 assert one.title().startswith("Graph 1"), one.title()
 labels = menu_labels(app._window_menus[0])
-assert not any(l.startswith("2.") for l in labels), labels
+# the closed diagram is listed under "Closed diagrams", still number 2
+at = labels.index("Closed diagrams (choose one to open it):")
+assert labels[at + 1].startswith("2. Graph 2"), labels
 assert app.switch_window(one) is root and app.switch_window(root) is one
+app.delete_diagram(two, ask=False)
+settle(4)
+labels = menu_labels(app._window_menus[0])
+assert not any(l.startswith("2.") for l in labels), labels
 print("Graph N titles, the Window menu and F6 go round the windows ok")
 
 # -- 5. the status bar and the shortcuts --------------------------------------

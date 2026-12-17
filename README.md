@@ -43,7 +43,7 @@ It also answers a few questions on the command line:
 
 ## Version
 
-This is **APlot 1.12.3 (2026-12-16)**.  The number is written in one place
+This is **APlot 1.12.4 (2026-12-17)**.  The number is written in one place
 only, `APP_VERSION` near the top of `aplot.py` (with `APP_VERSION_DATE`
 beside it); the About window, `python3 aplot.py --version`, APlot.app on a
 Mac and every saved `.aplt` file (`application_version` in
@@ -100,7 +100,12 @@ installed the keyboard tests type and click for real.  Without `xvfb-run`
 (on a Mac) the tests open their windows on the desktop for a moment, and
 the keys are handed to Tk directly (`APLOT_TEST_KEYS=tk`).  A few tests
 are written for Linux - the drop of a file through X11 and real clicks
-with `xdotool` - and do not pass elsewhere.
+with `xdotool` - and do not pass elsewhere.  No test waits for you: a menu
+or a question a test opens is answered by the test itself (on a Mac a
+popup menu would otherwise stand open until something is chosen).
+`runall.sh` names each test before it runs it, and a test that still runs
+after ten minutes is stopped and reported as `TIMED OUT`
+(`TEST_TIMEOUT=300 sh tests/runall.sh` sets another limit, in seconds).
 
 ### Updates
 
@@ -236,9 +241,9 @@ Installing them:
   (once) - or in Terminal `xattr -dr com.apple.quarantine
   /Applications/APlot.app`.  "Read me first.txt" in the disk image says
   this, and the Quick Look extensions are in it as an optional `.zip`.
-* **.deb**: `sudo apt install ./aplot_1.12.3_amd64.deb` (a double click
+* **.deb**: `sudo apt install ./aplot_1.12.4_amd64.deb` (a double click
   opens it in the software installer too).  **.rpm**: `sudo dnf install
-  ./aplot-1.12.3-1.x86_64.rpm` (openSUSE: `sudo zypper install
+  ./aplot-1.12.4-1.x86_64.rpm` (openSUSE: `sudo zypper install
   --allow-unsigned-rpm ...`).  APlot is then in the applications menu,
   `aplot` starts it in a terminal, and the graph files have their icon and
   picture; it lives in `/usr/lib/aplot`, and even the thumbnailer runs on
@@ -302,8 +307,8 @@ updated with the newest `aplot.py` of the `main` branch, as always.
   the `.rpm` on Fedora and the `.msi` on Windows and tests each, and only
   then publishes the release with every package at once:
 
-        git tag -a v1.12.3 -m "APlot 1.12.3"
-        git push origin v1.12.3
+        git tag -a v1.12.4 -m "APlot 1.12.4"
+        git push origin v1.12.4
 
   (`Actions > Packages > Run workflow` builds and tests everything without
   a release; the packages are then downloads of that run.)  The releases
@@ -752,8 +757,8 @@ from then on that step is done at once, without the window.  Each
 question is switched off on its own (switching off the one for columns
 leaves the one for rows), and `Settings > Questions` switches them on
 again.  Deleting a whole sheet (a tab) always asks, because `Undo` cannot
-bring a sheet back.  The offer to save when **one of several diagrams** of
-an edited graph is closed has the same box (see `Saving with one key`).
+bring a sheet back, and so does deleting a diagram (`Plot > Delete this
+diagram...`).
 
 Clearing, copying and pasting cells are done with the keys (`Delete`,
 `Ctrl/Cmd+C`, `Ctrl/Cmd+V`, `Ctrl/Cmd+X`) or with the `Edit` menu, which
@@ -1004,17 +1009,20 @@ small badge in the corner:
 The three file tools beside them - an open folder, an arrow running into a
 sheet and a disk - are drawn in the same shades.
 
-**The diagram window uses the very same set.**  The buttons matplotlib
-brings with it - `Home`, `Back`, `Forward`, `Pan`, `Zoom`, `Subplots` and
-`Save` - carried small black pictures of their own; they are replaced, one
-for one, with drawn ones in the same colours: a little house, two arrows, the four-way
-arrow, a magnifier, the plot area with its two handles, and the same disk
-as on the spreadsheet.  `Pan` and `Zoom` stay pressed while they are in
-use, and then show their icon on a **light blue plate**, so it is plain
-which of them is waiting for a click in the diagram.  The `T` of the text
-tool, the drawing tool, the arrow tool and the picture button are painted
-in the same shades, and the two split buttons stand on the toolbar itself
-instead of on a grey block.
+**The diagram window uses the very same set.**  Its first toolbar row
+is `Save` (the same disk as on the spreadsheet: the figure as a picture),
+then `Zoom` (a magnifier: drag a rectangle over the part to look at), then
+the tools that put something on the diagram - the `T` of the text tool,
+the drawing tool, the arrow tool and the picture button - each group
+apart from the next by a thin line.  The buttons are the same **chips** as
+the ones of the second row (`B`, `I`, `U`...): a light plate with a thin
+grey edge and a 16-pixel icon, light blue under the pointer, and pressed
+in, deeper blue, while the tool is on and waiting for the diagram.  The
+rectangle of `Zoom` is drawn in **light grey**, so it shows on a white
+page.  What the other buttons of matplotlib did - the previous, the next
+and the original view, and `Pan` - is in the **`Zoom` menu of a right
+click on the paper** (see `Resizing the graph on the page`); `Esc`
+switches the zoom and the pan off.
 
 Resting the pointer on any of them brings a **popup text** that spells the
 operation out in words - *"Insert row below (click arrow for options)"*,
@@ -2059,8 +2067,8 @@ another place (see `Moving the whole graph`).
 | Click the selected axis line again | Frame and origin settings. |
 | Click twice beside an axis (on the numbers or the label) | Axes properties, opened on the tab of that axis (the window also carries the title page and both Y axis pages). |
 | Hold Shift while drawing or resizing an arrow or a line | Keeps it horizontal, vertical or at 45, 135, 225, 315 degrees. |
-| Plot menu | The axes dialog (axes, frame and origin), the title/fonts dialog, copy, cut, paste and delete of the selected object, the four stacking commands, plus closing this diagram. |
-| Toolbar | The Matplotlib tools (home, back, forward, pan, zoom, subplots, saving the figure as an image) in the drawn icons of the program, the **T** button that adds a text box, the drawing tool, the arrow tool and the picture button. |
+| Plot menu | The axes dialog (axes, frame and origin), the title/fonts dialog, copy, cut, paste and delete of the selected object, the four stacking commands, plus closing this diagram (it stays in the graph) and deleting it. |
+| Toolbar | `Save` (the figure as an image), `Zoom` (to a rectangle), then the **T** button that adds a text box, the drawing tool, the arrow tool and the picture button.  The views and `Pan` are in the `Zoom` menu of a right click on the paper. |
 
 The blue veil and the control points are only on the screen: they are left
 out of the image that the save button of the toolbar writes.
@@ -2347,13 +2355,23 @@ back where it was.  The arrow keys still move it by single pixels while an
 axis is selected, and `Frame and origin` still takes the same two distances
 as numbers.
 
-While the **pan** or the **zoom** tool of the toolbar is switched on the
-canvas belongs to that tool, and dragging does what the tool says instead.
+While the **zoom** tool of the toolbar (or `Pan`, in the `Zoom` menu of a
+right click on the paper) is switched on the canvas belongs to that tool,
+and dragging does what the tool says instead; `Esc` switches it off.
 
 ### Resizing the graph on the page
 
 **Right click the paper** - anywhere that is not an object - and the menu
-ends with `Resize graph`:
+has a **`Zoom`** menu for the ranges the axes show:
+
+| Item | What it does |
+| --- | --- |
+| `Zoom to rectangle` | The same as the `Zoom` button: drag a rectangle over the part to look at (on while ticked). |
+| `Pan (drag the curves)` | Dragging moves the curves inside the axes (on while ticked). |
+| `Previous view`, `Next view` | Back to the ranges before the last zoom or pan, and on again. |
+| `Original view` | The ranges the diagram had before the first zoom or pan. |
+
+It also has `Resize graph`:
 
 | Item | What it does |
 | --- | --- |
@@ -3828,7 +3846,7 @@ the pointer becomes a hand over the frame.
 A diagram window carries the same menu bar as the spreadsheet window
 (`APlot`, `File`, `Edit`, `Plot`, `Window`, `Help`), so files can be opened and
 saved, open windows can be switched (`Window`, or `F6` to cycle between the
-spreadsheet and open diagrams), and the settings, keyboard shortcuts
+spreadsheet and open diagrams), closed diagrams opened again (`Window`), and the settings, keyboard shortcuts
 (`Help > Keyboard shortcuts`, or the `?` button at the bottom right of any
 diagram) and documentation can be reached without going back to the main
 window.  Each diagram window is titled `Graph N — <Title or Tab Name>` so
@@ -3838,7 +3856,8 @@ the very same `Cut`, `Copy`, `Paste` and `Duplicate` work on the selected
 object here and on the block of cells there (section 3).  This matters on macOS, where the menu bar always belongs to
 the window that has the focus.  In a diagram window the `Plot` menu holds
 the commands of that diagram after a separator: `Axes properties...`,
-`Frame and origin...`, `Title and fonts...` and `Close this diagram`.
+`Frame and origin...`, `Title and fonts...`, `Close this diagram` and
+`Delete this diagram...` (see `Closed diagrams stay in the graph`).
 
 **Size and origin of the axes**
 
@@ -3979,20 +3998,31 @@ edits that changed since the last snapshot.  Every running APlot (a graph
 opened with `Open in new window` runs in a program of its own) has its own
 snapshot, so one never overwrites or removes another's.  The snapshot is
 removed on save or clean exit, and offered for recovery when APlot starts
-again after an unexpected crash.  If edits are unsaved, closing the diagram
-or leaving the program asks first (and when nothing has been changed, it simply closes):
+again after an unexpected crash.  If edits are unsaved, leaving the
+program asks first (and when nothing has been changed, it simply closes):
 
 > This graph has been edited and not saved.  Save it now?
 
 `Yes` saves it (asking for a name if the graph is new), `No` throws the
-changes away, `Cancel` leaves everything as it is.  With several diagrams
-open, closing **one of them** asks as well, when the graph has unsaved
-edits: `Save` writes the graph with that diagram still in it and then
-closes the window, `Don't save` simply closes it, `Cancel` keeps it open.
-That question has a **`Don't ask me again`** box - ticked, such a diagram
-closes at once from then on, and `Settings > Questions` (`Ask to save when
-closing one of several diagrams`) brings the question back.  The last
-diagram and leaving the program always ask.
+changes away, `Cancel` leaves everything as it is.
+
+**Closed diagrams stay in the graph.**  Closing a diagram window - its
+close button or `Plot > Close this diagram` - only puts the diagram
+away: it is still part of the graph, it is **saved with the graph** (and
+marked closed in the file), and it keeps following the sheets - a column
+renamed or new numbers reach it as they reach the diagrams on the screen.
+So closing a diagram asks nothing, and loses nothing.  The **`Window`
+menu** is the list of the diagrams of the graph: the ones on the screen
+first, then, under `Closed diagrams`, the closed ones - choosing one
+opens it again, where it was and as it was, and `Open All Closed
+Diagrams` brings back every one.  A diagram keeps its number while it is
+closed (`Graph 2` stays `Graph 2`).  A graph opens with the diagrams that
+were on the screen when it was saved; the closed ones wait in the
+`Window` menu.  **`Plot > Delete this diagram...`** is what takes a
+diagram out of the graph: it asks first, because `Undo` cannot bring it
+back, and the graph then counts as edited until it is saved.  (A graph
+saved by an APlot before 1.12.4 holds only the diagrams that were open
+when it was saved: a diagram closed there was gone from the graph.)
 
 **Every way out asks the same question**: the close button of the window,
 `Quit` in the menu, and **`Cmd/Ctrl+Q`** - from the spreadsheet window and
@@ -4002,8 +4032,8 @@ so that it can ask; `Cancel` there simply leaves the program running.
 
 **Opening a file never asks.**  `Open graph`, `Import data` and the
 random data of the `Data` menu simply replace what is on the screen: the
-question about unsaved work belongs to **leaving** the program (and to
-closing the last diagram), where something really can be lost.
+question about unsaved work belongs to **leaving** the program, where
+something really can be lost.
 
 **Only real changes count.**  APlot started and closed again without
 anything done to it closes **without a question**.  What the program does
@@ -4015,8 +4045,8 @@ leaves nothing to save either.  A value typed, a formula, a column renamed,
 a diagram opened or anything changed on it are asked about as before.
 
 **Closing a window is not an edit.**  A graph that is in step with its file
-stays in step when its diagram window is closed, so closing the diagram and
-then the spreadsheet does not ask twice - and does not ask at all when
+stays in step when its diagram window is closed or opened again, so
+closing the diagram and then the spreadsheet does not ask at all when
 nothing was changed since the last save.
 
 ### Exporting the diagram
@@ -4120,8 +4150,9 @@ Besides the table, `document.json` stores for each open diagram:
   window, and which point of the page was in the **middle of the window**
   (`view`).
 
-Loading an `.aplt` file replaces the table and closes the diagrams that are
-open, then reopens the saved ones exactly as they were saved: each window
+Loading an `.aplt` file replaces the table and the diagrams of the graph,
+then reopens the saved ones exactly as they were saved (a diagram saved
+closed stays closed, in the `Window` menu): each window
 at its size and place (fitted to the screen if that is smaller), at the
 same zoom and **scrolled to the same point of the page**.  A window is only
 shown once it has all of that, so it appears right there instead of first
@@ -4311,7 +4342,7 @@ less room than a title.
 | Arrows | The head type the arrow tool starts with, whether new arrows have heads at both ends (`Arrow heads at`), the head size in pixels, and the line style, thickness and colour of new arrows. |
 | Data files | Field separator and decimal sign of text data files (`auto` recognises them). |
 | Updates | Whether APlot looks for a new version on GitHub once a week, at the start (see `Updates`). |
-| Questions | Whether APlot asks before deleting rows and before deleting columns, and whether it offers to save when one of several diagrams of an edited graph is closed - each can be switched off in its own question window too (see `Questions that can be switched off`) - and what to do when a `.aplt` graph file is dropped onto a window that already holds another graph (`Ask every time`, `Open in new window`, `Add to current graph (merge)`, or `Replace current graph`). |
+| Questions | Whether APlot asks before deleting rows and before deleting columns - each can be switched off in its own question window too (see `Questions that can be switched off`) - and what to do when a `.aplt` graph file is dropped onto a window that already holds another graph (`Ask every time`, `Open in new window`, `Add to current graph (merge)`, or `Replace current graph`). |
 
 Window sizes and plot defaults are used by windows opened after saving;
 diagrams that are already open keep their settings.

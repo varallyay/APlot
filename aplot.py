@@ -129,7 +129,7 @@ BatchExportDialog        File > Batch export from template...
 
 Version
 -------
-1.12.3 (2026-12-16) - see `APP_VERSION` below and VERSION_HISTORY.md (the
+1.12.4 (2026-12-17) - see `APP_VERSION` below and VERSION_HISTORY.md (the
 same text as VERSION_HISTORY in this file).  Numbers follow Semantic Versioning: MAJOR.MINOR.PATCH.
 
 Developer
@@ -348,8 +348,8 @@ APP_WM_CLASS = "Aplot"
 # Each release also gets a line in VERSION_HISTORY (and VERSION_HISTORY.md), the
 # date below, the same number in the description at the top of this file -
 # and, with git, a tag: `git tag -a v1.0.0 -m "APlot 1.0.0"`.
-APP_VERSION = "1.12.3"
-APP_VERSION_DATE = "2026-12-16"
+APP_VERSION = "1.12.4"
+APP_VERSION_DATE = "2026-12-17"
 __version__ = APP_VERSION
 # The Quick Look extensions of a Mac (the APlotQuickLook folder) have their
 # own number: it is raised only when that folder changes, so an update of
@@ -994,7 +994,18 @@ ICON_SAGE = "#4caf7a"
 ICON_SAND = "#efab3a"
 ICON_ROSE = "#e5605c"
 ICON_LILAC = "#9b7fd6"
-ICON_ARMED = "#d4e6fa"     # the plate behind a tool that waits for a click
+# the buttons ("chips") of the two toolbar rows of a diagram window: a light
+# plate with a thin grey edge, blue under the pointer, deeper blue while on
+CHIP_BG = "#f3f3f3"
+CHIP_EDGE = "#c4c4c4"
+CHIP_HOVER_BG = "#e4eefc"
+CHIP_HOVER_EDGE = "#5b93e6"
+CHIP_ON_BG = "#cfe3ff"
+CHIP_ON_EDGE = "#2f7de1"
+CHIP_ICON = 16             # the icon on a chip, in pixels
+# the frame drawn while a rectangle is dragged with the zoom tool: light
+# grey shows on a white page and on a dark one alike
+RUBBERBAND_COLOR = "#b4b4b4"
 
 
 AXIS_NAMES = {"x": "X axis", "y": "Left Y axis", "y2": "Right Y axis",
@@ -1242,20 +1253,6 @@ def store_color(color):
     if isinstance(color, str) and color.lower() == "none":
         return "none"
     return safe_hex(color)
-
-
-def make_letter_icon(letter="T", size=24, color="#000000"):
-    """A small toolbar icon drawn as a letter, in the style of the others."""
-    icon = tk.PhotoImage(width=size, height=size)
-    thick = max(2, size // 8)
-    left, right = size // 5, size - size // 5
-    top, bottom = size // 5, size - size // 5
-    middle = size // 2
-    if letter == "T":
-        icon.put(color, to=(left, top, right, top + thick))          # the bar
-        icon.put(color, to=(middle - thick // 2 - 1, top,            # the stem
-                            middle + thick // 2 + 1, bottom))
-    return icon
 
 
 def png_pixels_on_white(path):
@@ -1834,8 +1831,6 @@ DEFAULTS = {
     "confirm": {
         "delete_rows": True, "delete_columns": True,
         "drop_project": "Ask every time",
-        # closing one of several diagrams of an edited graph
-        "close_diagram": True,
     },
     # not shown: what the looking for new versions remembers
     "update_state": {
@@ -2040,8 +2035,6 @@ SETTINGS_SPEC = [
     ("confirm", "Questions", [
         ("delete_rows", "Ask before deleting rows", "bool"),
         ("delete_columns", "Ask before deleting columns", "bool"),
-        ("close_diagram", "Ask to save when closing one of several diagrams",
-         "bool"),
         ("drop_project", "When dropping a .aplt graph onto an open graph",
          "choice", names(DROP_PROJECT_MODES)),
     ]),
@@ -3637,7 +3630,6 @@ class PairedFields:
 # else stands in its place (a script answers every question "no", a test
 # answers them itself), the questions go there instead of to a window
 _TK_ASKYESNO = messagebox.askyesno
-_TK_ASKYESNOCANCEL = messagebox.askyesnocancel
 
 
 _TK_SHOWINFO = messagebox.showinfo    # replaced in the tests: then it is used
@@ -3852,77 +3844,6 @@ def ask_yes_no_again(parent, title, message):
     yes.focus_set()
     window.wait_window()
     return result["answer"], not skip.get()
-
-
-def ask_save_again(parent, title, message):
-    """Save / Don't save / Cancel, with a "Don't ask me again" box under it.
-
-    Returns (answer, again): answer is True (save), False (do not save) or
-    None (cancel); `again` is False when the box was ticked.  Return is
-    Save, Escape and closing the window are Cancel.  A replaced
-    `messagebox.askyesnocancel` (see `_TK_ASKYESNOCANCEL`) answers
-    instead, and then the question is always asked again."""
-    if messagebox.askyesnocancel is not _TK_ASKYESNOCANCEL:
-        return messagebox.askyesnocancel(title, message, parent=parent), True
-    window = tk.Toplevel(parent)
-    window.withdraw()
-    window.title(title)
-    window.resizable(False, False)
-    try:
-        window.transient(parent.winfo_toplevel())
-    except (tk.TclError, AttributeError):
-        pass
-    result = {"answer": None}
-    skip = tk.BooleanVar(master=window, value=False)
-    body = ttk.Frame(window, padding=(18, 16, 18, 12))
-    body.pack(fill="both", expand=True)
-    ttk.Label(body, text=message, justify="left",
-              wraplength=420).pack(anchor="w")
-    ttk.Checkbutton(body, text="Don't ask me again when closing a diagram "
-                    "(Settings > Questions asks again)",
-                    variable=skip).pack(anchor="w", pady=(12, 0))
-    bar = ttk.Frame(body)
-    bar.pack(fill="x", pady=(14, 0))
-
-    def close(answer):
-        result["answer"] = answer
-        try:
-            window.grab_release()
-        except tk.TclError:
-            pass
-        window.destroy()
-
-    cancel = ttk.Button(bar, text="Cancel", command=lambda: close(None))
-    discard = ttk.Button(bar, text="Don't save", command=lambda: close(False))
-    save = ttk.Button(bar, text="Save", default="active",
-                      command=lambda: close(True))
-    save.pack(side="right")
-    cancel.pack(side="right", padx=(0, 6))
-    discard.pack(side="left")
-    window.bind("<Return>", lambda _e: close(True))
-    window.bind("<KP_Enter>", lambda _e: close(True))
-    window.bind("<Escape>", lambda _e: close(None))
-    window.protocol("WM_DELETE_WINDOW", lambda: close(None))
-    window.update_idletasks()
-    try:                                  # over the middle of its window
-        owner = parent.winfo_toplevel()
-        x = owner.winfo_rootx() + (owner.winfo_width()
-                                   - window.winfo_reqwidth()) // 2
-        y = owner.winfo_rooty() + (owner.winfo_height()
-                                   - window.winfo_reqheight()) // 3
-        window.geometry(f"+{max(0, x)}+{max(0, y)}")
-    except (tk.TclError, AttributeError):
-        pass
-    window.deiconify()
-    try:
-        window.grab_set()
-    except tk.TclError:
-        pass
-    save.focus_set()
-    window.wait_window()
-    answer = result["answer"]
-    # Cancel changes nothing - not even whether the question comes again
-    return answer, (answer is None or not skip.get())
 
 
 def ask_drop_project_action(parent, filename, on_choice=None):
@@ -6291,19 +6212,25 @@ class ShapeToolButton(tk.Canvas):
     FILL = ICON_BLUE                # ...and what stands inside it
     MENU = ICON_EDGE                # the little arrow that opens the list
 
-    def __init__(self, master, kind="rect", size=ICON_SIZE + 4, family="shape",
+    def __init__(self, master, kind="rect", size=CHIP_ICON + 4, family="shape",
                  background=None, on_draw=None, on_menu=None):
-        self._background = background or master.cget("background")
+        # a chip like the buttons beside it: a light plate, a thin edge
+        self._background = background or CHIP_BG
         super().__init__(master, width=size + ShapeToolButton.ARROW_ZONE,
-                         height=size, highlightthickness=0, borderwidth=0,
+                         height=size, highlightthickness=1, borderwidth=0,
+                         highlightbackground=CHIP_EDGE,
+                         highlightcolor=CHIP_EDGE,
                          background=self._background, cursor="hand2")
         self._size = size
         self.family = family
         self.kind = kind
         self.both = False               # an arrow with a head at each end
+        self._active = False
         self._on_draw = on_draw
         self._on_menu = on_menu
         self.bind("<Button-1>", self._clicked)
+        self.bind("<Enter>", lambda _e: self._light(True), add="+")
+        self.bind("<Leave>", lambda _e: self._light(False), add="+")
         self.set_shape(kind)
 
     # -- drawing the icon --------------------------------------------------
@@ -6312,7 +6239,7 @@ class ShapeToolButton(tk.Canvas):
         if both is not None:
             self.both = bool(both)
         self.delete("icon")
-        pad = 4
+        pad = 3
         x0, y0 = pad, pad
         x1, y1 = self._size - pad, self._size - pad
         style = {"outline": self.LINE, "width": 2, "fill": self.FILL,
@@ -6383,7 +6310,23 @@ class ShapeToolButton(tk.Canvas):
                             fill=self.MENU, outline=self.MENU, tags="arrow")
 
     def set_active(self, active):
-        self.configure(background=ICON_ARMED if active else self._background)
+        self._active = bool(active)
+        self._light(False)
+
+    def _light(self, hover):
+        """The plate: deeper blue while the tool is on, light blue under
+        the pointer, grey otherwise - as the chips of the toolbars."""
+        if self._active:
+            colors = (CHIP_ON_BG, CHIP_ON_EDGE)
+        elif hover:
+            colors = (CHIP_HOVER_BG, CHIP_HOVER_EDGE)
+        else:
+            colors = (self._background, CHIP_EDGE)
+        try:
+            self.configure(background=colors[0], highlightbackground=colors[1],
+                           highlightcolor=colors[1])
+        except tk.TclError:
+            pass
 
     # -- behaviour ---------------------------------------------------------
     def _clicked(self, event):
@@ -6965,53 +6908,6 @@ FILE_ICON_PAINTERS = {"open": _paint_open, "save": _paint_save,
 
 # -- the tools of a diagram window, in the very same shades ----------------
 
-def _paint_home(draw, box):
-    """A little house: the whole diagram, back as it was."""
-    width = max(1, int(round(0.03 * box)))
-    draw.polygon([(0.50 * box, 0.08 * box), (0.97 * box, 0.50 * box),
-                  (0.03 * box, 0.50 * box)],
-                 fill=ICON_ADD_COLOR, outline=ICON_ADD_EDGE, width=width)
-    _bar(draw, box, 0.18, 0.46, 0.82, 0.93, ICON_PAPER, ICON_EDGE, 0.028,
-         radius=0.05)
-    _bar(draw, box, 0.41, 0.64, 0.59, 0.93, ICON_MUTED, ICON_EDGE, 0.022)
-
-
-def _paint_step(draw, box, forward=True):
-    """One step back or forward through the views that were looked at."""
-    width = max(1, int(round(0.026 * box)))
-    if forward:
-        _bar(draw, box, 0.10, 0.41, 0.56, 0.59, ICON_ADD_COLOR, ICON_ADD_EDGE,
-             0.026, radius=0.04)
-        points = [(0.94, 0.50), (0.50, 0.20), (0.50, 0.80)]
-    else:
-        _bar(draw, box, 0.44, 0.41, 0.90, 0.59, ICON_ADD_COLOR, ICON_ADD_EDGE,
-             0.026, radius=0.04)
-        points = [(0.06, 0.50), (0.50, 0.20), (0.50, 0.80)]
-    draw.polygon([(x * box, y * box) for x, y in points],
-                 fill=ICON_ADD_COLOR, outline=ICON_ADD_EDGE, width=width)
-
-
-def _paint_back(draw, box):
-    _paint_step(draw, box, forward=False)
-
-
-def _paint_forward(draw, box):
-    _paint_step(draw, box, forward=True)
-
-
-def _paint_pan(draw, box):
-    """Four arrows out of one point: the diagram is pushed about."""
-    width = max(1, int(round(0.026 * box)))
-    _bar(draw, box, 0.42, 0.20, 0.58, 0.80, ICON_ADD_COLOR, ICON_ADD_EDGE, 0.024)
-    _bar(draw, box, 0.20, 0.42, 0.80, 0.58, ICON_ADD_COLOR, ICON_ADD_EDGE, 0.024)
-    for points in (((0.50, 0.03), (0.30, 0.25), (0.70, 0.25)),
-                   ((0.50, 0.97), (0.30, 0.75), (0.70, 0.75)),
-                   ((0.03, 0.50), (0.25, 0.30), (0.25, 0.70)),
-                   ((0.97, 0.50), (0.75, 0.30), (0.75, 0.70))):
-        draw.polygon([(x * box, y * box) for x, y in points],
-                     fill=ICON_ADD_COLOR, outline=ICON_ADD_EDGE, width=width)
-
-
 def _paint_zoom(draw, box):
     """A magnifier: a piece of the diagram is pulled closer."""
     draw.line([(0.56 * box, 0.56 * box), (0.92 * box, 0.92 * box)],
@@ -7021,18 +6917,6 @@ def _paint_zoom(draw, box):
                  width=max(1, int(round(0.055 * box))))
     draw.ellipse([0.17 * box, 0.17 * box, 0.59 * box, 0.59 * box],
                  fill=ICON_PAPER)
-
-
-def _paint_subplots(draw, box):
-    """The plot area and its two handles: where it sits on the paper."""
-    _bar(draw, box, 0.04, 0.04, 0.96, 0.96, ICON_PAPER, ICON_EDGE, 0.028,
-         radius=0.07)
-    _bar(draw, box, 0.30, 0.16, 0.86, 0.68, ICON_BLUE, ICON_ADD_EDGE, 0.026,
-         radius=0.04)
-    _bar(draw, box, 0.10, 0.16, 0.20, 0.68, ICON_MUTED, ICON_EDGE, 0.022,
-         radius=0.03)
-    _bar(draw, box, 0.30, 0.78, 0.86, 0.90, ICON_MUTED, ICON_EDGE, 0.022,
-         radius=0.03)
 
 
 def _paint_text_tool(draw, box):
@@ -7157,35 +7041,17 @@ def picture_tool_icon(size=ICON_SIZE):
 
 
 PLOT_TOOL_PAINTERS = {
-    "home": _paint_home, "back": _paint_back, "forward": _paint_forward,
-    "pan": _paint_pan, "zoom": _paint_zoom, "subplots": _paint_subplots,
-    "save": _paint_save, "text": _paint_text_tool,
+    "zoom": _paint_zoom, "save": _paint_save, "text": _paint_text_tool,
     "picture": _paint_picture, "align": _paint_align_tool,
 }
-# the names matplotlib gives its own buttons, and the icons that replace them
-TOOLBAR_ICONS = {"Home": "home", "Back": "back", "Forward": "forward",
-                 "Pan": "pan", "Zoom": "zoom", "Subplots": "subplots",
-                 "Save": "save"}
 
 
-def plot_tool_icon(name, size=ICON_SIZE, armed=False):
-    """One tool icon of a diagram window, or None without Pillow.
-
-    `armed` paints the light plate behind it that says the tool is waiting
-    for a click in the diagram.
-    """
+def plot_tool_icon(name, size=CHIP_ICON):
+    """One tool icon of a diagram window, or None without Pillow."""
     painter = PLOT_TOOL_PAINTERS.get(str(name))
     if painter is None:
         return None
-    if not armed:
-        return _icon_photo(painter, size)
-
-    def lit(draw, box):
-        _bar(draw, box, 0.0, 0.0, 1.0, 1.0, ICON_ARMED, ICON_ADD_EDGE, 0.03,
-             radius=0.18)
-        painter(draw, box)
-
-    return _icon_photo(lit, size)
+    return _icon_photo(painter, size)
 
 
 # -- the drawings and the arrow heads, as their split buttons list them ----
@@ -19806,6 +19672,44 @@ class ZoomSlider(tk.Frame):
         return "break"
 
 
+class PlotToolbar(NavigationToolbar2Tk):
+    """matplotlib's toolbar of a diagram window, without its own buttons.
+
+    The window puts its own chips on it (Save, Zoom, and the tools of the
+    diagram).  The toolbar still keeps what its buttons used to do - the
+    views looked at (previous, next, the original one), the zoom to a
+    rectangle and the pan - for the `Zoom` menu of a right click on the
+    paper, and its message area on the right.  `on_mode` is told whenever
+    the zoom or the pan is switched on or off.
+    """
+
+    toolitems = ()
+
+    def __init__(self, canvas, window, on_mode=None, **kwargs):
+        self._on_mode = on_mode
+        super().__init__(canvas, window, **kwargs)
+
+    def _update_buttons_checked(self):
+        own = getattr(super(), "_update_buttons_checked", None)
+        if own is not None:
+            own()
+        if self._on_mode is not None:
+            self._on_mode()
+
+    def draw_rubberband(self, event, x0, y0, x1, y1):
+        """The rectangle of the zoom tool: one light grey line (matplotlib
+        draws a white dashed one, which a white page hides)."""
+        canvas = self.canvas
+        if not hasattr(canvas, "_rubberband_rect_black"):
+            return super().draw_rubberband(event, x0, y0, x1, y1)
+        self.remove_rubberband()
+        height = canvas.figure.bbox.height
+        canvas._rubberband_rect_black = canvas._tkcanvas.create_rectangle(
+            x0, height - y0, x1, height - y1, outline=RUBBERBAND_COLOR,
+            width=1)
+        return None
+
+
 class PlotWindow(AfterGuard, tk.Toplevel):
     """Figure window: all plot related interaction lives here."""
 
@@ -20138,6 +20042,14 @@ class PlotWindow(AfterGuard, tk.Toplevel):
             return "Drag on the diagram to draw the shape (click for default size)  \u00b7  Esc to cancel"
         if getattr(self, "_pending_arrow", False):
             return "Drag from tail to tip to draw an arrow (Shift: 45\u00b0 steps)  \u00b7  Esc to cancel"
+        mode = self.view_mode() if hasattr(self, "toolbar") else ""
+        if mode == "zoom":
+            return ("Drag a rectangle to zoom in  \u00b7  "
+                    "right click the paper: Zoom > Previous / Original view  "
+                    "\u00b7  Esc to stop")
+        if mode == "pan":
+            return ("Drag to move the curves  \u00b7  "
+                    "right click the paper: Zoom > Original view  \u00b7  Esc to stop")
         if len(getattr(self, "group", ())) > 1:
             locked_n = sum(1 for k, v in self.group if self.is_object_locked(k, v))
             lock_note = f" ({locked_n} locked)" if locked_n else ""
@@ -20237,65 +20149,11 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         # carry it about and never draws over it
         self.canvas = FigureCanvasTkAgg(self.fig, master=self.view)
         self._bind_native_focus()
-        toolbar = NavigationToolbar2Tk(self.canvas, self, pack_toolbar=False)
+        toolbar = PlotToolbar(self.canvas, self, pack_toolbar=False,
+                              on_mode=self._sync_view_tools)
         toolbar.update()
         self.toolbar = toolbar
-        self.restyle_toolbar(toolbar)     # drawn icons, as on the sheet
-        # "add text" button, a little away from the save button
-        tk.Frame(toolbar, width=26, height=1).pack(side="left")
-        self._text_icon = plot_tool_icon("text") or make_letter_icon("T")
-        self.text_button = tk.Button(toolbar, image=self._text_icon,
-                                     command=self.arm_text_placement,
-                                     relief="flat", borderwidth=1,
-                                     highlightthickness=0)
-        self.text_button.pack(side="left", padx=2, pady=2)
-        Tooltip(self.text_button,
-                "Add text: click in the diagram to place a text box",
-                placement="above")
-
-        button_background = toolbar.cget("background")
-        self.shape_button = ShapeToolButton(
-            toolbar, kind=self.shape_kind, family="shape",
-            background=button_background,
-            on_draw=lambda: self.arm_shape_drawing(armed=True),
-            on_menu=self.show_shape_menu)
-        self.shape_button.pack(side="left", padx=(4, 2), pady=2)
-        Tooltip(self.shape_button,
-                "Draw: click the icon and drag in the diagram, "
-                "the arrow selects the shape",
-                placement="above")
-
-        self.arrow_button = ShapeToolButton(
-            toolbar, kind=self.arrow_head, family="arrow",
-            background=button_background,
-            on_draw=lambda: self.arm_arrow_drawing(armed=True),
-            on_menu=self.show_arrow_menu)
-        if self.arrow_both:
-            self.arrow_button.set_shape(self.arrow_head, both=True)
-        self.arrow_button.pack(side="left", padx=(4, 2), pady=2)
-        Tooltip(self.arrow_button,
-                "Arrow: click the icon and drag in the diagram, "
-                "the small arrow selects the head",
-                placement="above")
-
-        self._picture_icon = picture_tool_icon()
-        self.picture_button = tk.Button(
-            toolbar, image=self._picture_icon, text=("" if self._picture_icon
-                                                     else "Picture"),
-            command=self.insert_picture_file, relief="flat", borderwidth=1,
-            highlightthickness=0)
-        self.picture_button.pack(side="left", padx=(6, 2), pady=2)
-        Tooltip(self.picture_button,
-                "Picture: choose a file - or paste one, or drop one "
-                "into the diagram",
-                placement="above")
-
-        try:            # the standard Save button must not save the marks
-            save_button = toolbar._buttons.get("Save")
-            if save_button is not None:
-                save_button.configure(command=self.save_figure_clean)
-        except (AttributeError, tk.TclError):
-            pass
+        self._build_tool_row(toolbar)
 
         # a picture dropped from the Finder, when the system can do it
         self.drop_ready = enable_file_drop(self.canvas.get_tk_widget(),
@@ -20951,6 +20809,201 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         return self.zoom_by(zoom / max(1e-9, current))
 
     # -- second toolbar row: scientific text formatting & symbols ----------
+    def _chip(self, parent, text, command, hint, font_spec=None, padx=6,
+              min_w=0, image=None, placement="above"):
+        """One button of the toolbars of a diagram window: a light plate
+        with a thin edge, blue under the pointer (see `_set_chip_active`)."""
+        opts = dict(
+            text=text,
+            font=font_spec or ("", 10),
+            bg=CHIP_BG, fg="#111111",
+            padx=padx, pady=2,
+            relief="flat", highlightthickness=1,
+            highlightbackground=CHIP_EDGE, cursor="hand2",
+        )
+        if image is not None:
+            opts["image"] = image
+            opts["compound"] = "left" if text else "none"
+        chip = tk.Label(parent, **opts)
+        if min_w:
+            chip.configure(width=min_w)
+        chip._active = False
+
+        def _enter(_e, c=chip):
+            if not c._active:
+                c.configure(bg=CHIP_HOVER_BG, highlightbackground=CHIP_HOVER_EDGE)
+
+        def _leave(_e, c=chip):
+            if c._active:
+                c.configure(bg=CHIP_ON_BG, highlightbackground=CHIP_ON_EDGE)
+            else:
+                c.configure(bg=CHIP_BG, highlightbackground=CHIP_EDGE)
+
+        chip.bind("<Enter>", _enter)
+        chip.bind("<Leave>", _leave)
+        chip.bind("<Button-1>", lambda _e, fn=command: (fn(), "break")[1])
+        Tooltip(chip, hint, placement=placement)
+        return chip
+
+    def _build_tool_row(self, toolbar):
+        """The first toolbar row: Save | Zoom | Text, Draw, Arrow, Picture.
+
+        The buttons look like the ones of the second row - chips with
+        16-pixel icons.  The views (previous, next, original) and the pan
+        are in the `Zoom` menu of a right click on the paper."""
+        def group_gap():
+            ttk.Separator(toolbar, orient="vertical").pack(
+                side="left", fill="y", padx=6, pady=4)
+
+        self._save_icon = plot_tool_icon("save")
+        self.save_button = self._chip(
+            toolbar, "" if self._save_icon else "Save", self.save_figure_clean,
+            "Save the figure as a picture (PNG, PDF, SVG...)",
+            padx=4, image=self._save_icon)
+        self.save_button.pack(side="left", padx=(6, 0), pady=3)
+        group_gap()
+
+        self._zoom_icon = plot_tool_icon("zoom")
+        self.zoom_rect_button = self._chip(
+            toolbar, "" if self._zoom_icon else "Zoom", self.toggle_zoom_rect,
+            "Zoom to rectangle: drag a rectangle over the part to look at "
+            "(right click the paper: Zoom - previous, next and original view)",
+            padx=4, image=self._zoom_icon)
+        self.zoom_rect_button.pack(side="left", pady=3)
+        group_gap()
+
+        self._text_icon = plot_tool_icon("text")
+        self.text_button = self._chip(
+            toolbar, "" if self._text_icon else "T", self.arm_text_placement,
+            "Add text: click in the diagram to place a text box",
+            padx=4, image=self._text_icon)
+        self.text_button.pack(side="left", padx=(0, 3), pady=3)
+
+        self.shape_button = ShapeToolButton(
+            toolbar, kind=self.shape_kind, family="shape",
+            on_draw=lambda: self.arm_shape_drawing(armed=True),
+            on_menu=self.show_shape_menu)
+        self.shape_button.pack(side="left", padx=(0, 3), pady=3)
+        Tooltip(self.shape_button,
+                "Draw: click the icon and drag in the diagram, "
+                "the arrow selects the shape",
+                placement="above")
+
+        self.arrow_button = ShapeToolButton(
+            toolbar, kind=self.arrow_head, family="arrow",
+            on_draw=lambda: self.arm_arrow_drawing(armed=True),
+            on_menu=self.show_arrow_menu)
+        if self.arrow_both:
+            self.arrow_button.set_shape(self.arrow_head, both=True)
+        self.arrow_button.pack(side="left", padx=(0, 3), pady=3)
+        Tooltip(self.arrow_button,
+                "Arrow: click the icon and drag in the diagram, "
+                "the small arrow selects the head",
+                placement="above")
+
+        self._picture_icon = picture_tool_icon(size=CHIP_ICON)
+        self.picture_button = self._chip(
+            toolbar, "" if self._picture_icon else "Picture",
+            self.insert_picture_file,
+            "Picture: choose a file - or paste one, or drop one "
+            "into the diagram",
+            padx=4, image=self._picture_icon)
+        self.picture_button.pack(side="left", pady=3)
+        return toolbar
+
+    # -- the zoom and the pan of the axes (the Zoom menu of a right click) --
+    def view_mode(self):
+        """"zoom" or "pan" while that matplotlib tool is on, else ""."""
+        mode = str(getattr(getattr(self, "toolbar", None), "mode", "") or "")
+        if "rect" in mode:
+            return "zoom"
+        if "pan" in mode:
+            return "pan"
+        return ""
+
+    def _sync_view_tools(self):
+        """The Zoom chip is pressed in while the zoom tool is on."""
+        chip = getattr(self, "zoom_rect_button", None)
+        if chip is not None:
+            self._set_chip_active(chip, self.view_mode() == "zoom")
+        try:
+            self.update_status_hint()
+        except (AttributeError, tk.TclError):
+            pass
+
+    def _switch_view_mode(self, wanted):
+        """Turn the zoom ("zoom") or the pan ("pan") on or off; the text,
+        drawing and arrow tools are let go when one comes on."""
+        toolbar = getattr(self, "toolbar", None)
+        if toolbar is None:
+            return ""
+        if self.view_mode() != wanted:
+            self.arm_text_placement(False)
+            self.arm_shape_drawing(armed=False)
+            self.arm_arrow_drawing(armed=False)
+        if wanted == "zoom":
+            toolbar.zoom()
+        elif wanted == "pan":
+            toolbar.pan()
+        self._sync_view_tools()
+        return self.view_mode()
+
+    def toggle_zoom_rect(self):
+        """The Zoom button: drag a rectangle to look at a part closer."""
+        return self._switch_view_mode("zoom")
+
+    def toggle_pan(self):
+        """Zoom > Pan: drag the curves about inside the axes."""
+        return self._switch_view_mode("pan")
+
+    def leave_view_modes(self):
+        """Neither the zoom nor the pan stays on (Escape, another tool)."""
+        mode = self.view_mode()
+        if mode:
+            self._switch_view_mode(mode)
+        return bool(mode)
+
+    def view_steps(self):
+        """(previous, next): whether there is a view to go back or on to."""
+        stack = getattr(getattr(self, "toolbar", None), "_nav_stack", None)
+        try:
+            pos, count = int(stack._pos), len(stack)
+        except (AttributeError, TypeError, ValueError):
+            return True, True
+        return pos > 0, pos < count - 1
+
+    def view_previous(self):
+        self.toolbar.back()
+
+    def view_next(self):
+        self.toolbar.forward()
+
+    def view_original(self):
+        self.toolbar.home()
+
+    def zoom_menu(self, parent):
+        """The `Zoom` menu of a right click on the paper."""
+        menu = tk.Menu(parent, tearoff=0)
+        mode = self.view_mode()
+        self._view_vars = {"zoom": tk.BooleanVar(master=menu, value=mode == "zoom"),
+                           "pan": tk.BooleanVar(master=menu, value=mode == "pan")}
+        menu.add_checkbutton(label="Zoom to rectangle",
+                             variable=self._view_vars["zoom"],
+                             command=self.toggle_zoom_rect)
+        menu.add_checkbutton(label="Pan (drag the curves)",
+                             variable=self._view_vars["pan"],
+                             command=self.toggle_pan)
+        menu.add_separator()
+        back, forward = self.view_steps()
+        menu.add_command(label="Previous view",
+                         state="normal" if back else "disabled",
+                         command=self.view_previous)
+        menu.add_command(label="Next view",
+                         state="normal" if forward else "disabled",
+                         command=self.view_next)
+        menu.add_command(label="Original view", command=self.view_original)
+        return menu
+
     def _build_format_toolbar(self):
         """Second toolbar row on the graph window: Bold, Italic, Alignment,
         multi-line text editor, full Greek/Latin/Math symbol palette, and
@@ -20961,40 +21014,7 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         row.pack(side="top", fill="x")
         self.format_toolbar = row
         self._format_symbol_popup = None
-
-        def tool_chip(parent, text, command, hint, font_spec=None,
-                      padx=6, min_w=0, image=None):
-            opts = dict(
-                text=text,
-                font=font_spec or ("", 10),
-                bg="#f3f3f3", fg="#111111",
-                padx=padx, pady=2,
-                relief="flat", highlightthickness=1,
-                highlightbackground="#c4c4c4", cursor="hand2",
-            )
-            if image is not None:
-                opts["image"] = image
-                opts["compound"] = "left" if text else "none"
-            chip = tk.Label(parent, **opts)
-            if min_w:
-                chip.configure(width=min_w)
-            chip._active = False
-
-            def _enter(_e, c=chip):
-                if not c._active:
-                    c.configure(bg="#e4eefc", highlightbackground="#5b93e6")
-
-            def _leave(_e, c=chip):
-                if c._active:
-                    c.configure(bg="#cfe3ff", highlightbackground="#2f7de1")
-                else:
-                    c.configure(bg="#f3f3f3", highlightbackground="#c4c4c4")
-
-            chip.bind("<Enter>", _enter)
-            chip.bind("<Leave>", _leave)
-            chip.bind("<Button-1>", lambda _e, fn=command: (fn(), "break")[1])
-            Tooltip(chip, hint, placement="above")
-            return chip
+        tool_chip = self._chip
 
         self.bold_button = tool_chip(
             row, "B", self.toggle_selected_bold,
@@ -21118,9 +21138,9 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         chip._active = bool(active)
         try:
             if chip._active:
-                chip.configure(bg="#cfe3ff", highlightbackground="#2f7de1")
+                chip.configure(bg=CHIP_ON_BG, highlightbackground=CHIP_ON_EDGE)
             else:
-                chip.configure(bg="#f3f3f3", highlightbackground="#c4c4c4")
+                chip.configure(bg=CHIP_BG, highlightbackground=CHIP_EDGE)
         except tk.TclError:
             pass
 
@@ -21386,43 +21406,6 @@ class PlotWindow(AfterGuard, tk.Toplevel):
             except tk.TclError:
                 pass
         return menu
-
-    def restyle_toolbar(self, toolbar):
-        """Give matplotlib's own buttons the drawn icons of the program.
-
-        The standard toolbar carries black pictures read from files, which
-        look nothing like the drawn buttons of the spreadsheet
-        window.  Emptying `_image_file` is what stops matplotlib from
-        loading its own picture back over them when the resolution of the
-        screen changes; the two tools that stay pressed - `Pan` and `Zoom` -
-        get a second icon on a light blue plate, so it is plain to see which
-        one is waiting for a click in the diagram.
-        """
-        self._tool_icons = {}
-        buttons = getattr(toolbar, "_buttons", None) or {}
-        for name, button in buttons.items():
-            icon = TOOLBAR_ICONS.get(str(name))
-            if icon is None:
-                continue
-            plain = plot_tool_icon(icon)
-            if plain is None:
-                continue                  # without Pillow nothing is drawn
-            armed = plot_tool_icon(icon, armed=True) or plain
-            self._tool_icons[str(name)] = (plain, armed)
-            try:
-                button._image_file = None
-                button._ntimage = plain
-                button._ntimage_alt = armed
-                if isinstance(button, tk.Checkbutton):
-                    # both at once, or Tk complains about the old picture
-                    button.configure(image=plain, selectimage=armed,
-                                     width=ICON_SIZE, height=ICON_SIZE)
-                else:
-                    button.configure(image=plain, width=ICON_SIZE,
-                                     height=ICON_SIZE)
-            except (tk.TclError, AttributeError):
-                continue
-        return self._tool_icons
 
     def take_focus(self, _event=None, insist=None):
         """Give the keyboard to the diagram canvas.
@@ -28863,6 +28846,7 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         if self._pending_shape:                  # only one tool at a time
             self.arm_text_placement(False)
             self.arm_arrow_drawing(armed=False)
+            self.leave_view_modes()
         widget = self.canvas.get_tk_widget()
         try:
             self.shape_button.set_active(self._pending_shape)
@@ -29317,6 +29301,7 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         if self._pending_arrow:
             self.arm_text_placement(False)
             self.arm_shape_drawing(armed=False)
+            self.leave_view_modes()
         widget = self.canvas.get_tk_widget()
         try:
             self.arrow_button.set_active(self._pending_arrow)
@@ -30798,6 +30783,9 @@ class PlotWindow(AfterGuard, tk.Toplevel):
                 accelerator=f"{ACCEL_NAME}+L",
                 command=lambda t=list(layout_targets): self.toggle_lock_selection(t))
         if kind is None:               # the paper: the size of the graph
+            menu.add_separator()
+            self._zoom_context_menu = self.zoom_menu(menu)
+            menu.add_cascade(label="Zoom", menu=self._zoom_context_menu)
             if self.has_locked_objects():
                 menu.add_separator()
                 menu.add_command(label="Unlock all objects",
@@ -31997,15 +31985,40 @@ class PlotWindow(AfterGuard, tk.Toplevel):
                    "click it again for its properties")
 
     def close_window(self, *_args):
-        """The window button: an edited graph is not thrown away silently."""
+        """The window button: the diagram is put away, not thrown away.
+
+        It stays in the graph - saved with it, and opened again from the
+        `Window` menu; `Delete this diagram...` is what removes it."""
         app = self.app
-        if app is not None and hasattr(app, "plot_closing"):
-            if not app.plot_closing(self):
-                return False
+        if app is not None and hasattr(app, "close_diagram"):
+            return app.close_diagram(self)
         self.destroy()
-        if app is not None and hasattr(app, "plot_closed"):
-            app.plot_closed(self)
         return True
+
+    def delete_window(self, *_args):
+        """Plot > Delete this diagram...: out of the graph, after asking."""
+        app = self.app
+        if app is not None and hasattr(app, "delete_diagram"):
+            return app.delete_diagram(self)
+        self.destroy()
+        return True
+
+    def put_away(self):
+        """Hide the window with the windows it opened (its property windows
+        are closed: what was not applied in them is dropped)."""
+        for dialog in list(self._dialogs.values()):
+            try:
+                if dialog.winfo_exists():
+                    dialog.close()
+            except (tk.TclError, AttributeError):
+                pass
+        for child in self.winfo_children():
+            try:
+                if isinstance(child, tk.Toplevel) and child.winfo_ismapped():
+                    child.withdraw()
+            except tk.TclError:
+                pass
+        self.withdraw()
 
     def figure_image(self, path=None, dpi=None, transparent=None):
         """Write a picture of the diagram, without the selection marks."""
@@ -32469,14 +32482,15 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         if self._pending_text:                   # only one tool at a time
             self.arm_shape_drawing(armed=False)
             self.arm_arrow_drawing(armed=False)
+            self.leave_view_modes()
         widget = self.canvas.get_tk_widget()
         try:
             if self._pending_text:
-                self.text_button.configure(relief="sunken")
+                self._set_chip_active(self.text_button, True)
                 widget.configure(cursor="xterm")     # a vertical line
                 self.toolbar.set_message("Click in the diagram to place the text")
             else:
-                self.text_button.configure(relief="flat")
+                self._set_chip_active(self.text_button, False)
                 widget.configure(cursor="")
                 self._cursor = ""
                 self.toolbar.set_message("")
@@ -32516,14 +32530,15 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         return (float(snapped[0]), float(snapped[1]))
 
     def cancel_tools(self):
-        """Escape: none of the three toolbar tools stays armed, and a group
-        of chosen objects is let go."""
+        """Escape: none of the toolbar tools stays armed - the zoom and the
+        pan neither - and a group of chosen objects is let go."""
         if self.clear_group():
             self.draw()
         self.cancel_inline_edit()
         self.arm_text_placement(False)
         self.arm_shape_drawing(armed=False)
         self.arm_arrow_drawing(armed=False)
+        self.leave_view_modes()
 
     def default_note_state(self, position):
         cfg = self.settings.section("text")
@@ -35301,7 +35316,7 @@ It also answers a few questions on the command line:
 
 ## Version
 
-This is **APlot 1.12.3 (2026-12-16)**.  The number is written in one place
+This is **APlot 1.12.4 (2026-12-17)**.  The number is written in one place
 only, `APP_VERSION` near the top of `aplot.py` (with `APP_VERSION_DATE`
 beside it); the About window, `python3 aplot.py --version`, APlot.app on a
 Mac and every saved `.aplt` file (`application_version` in
@@ -35358,7 +35373,12 @@ installed the keyboard tests type and click for real.  Without `xvfb-run`
 (on a Mac) the tests open their windows on the desktop for a moment, and
 the keys are handed to Tk directly (`APLOT_TEST_KEYS=tk`).  A few tests
 are written for Linux - the drop of a file through X11 and real clicks
-with `xdotool` - and do not pass elsewhere.
+with `xdotool` - and do not pass elsewhere.  No test waits for you: a menu
+or a question a test opens is answered by the test itself (on a Mac a
+popup menu would otherwise stand open until something is chosen).
+`runall.sh` names each test before it runs it, and a test that still runs
+after ten minutes is stopped and reported as `TIMED OUT`
+(`TEST_TIMEOUT=300 sh tests/runall.sh` sets another limit, in seconds).
 
 ### Updates
 
@@ -35494,9 +35514,9 @@ Installing them:
   (once) - or in Terminal `xattr -dr com.apple.quarantine
   /Applications/APlot.app`.  "Read me first.txt" in the disk image says
   this, and the Quick Look extensions are in it as an optional `.zip`.
-* **.deb**: `sudo apt install ./aplot_1.12.3_amd64.deb` (a double click
+* **.deb**: `sudo apt install ./aplot_1.12.4_amd64.deb` (a double click
   opens it in the software installer too).  **.rpm**: `sudo dnf install
-  ./aplot-1.12.3-1.x86_64.rpm` (openSUSE: `sudo zypper install
+  ./aplot-1.12.4-1.x86_64.rpm` (openSUSE: `sudo zypper install
   --allow-unsigned-rpm ...`).  APlot is then in the applications menu,
   `aplot` starts it in a terminal, and the graph files have their icon and
   picture; it lives in `/usr/lib/aplot`, and even the thumbnailer runs on
@@ -35560,8 +35580,8 @@ updated with the newest `aplot.py` of the `main` branch, as always.
   the `.rpm` on Fedora and the `.msi` on Windows and tests each, and only
   then publishes the release with every package at once:
 
-        git tag -a v1.12.3 -m "APlot 1.12.3"
-        git push origin v1.12.3
+        git tag -a v1.12.4 -m "APlot 1.12.4"
+        git push origin v1.12.4
 
   (`Actions > Packages > Run workflow` builds and tests everything without
   a release; the packages are then downloads of that run.)  The releases
@@ -36010,8 +36030,8 @@ from then on that step is done at once, without the window.  Each
 question is switched off on its own (switching off the one for columns
 leaves the one for rows), and `Settings > Questions` switches them on
 again.  Deleting a whole sheet (a tab) always asks, because `Undo` cannot
-bring a sheet back.  The offer to save when **one of several diagrams** of
-an edited graph is closed has the same box (see `Saving with one key`).
+bring a sheet back, and so does deleting a diagram (`Plot > Delete this
+diagram...`).
 
 Clearing, copying and pasting cells are done with the keys (`Delete`,
 `Ctrl/Cmd+C`, `Ctrl/Cmd+V`, `Ctrl/Cmd+X`) or with the `Edit` menu, which
@@ -36262,17 +36282,20 @@ small badge in the corner:
 The three file tools beside them - an open folder, an arrow running into a
 sheet and a disk - are drawn in the same shades.
 
-**The diagram window uses the very same set.**  The buttons matplotlib
-brings with it - `Home`, `Back`, `Forward`, `Pan`, `Zoom`, `Subplots` and
-`Save` - carried small black pictures of their own; they are replaced, one
-for one, with drawn ones in the same colours: a little house, two arrows, the four-way
-arrow, a magnifier, the plot area with its two handles, and the same disk
-as on the spreadsheet.  `Pan` and `Zoom` stay pressed while they are in
-use, and then show their icon on a **light blue plate**, so it is plain
-which of them is waiting for a click in the diagram.  The `T` of the text
-tool, the drawing tool, the arrow tool and the picture button are painted
-in the same shades, and the two split buttons stand on the toolbar itself
-instead of on a grey block.
+**The diagram window uses the very same set.**  Its first toolbar row
+is `Save` (the same disk as on the spreadsheet: the figure as a picture),
+then `Zoom` (a magnifier: drag a rectangle over the part to look at), then
+the tools that put something on the diagram - the `T` of the text tool,
+the drawing tool, the arrow tool and the picture button - each group
+apart from the next by a thin line.  The buttons are the same **chips** as
+the ones of the second row (`B`, `I`, `U`...): a light plate with a thin
+grey edge and a 16-pixel icon, light blue under the pointer, and pressed
+in, deeper blue, while the tool is on and waiting for the diagram.  The
+rectangle of `Zoom` is drawn in **light grey**, so it shows on a white
+page.  What the other buttons of matplotlib did - the previous, the next
+and the original view, and `Pan` - is in the **`Zoom` menu of a right
+click on the paper** (see `Resizing the graph on the page`); `Esc`
+switches the zoom and the pan off.
 
 Resting the pointer on any of them brings a **popup text** that spells the
 operation out in words - *"Insert row below (click arrow for options)"*,
@@ -37317,8 +37340,8 @@ another place (see `Moving the whole graph`).
 | Click the selected axis line again | Frame and origin settings. |
 | Click twice beside an axis (on the numbers or the label) | Axes properties, opened on the tab of that axis (the window also carries the title page and both Y axis pages). |
 | Hold Shift while drawing or resizing an arrow or a line | Keeps it horizontal, vertical or at 45, 135, 225, 315 degrees. |
-| Plot menu | The axes dialog (axes, frame and origin), the title/fonts dialog, copy, cut, paste and delete of the selected object, the four stacking commands, plus closing this diagram. |
-| Toolbar | The Matplotlib tools (home, back, forward, pan, zoom, subplots, saving the figure as an image) in the drawn icons of the program, the **T** button that adds a text box, the drawing tool, the arrow tool and the picture button. |
+| Plot menu | The axes dialog (axes, frame and origin), the title/fonts dialog, copy, cut, paste and delete of the selected object, the four stacking commands, plus closing this diagram (it stays in the graph) and deleting it. |
+| Toolbar | `Save` (the figure as an image), `Zoom` (to a rectangle), then the **T** button that adds a text box, the drawing tool, the arrow tool and the picture button.  The views and `Pan` are in the `Zoom` menu of a right click on the paper. |
 
 The blue veil and the control points are only on the screen: they are left
 out of the image that the save button of the toolbar writes.
@@ -37605,13 +37628,23 @@ back where it was.  The arrow keys still move it by single pixels while an
 axis is selected, and `Frame and origin` still takes the same two distances
 as numbers.
 
-While the **pan** or the **zoom** tool of the toolbar is switched on the
-canvas belongs to that tool, and dragging does what the tool says instead.
+While the **zoom** tool of the toolbar (or `Pan`, in the `Zoom` menu of a
+right click on the paper) is switched on the canvas belongs to that tool,
+and dragging does what the tool says instead; `Esc` switches it off.
 
 ### Resizing the graph on the page
 
 **Right click the paper** - anywhere that is not an object - and the menu
-ends with `Resize graph`:
+has a **`Zoom`** menu for the ranges the axes show:
+
+| Item | What it does |
+| --- | --- |
+| `Zoom to rectangle` | The same as the `Zoom` button: drag a rectangle over the part to look at (on while ticked). |
+| `Pan (drag the curves)` | Dragging moves the curves inside the axes (on while ticked). |
+| `Previous view`, `Next view` | Back to the ranges before the last zoom or pan, and on again. |
+| `Original view` | The ranges the diagram had before the first zoom or pan. |
+
+It also has `Resize graph`:
 
 | Item | What it does |
 | --- | --- |
@@ -39086,7 +39119,7 @@ the pointer becomes a hand over the frame.
 A diagram window carries the same menu bar as the spreadsheet window
 (`APlot`, `File`, `Edit`, `Plot`, `Window`, `Help`), so files can be opened and
 saved, open windows can be switched (`Window`, or `F6` to cycle between the
-spreadsheet and open diagrams), and the settings, keyboard shortcuts
+spreadsheet and open diagrams), closed diagrams opened again (`Window`), and the settings, keyboard shortcuts
 (`Help > Keyboard shortcuts`, or the `?` button at the bottom right of any
 diagram) and documentation can be reached without going back to the main
 window.  Each diagram window is titled `Graph N — <Title or Tab Name>` so
@@ -39096,7 +39129,8 @@ the very same `Cut`, `Copy`, `Paste` and `Duplicate` work on the selected
 object here and on the block of cells there (section 3).  This matters on macOS, where the menu bar always belongs to
 the window that has the focus.  In a diagram window the `Plot` menu holds
 the commands of that diagram after a separator: `Axes properties...`,
-`Frame and origin...`, `Title and fonts...` and `Close this diagram`.
+`Frame and origin...`, `Title and fonts...`, `Close this diagram` and
+`Delete this diagram...` (see `Closed diagrams stay in the graph`).
 
 **Size and origin of the axes**
 
@@ -39237,20 +39271,31 @@ edits that changed since the last snapshot.  Every running APlot (a graph
 opened with `Open in new window` runs in a program of its own) has its own
 snapshot, so one never overwrites or removes another's.  The snapshot is
 removed on save or clean exit, and offered for recovery when APlot starts
-again after an unexpected crash.  If edits are unsaved, closing the diagram
-or leaving the program asks first (and when nothing has been changed, it simply closes):
+again after an unexpected crash.  If edits are unsaved, leaving the
+program asks first (and when nothing has been changed, it simply closes):
 
 > This graph has been edited and not saved.  Save it now?
 
 `Yes` saves it (asking for a name if the graph is new), `No` throws the
-changes away, `Cancel` leaves everything as it is.  With several diagrams
-open, closing **one of them** asks as well, when the graph has unsaved
-edits: `Save` writes the graph with that diagram still in it and then
-closes the window, `Don't save` simply closes it, `Cancel` keeps it open.
-That question has a **`Don't ask me again`** box - ticked, such a diagram
-closes at once from then on, and `Settings > Questions` (`Ask to save when
-closing one of several diagrams`) brings the question back.  The last
-diagram and leaving the program always ask.
+changes away, `Cancel` leaves everything as it is.
+
+**Closed diagrams stay in the graph.**  Closing a diagram window - its
+close button or `Plot > Close this diagram` - only puts the diagram
+away: it is still part of the graph, it is **saved with the graph** (and
+marked closed in the file), and it keeps following the sheets - a column
+renamed or new numbers reach it as they reach the diagrams on the screen.
+So closing a diagram asks nothing, and loses nothing.  The **`Window`
+menu** is the list of the diagrams of the graph: the ones on the screen
+first, then, under `Closed diagrams`, the closed ones - choosing one
+opens it again, where it was and as it was, and `Open All Closed
+Diagrams` brings back every one.  A diagram keeps its number while it is
+closed (`Graph 2` stays `Graph 2`).  A graph opens with the diagrams that
+were on the screen when it was saved; the closed ones wait in the
+`Window` menu.  **`Plot > Delete this diagram...`** is what takes a
+diagram out of the graph: it asks first, because `Undo` cannot bring it
+back, and the graph then counts as edited until it is saved.  (A graph
+saved by an APlot before 1.12.4 holds only the diagrams that were open
+when it was saved: a diagram closed there was gone from the graph.)
 
 **Every way out asks the same question**: the close button of the window,
 `Quit` in the menu, and **`Cmd/Ctrl+Q`** - from the spreadsheet window and
@@ -39260,8 +39305,8 @@ so that it can ask; `Cancel` there simply leaves the program running.
 
 **Opening a file never asks.**  `Open graph`, `Import data` and the
 random data of the `Data` menu simply replace what is on the screen: the
-question about unsaved work belongs to **leaving** the program (and to
-closing the last diagram), where something really can be lost.
+question about unsaved work belongs to **leaving** the program, where
+something really can be lost.
 
 **Only real changes count.**  APlot started and closed again without
 anything done to it closes **without a question**.  What the program does
@@ -39273,8 +39318,8 @@ leaves nothing to save either.  A value typed, a formula, a column renamed,
 a diagram opened or anything changed on it are asked about as before.
 
 **Closing a window is not an edit.**  A graph that is in step with its file
-stays in step when its diagram window is closed, so closing the diagram and
-then the spreadsheet does not ask twice - and does not ask at all when
+stays in step when its diagram window is closed or opened again, so
+closing the diagram and then the spreadsheet does not ask at all when
 nothing was changed since the last save.
 
 ### Exporting the diagram
@@ -39378,8 +39423,9 @@ Besides the table, `document.json` stores for each open diagram:
   window, and which point of the page was in the **middle of the window**
   (`view`).
 
-Loading an `.aplt` file replaces the table and closes the diagrams that are
-open, then reopens the saved ones exactly as they were saved: each window
+Loading an `.aplt` file replaces the table and the diagrams of the graph,
+then reopens the saved ones exactly as they were saved (a diagram saved
+closed stays closed, in the `Window` menu): each window
 at its size and place (fitted to the screen if that is smaller), at the
 same zoom and **scrolled to the same point of the page**.  A window is only
 shown once it has all of that, so it appears right there instead of first
@@ -39569,7 +39615,7 @@ less room than a title.
 | Arrows | The head type the arrow tool starts with, whether new arrows have heads at both ends (`Arrow heads at`), the head size in pixels, and the line style, thickness and colour of new arrows. |
 | Data files | Field separator and decimal sign of text data files (`auto` recognises them). |
 | Updates | Whether APlot looks for a new version on GitHub once a week, at the start (see `Updates`). |
-| Questions | Whether APlot asks before deleting rows and before deleting columns, and whether it offers to save when one of several diagrams of an edited graph is closed - each can be switched off in its own question window too (see `Questions that can be switched off`) - and what to do when a `.aplt` graph file is dropped onto a window that already holds another graph (`Ask every time`, `Open in new window`, `Add to current graph (merge)`, or `Replace current graph`). |
+| Questions | Whether APlot asks before deleting rows and before deleting columns - each can be switched off in its own question window too (see `Questions that can be switched off`) - and what to do when a `.aplt` graph file is dropped onto a window that already holds another graph (`Ask every time`, `Open in new window`, `Add to current graph (merge)`, or `Replace current graph`). |
 
 Window sizes and plot defaults are used by windows opened after saving;
 diagrams that are already open keep their settings.
@@ -39657,6 +39703,7 @@ The numbers follow Semantic Versioning, `MAJOR.MINOR.PATCH` - see
 
 | Version | Date | What changed |
 | --- | --- | --- |
+| 1.12.4 | 2026-12-17 | **Closed diagrams stay in the graph**: closing a diagram window only puts the diagram away - it is still part of the graph, is saved with it (marked closed in the file) and keeps following the sheets.  Before, closing a diagram took it out of the graph, and the next `Save` wrote the file without it, even after `Save` had been chosen when it was closed.  **The `Window` menu lists every diagram**: the ones on the screen, then the closed ones under `Closed diagrams` - choosing one opens it again where and as it was, `Open All Closed Diagrams` brings back all of them, and a diagram keeps its number while it is closed.  A graph opens with the diagrams that were on the screen when it was saved.  **`Plot > Delete this diagram...`** takes a diagram out of the graph, after asking.  Closing a diagram no longer asks about saving, so the question of 1.12.2 and its line in `Settings > Questions` are gone.  **The first toolbar row of a diagram window** is `Save` | `Zoom` | the text, drawing, arrow and picture tools, as the same chips as the second row (16-pixel icons, pressed in while on); matplotlib's `Home`, `Back`, `Forward`, `Pan` and `Subplots` buttons are gone - the views and `Pan` are in the new **`Zoom` menu of a right click on the paper** (`Zoom to rectangle`, `Pan`, `Previous view`, `Next view`, `Original view`), and `Esc` switches the zoom and the pan off.  **The zoom rectangle is light grey**: it was a white dashed line, which a white page hid.  **The tests never wait**: the zoom slider test no longer opens a real menu (on a Mac it stood open until a zoom was chosen), and `tests/runall.sh` names each test before running it and stops one that runs longer than ten minutes (`TIMED OUT`, `TEST_TIMEOUT` sets the limit). |
 | 1.12.3 | 2026-12-16 | **About APlot names the website and the citation**: `Help > About APlot` shows the website, <https://varallyay.github.io/aplot.html>, as a link that opens in the browser, and how to cite APlot - Z. Várallyay, “APlot – Data Visualizer,” Zenodo, 2026, doi: 10.5281/zenodo.24778936 - with a `Copy citation` button; the developer line no longer carries a date and a place.  The window is APlot's own on macOS as well now, because the message box of the system cannot hold a link.  **The tests are in the repository**: the `tests` folder beside `aplot.py` takes the place of `aplot-tests.zip`, with a new test of the About window, and `tests/runall.sh` runs on a Mac too (without `xvfb-run` the tests open on the desktop).  The README gives the citation, and its new section `Tests` says how to run them. |
 | 1.12.2 | 2026-12-14 | **The zoom slider**: the slider, `-` / `+` and the zoom menu zoom around the **middle of the window** (the point of the page there stays there; before, the page slid off towards its top left corner), and the zoom reaches **600%** - it stopped at about 250% for an A4 page (the page may now be drawn up to 40 million pixels).  **Closing one of several diagrams asks**: when the graph has unsaved edits, closing one diagram while others stay open offers `Save` / `Don't save` / `Cancel` (before, only the last one asked), with a `Don't ask me again` box; `Settings > Questions` brings the question back.  **A graph opens with the slider at its zoom**: a graph saved at 133% was shown at 133%, but the slider stood at 100%, and its first touch zoomed the page back to 100%; the slider now shows the zoom the graph opens with, and a press on the knob takes hold of it where it is - the zoom changes only when it is moved (a press beside the knob on the line still puts it there). |
 | 1.12.1 | 2026-12-12 | **A tidier text row on the diagram**: `Edit text...` is gone - a double click on a text opens it for editing (a slow second click still writes on the diagram itself).  The `Align:` box gives way to **three buttons with icons** - lines of text set to the left, the centre and the right - the one in force pressed in.  **Underline**: a `U` button after `B` and `I` underlines the whole selected title, axis label, legend box or text box (every line, turned with the text); matplotlib cannot underline, so APlot draws the line - it is in exported pictures and PDFs and saved in `.aplt` files, but not in an exported Matplotlib script.  The Lock button shows a **padlock** (shut and pressed in when the selection is locked) instead of a word.  **Snapping is always on**: the `Snap` button is gone; hold `Cmd` (macOS) or `Ctrl` while dragging to move an object freely.  **Zoom slider**: the zoom left the top toolbar for the bottom line of the window, left of `?` - a grey line with `-` and `+` at its ends and a round knob that slides right to zoom in and left to zoom out, 100% in the middle; `-` / `+` step, and the number after them opens the usual zooms. |
@@ -39908,7 +39955,6 @@ class App:
         self._dirty = False
         self._saved_signature = None
         self._just_saved = False        # the last question ended in a save
-        self._was_saved = False         # ... or nothing had been edited at all
         # debounced automatic refresh when the `Auto` toggle beside Update is on
         self._auto_update_job = None
         self._auto_update_tabs = set()
@@ -41291,6 +41337,8 @@ class App:
             plot_menu.add_separator()
             plot_menu.add_command(label="Close this diagram",
                                   command=plot.close_window)
+            plot_menu.add_command(label="Delete this diagram...",
+                                  command=plot.delete_window)
         menubar.add_cascade(label="Plot", menu=plot_menu)
 
         window_menu = tk.Menu(menubar, tearoff=0)
@@ -41356,6 +41404,8 @@ class App:
         if window is None or not window.winfo_exists():
             self.refresh_window_menus()
             return None
+        if getattr(window, "diagram_closed", False):
+            return self.reopen_diagram(window)
         try:
             window.deiconify()
             window.lift()
@@ -41366,7 +41416,7 @@ class App:
 
     def bring_all_diagrams(self):
         """Lift every open diagram window above other windows."""
-        windows = self.open_windows()
+        windows = self.shown_windows()
         recent = self.recent_plot()
         for one in windows:
             if one is not recent:
@@ -41381,7 +41431,7 @@ class App:
 
     def switch_window(self, current=None):
         """F6: cycle between the Spreadsheet window and open Diagram windows."""
-        cycle = [self.root] + self.open_windows()
+        cycle = [self.root] + self.shown_windows()
         if len(cycle) < 2:
             return None
         active = current if current in cycle else None
@@ -41408,8 +41458,14 @@ class App:
         self.refresh_window_menus()
 
     def refresh_window_menus(self):
-        """Rebuild every open window's Window switcher menu."""
-        windows = self.open_windows()
+        """Rebuild every open window's Window switcher menu.
+
+        It is the list of the diagrams of the graph: the ones on the
+        screen first, then the closed ones - choosing one opens it again.
+        A diagram keeps its number (`Graph 2`) while it is closed."""
+        every = self.open_windows()
+        windows = self.shown_windows()
+        closed = self.closed_windows()
         alive = []
         for menu in getattr(self, "_window_menus", []):
             try:
@@ -41423,11 +41479,24 @@ class App:
                     menu.add_command(label="(No open diagrams)",
                                      state="disabled")
                 else:
-                    for idx, win in enumerate(windows, 1):
+                    for win in windows:
+                        idx = every.index(win) + 1
                         label = win.window_label()
                         menu.add_command(
                             label=f"{idx}. {label}",
                             command=lambda w=win: self.focus_diagram(w))
+                if closed:
+                    menu.add_separator()
+                    menu.add_command(label="Closed diagrams (choose one "
+                                     "to open it):", state="disabled")
+                    for win in closed:
+                        idx = every.index(win) + 1
+                        label = win.window_label()
+                        menu.add_command(
+                            label=f"{idx}. {label}",
+                            command=lambda w=win: self.reopen_diagram(w))
+                    menu.add_command(label="Open All Closed Diagrams",
+                                     command=self.reopen_all_diagrams)
                 menu.add_separator()
                 menu.add_command(
                     label="Switch Window", accelerator="F6",
@@ -42282,6 +42351,8 @@ class App:
             state.pop("geometry", None)
             state.pop("figure", None)
             state.pop("view", None)
+            # nor is closing a diagram or opening it again
+            state.pop("closed", None)
         try:
             return json.dumps(document, sort_keys=True, default=json_default)
         except (TypeError, ValueError):
@@ -42615,8 +42686,7 @@ class App:
         """Cmd/Ctrl+O: open a graph saved before.
 
         Opening a file never asks about unsaved work: the question belongs
-        to leaving the program (and to closing the last diagram), where
-        something really can be lost.
+        to leaving the program, where something really can be lost.
         """
         return self.load_project()
 
@@ -42688,80 +42758,95 @@ class App:
         self.root.destroy()
         return True
 
-    def plot_closing(self, window):
-        """A diagram window is being closed: the last one takes the graph."""
-        # whether the graph was already in step with its file is decided
-        # here, before the window disappears from the document
-        self._was_saved = not self.is_modified()
-        others = [one for one in self.open_windows() if one is not window]
-        if others:
-            return bool(self._may_close_diagram(window))
-        return bool(self._may_discard("Close the diagram"))
+    def close_diagram(self, window):
+        """A diagram window is closed: it is put away, and stays in the graph.
 
-    def _may_close_diagram(self, window):
-        """One of several diagrams is closed: offer to save the graph first.
-
-        The graph lives on in the other diagrams, so the question can be
-        switched off ("Don't ask me again", or `Settings > Questions`);
-        the last diagram and leaving the program always ask.  `Save` writes
-        the graph as it is now - this diagram in it - and then closes the
-        window.  False means "do not close"."""
-        self._just_saved = False
-        if not self.is_modified():
-            return True
-        try:
-            wanted = bool(self.settings.get("confirm", "close_diagram"))
-        except KeyError:
-            wanted = True
-        if not wanted:
-            return True
-        try:
-            name = window.window_label()
-        except (AttributeError, tk.TclError):
-            name = "This diagram"
-        answer, again = ask_save_again(
-            window if window.winfo_exists() else self.root,
-            "Close the diagram",
-            f"{name}\n\nThe graph has been edited and not saved.  Save it "
-            "now, with this diagram in it, before the diagram is closed?")
-        if answer is None:              # Cancel: the window stays open
-            return False
-        if not again:
-            self.settings.set("confirm", "close_diagram", False)
-            try:
-                self.settings.save()
-            except OSError:
-                pass
-        if answer:                      # Save (asks for a name if it is new)
-            self._just_saved = bool(self.save_graph())
-            return self._just_saved
-        return True                     # close it without saving
-
-    def plot_closed(self, window):
-        """The diagram is gone; a graph in step with its file stays in step.
-
-        Closing a window is not an edit of the graph: a saved diagram that
-        is simply closed must not make the program ask about unsaved work
-        when the spreadsheet window is closed afterwards.
+        The diagram is still saved with the graph (marked closed), still
+        follows the sheets, and the `Window` menu opens it again.  Closing
+        it is not an edit - nothing is asked, and a saved graph stays
+        saved; `Delete this diagram...` is what takes it out of the graph.
         """
+        if not window.winfo_exists():
+            return False
+        window.diagram_closed = True
+        try:
+            window.put_away()
+        except tk.TclError:
+            pass
+        if getattr(self, "_recent_plot", None) is window:
+            self._recent_plot = None
+        self.refresh_plot_titles()
+        self._mark_dirty(False)
+        if not self.hidden and not self.shown_windows():
+            # the last diagram on the screen: the sheet takes the keyboard
+            try:
+                self.root.after_idle(self.focus_sheet)
+            except tk.TclError:
+                pass
+        return True
+
+    def reopen_diagram(self, window):
+        """Window menu: a closed diagram comes back where it was."""
+        if window is None or not window.winfo_exists():
+            self.refresh_window_menus()
+            return None
+        window.diagram_closed = False
+        self.refresh_plot_titles()
+        self._mark_dirty(False)
+        if self.hidden:
+            return window
+        try:
+            window.deiconify()
+            window.lift()
+            window.take_keyboard()
+        except tk.TclError:
+            pass
+        return window
+
+    def reopen_all_diagrams(self):
+        """Window menu: every closed diagram comes back."""
+        closed = self.closed_windows()
+        for window in closed:
+            self.reopen_diagram(window)
+        return len(closed)
+
+    def delete_diagram(self, window, ask=True):
+        """Plot > Delete this diagram...: the diagram leaves the graph.
+
+        It is the one way a diagram is lost, so it asks first; the graph
+        counts as edited until it is saved again."""
+        if window is None or not window.winfo_exists():
+            return False
+        if ask:
+            try:
+                name = window.window_label()
+            except (AttributeError, tk.TclError):
+                name = "This diagram"
+            if not messagebox.askyesno(
+                    "Delete the diagram",
+                    f"{name}\n\nDelete this diagram from the graph?  "
+                    "Undo cannot bring it back.  (Closing the window keeps "
+                    "it in the graph instead.)",
+                    parent=window, icon="warning"):
+                return False
+        window.destroy()
         self.plot_windows = [one for one in self.plot_windows
                              if one is not window and one.winfo_exists()]
         self.refresh_plot_titles()
-        if self._just_saved or self._was_saved:
-            self._just_saved = False
-            self._was_saved = False
-            self._saved_signature = self.project_signature()
-            self._set_dirty_title(False)
-        else:
-            self._mark_dirty(False)
-        return None
+        self._mark_dirty(False)
+        if not self.hidden and not self.shown_windows():
+            try:
+                self.root.after_idle(self.focus_sheet)
+            except tk.TclError:
+                pass
+        return True
 
     # -- exporting ---------------------------------------------------------
     def active_plot(self, plot=None):
         """The diagram the export commands work on."""
         if plot is not None and plot.winfo_exists():
             return plot
-        windows = self.open_windows()
+        windows = self.shown_windows()
         return windows[-1] if windows else None
 
     def export_figure(self, plot=None, *_args):
@@ -43233,8 +43318,13 @@ class App:
             "application_version": APP_VERSION,
             "data": first_tab,
             "tabs": tabs_data,
+            # every diagram, the closed ones too: closed is where it stays
+            # when the file is opened again (Window menu opens it)
             "plots": [dict(window.to_state(),
-                            source_tab=self.window_tab(window))
+                           source_tab=self.window_tab(window),
+                           **({"closed": True}
+                              if getattr(window, "diagram_closed", False)
+                              else {}))
                       for window in self.open_windows()],
         }
 
@@ -43305,9 +43395,11 @@ class App:
         self._remember_saved(path)
         if not quiet:
             plots = len(self.open_windows())
+            closed = len(self.closed_windows())
             messagebox.showinfo(
                 "Successful",
-                f"The data and {plots} diagram(s) have been saved.")
+                f"The data and {plots} diagram(s) have been saved"
+                + (f" ({closed} of them closed)." if closed else "."))
         return path
 
     def load_project(self, path=None):
@@ -43444,9 +43536,10 @@ class App:
             window.withdraw()
             window.source_tab = index
             window.apply_state(state)
+            window.diagram_closed = bool(state.get("closed"))
             self.plot_windows.append(window)
-            if not self.hidden:          # a script draws without windows
-                window.deiconify()
+            if not self.hidden and not window.diagram_closed:
+                window.deiconify()       # a script draws without windows
         self._remember_saved(path)
         self.refresh_plot_titles()
         self.undo.release()
@@ -43516,9 +43609,10 @@ class App:
             window.withdraw()
             window.source_tab = index
             window.apply_state(state)
+            window.diagram_closed = bool(state.get("closed"))
             self.plot_windows.append(window)
             added_plots += 1
-            if not self.hidden:
+            if not self.hidden and not window.diagram_closed:
                 window.deiconify()
 
         self.notebook.select(offset)
@@ -44033,10 +44127,21 @@ class App:
         return merged
 
     def open_windows(self):
-        """The diagrams that are still open."""
+        """Every diagram of the graph, the closed ones too (see
+        `shown_windows`): they are all saved, and all follow the sheets."""
         self.plot_windows = [window for window in self.plot_windows
                              if window.winfo_exists()]
         return self.plot_windows
+
+    def shown_windows(self):
+        """The diagrams on the screen - the closed ones left out."""
+        return [window for window in self.open_windows()
+                if not getattr(window, "diagram_closed", False)]
+
+    def closed_windows(self):
+        """The diagrams that were closed: put away, still in the graph."""
+        return [window for window in self.open_windows()
+                if getattr(window, "diagram_closed", False)]
 
     def open_plot(self, plot_style=None):
         """Open a new diagram of the ticked columns, with the specified or default style."""
@@ -44190,9 +44295,15 @@ class App:
         # while every open diagram counts its own columns, no Y tick is needed
         if not self._plottable("histogram" if styles == {"histogram"} else None):
             return 0
-        if not windows:
-            self.open_plot()  # nothing to update yet: open the first diagram
-            return 1 if self.open_windows() else 0
+        if not self.shown_windows():
+            # nothing on the screen to update: open a diagram (the closed
+            # ones are brought up to date as well, and stay closed)
+            for window in windows:
+                index = self.window_tab(window)
+                window.update_data(self.plot_data(index=index),
+                                   layout=self.plot_layout(index=index))
+            self.open_plot()
+            return 1 if self.shown_windows() else 0
         # every diagram is brought up to date from its own sheet, so a
         # second sheet does not overwrite the diagram of the first one
         for window in windows:
@@ -44206,7 +44317,7 @@ class App:
         # keys moved cells there instead of the selected object.
         if focus:
             recent = self.recent_plot()
-            for window in windows:
+            for window in self.shown_windows():
                 if window is not recent:
                     window.lift()
             if recent is not None:
@@ -44216,7 +44327,7 @@ class App:
 
     def recent_plot(self):
         """The diagram window that had the keyboard last (or the newest)."""
-        windows = self.open_windows()
+        windows = self.shown_windows()
         recent = getattr(self, "_recent_plot", None)
         if recent is not None and recent in windows:
             return recent

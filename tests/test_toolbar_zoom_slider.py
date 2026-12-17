@@ -10,8 +10,8 @@
   left of `?` - the middle is 100 %, right zooms in, left out, `-` / `+`
   step, the number opens the usual zooms; it zooms around the middle of
   the window and reaches 600 % on an A4 page;
-* closing one of several diagrams of an edited graph asks Save / Don't
-  save / Cancel, with a "Don't ask me again" box.
+* closing one of several diagrams of an edited graph asks nothing (since
+  1.12.4 the diagram stays in the graph - see test_closed_diagrams.py).
 """
 import os, sys, tempfile, time
 
@@ -240,9 +240,19 @@ settle(1)
 x_knob = slider.track.coords(slider._knob)
 assert abs((x_knob[0] + x_knob[2]) / 2 - middle) < 0.6
 assert slider.percent.cget("text") == "100%"
-menu = plot.show_zoom_menu()
-if menu is not None:
-    menu.unpost()
+# the menu of the number: built and checked, never shown - a popup menu
+# waits for a choice on a Mac, and the test would stand still
+shown = []
+real_popup = tk.Menu.tk_popup
+tk.Menu.tk_popup = lambda self, *a, **k: shown.append(self)
+try:
+    menu = plot.show_zoom_menu()
+finally:
+    tk.Menu.tk_popup = real_popup
+assert shown and menu is shown[0], "the zoom menu was asked to open"
+labels = [menu.entrycget(i, "label") for i in range(menu.index("end") + 1)
+          if menu.type(i) == "command"]
+assert labels[0] == f"{aplot.ZOOM_PRESETS[0]}%" and "Fit the window" in labels, labels
 print("the zoom slider on the status line: 100% in the middle, slides, steps ok")
 
 # -- 5. the zoom keeps the middle of the window, and reaches 600 % ---------------
@@ -277,83 +287,18 @@ plot.set_zoom(1.0)
 settle(2)
 print("the zoom keeps the middle of the window and reaches 600% ok")
 
-# -- 6. closing one of several diagrams asks about saving --------------------------
+# -- 6. closing one of several diagrams asks nothing: it stays in the graph --------
 asked = []
-
-
-def answer(value):
-    def ask(title, message, **_kw):
-        asked.append(message)
-        return value
-    return ask
-
-
+aplot.messagebox.askyesnocancel = lambda *a, **k: asked.append(a) or None
 second = app.open_plot("scatter")
 settle(8)
 assert app.is_modified()
-aplot.messagebox.askyesnocancel = answer(None)             # Cancel
-assert second.close_window() is False and second.winfo_exists(), "Cancel keeps it"
-assert len(asked) == 1 and "Save it" in asked[0]
-aplot.messagebox.askyesnocancel = answer(False)            # Don't save
-assert second.close_window() and not second.winfo_exists()
-assert len(asked) == 2, "asked again - Cancel did not switch it off"
+assert second.close_window() and second.winfo_exists() and second.diagram_closed
+assert not asked and second in app.closed_windows()
+assert "close_diagram" not in aplot.DEFAULTS["confirm"]
+app.delete_diagram(second, ask=False)
 settle(2)
-# Save: the graph is written with the diagram in it, then it closes
-third = app.open_plot("bar")
-settle(8)
-path2 = os.path.join(HOME, "with_third.aplt")
-app.project_path = path2
-aplot.messagebox.askyesnocancel = answer(True)
-assert third.close_window() and not third.winfo_exists()
-assert len(asked) == 3 and os.path.exists(path2) and not app.is_modified()
-# nothing edited: no question
-fourth = app.open_plot("line")
-settle(8)
-app.save_project(path2, quiet=True)
-settle(2)
-assert fourth.close_window() and len(asked) == 3, "saved: closes at once"
-settle(2)
-# the real window: "Don't ask me again" ticked, then "Don't save"
-aplot.messagebox.askyesnocancel = aplot._TK_ASKYESNOCANCEL
-fifth = app.open_plot("line")
-settle(8)
-seen = {}
-
-
-def answer_window():
-    tops = [w for w in fifth.winfo_children() + root.winfo_children()
-            if isinstance(w, tk.Toplevel) and w.title() == "Close the diagram"]
-    if not tops:
-        root.after(100, answer_window)
-        return
-    top = tops[0]
-    seen["window"] = True
-
-    def walk(widget):
-        yield widget
-        for child in widget.winfo_children():
-            yield from walk(child)
-    for widget in walk(top):
-        if isinstance(widget, aplot.ttk.Checkbutton):
-            widget.invoke()
-    for widget in walk(top):
-        if isinstance(widget, aplot.ttk.Button) and widget.cget("text") == "Don't save":
-            widget.invoke()
-            return
-
-
-root.after(200, answer_window)
-assert fifth.close_window() and not fifth.winfo_exists()
-assert seen.get("window"), "the question window came"
-assert app.settings.get("confirm", "close_diagram") is False, "switched off"
-sixth = app.open_plot("line")
-settle(8)
-aplot.messagebox.askyesnocancel = answer(None)
-assert app.is_modified()
-assert sixth.close_window() and len(asked) == 3, "switched off: no question"
-app.settings.set("confirm", "close_diagram", True)
-print("closing one of several diagrams: Save / Don't save / Cancel, "
-      "Don't ask me again ok")
+print("closing one of several diagrams asks nothing, the diagram is kept ok")
 
 # -- 7. a graph saved zoomed in opens with the slider at its zoom -------------------
 plot = app.open_windows()[0]
