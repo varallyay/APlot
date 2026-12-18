@@ -61,7 +61,9 @@ left = [w for w in toolbar.pack_slaves() if w.pack_info().get("side") == "left"]
 kinds = ["sep" if isinstance(w, ttk.Separator) else w for w in left]
 assert kinds == [plot.export_button, "sep", plot.undo_button, plot.redo_button, "sep",
                  plot.text_button, plot.shape_button, plot.arrow_button,
-                 plot.picture_button, plot.align_menu_button, plot.lock_button], kinds
+                 plot.picture_button, "sep", plot.front_button,
+                 plot.back_button, "sep", plot.align_menu_button,
+                 plot.lock_button], kinds
 right = [w for w in toolbar.pack_slaves() if w.pack_info().get("side") == "right"]
 assert right == [plot.shortcuts_btn] and plot.shortcuts_btn.cget("text") == "?", right
 for gone in ("zoom_rect_button", "save_button", "hint_label", "toggle_zoom_rect",

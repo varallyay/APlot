@@ -129,7 +129,7 @@ BatchExportDialog        File > Batch export from template...
 
 Version
 -------
-1.13.0 (2026-12-17) - see `APP_VERSION` below and VERSION_HISTORY.md (the
+1.13.1 (2026-12-18) - see `APP_VERSION` below and VERSION_HISTORY.md (the
 same text as VERSION_HISTORY in this file).  Numbers follow Semantic Versioning: MAJOR.MINOR.PATCH.
 
 Developer
@@ -147,6 +147,7 @@ from __future__ import annotations
 import ast
 import atexit
 import base64
+import contextlib
 import copy
 import functools
 import hashlib
@@ -352,8 +353,8 @@ APP_WM_CLASS = "Aplot"
 # Each release also gets a line in VERSION_HISTORY (and VERSION_HISTORY.md), the
 # date below, the same number in the description at the top of this file -
 # and, with git, a tag: `git tag -a v1.0.0 -m "APlot 1.0.0"`.
-APP_VERSION = "1.13.0"
-APP_VERSION_DATE = "2026-12-17"
+APP_VERSION = "1.13.1"
+APP_VERSION_DATE = "2026-12-18"
 __version__ = APP_VERSION
 # The Quick Look extensions of a Mac (the APlotQuickLook folder) have their
 # own number: it is raised only when that folder changes, so an update of
@@ -383,6 +384,8 @@ THUMBNAIL_SIZE = 2048           # the longer side of that picture, in pixels:
 THUMBNAIL_PAD = 0.08            # the air around the graph on it, in inches
 CONFIG_FILE = Path.home() / ".aplot" / "config.json"
 UNDO_STEPS = 60                 # how many changes can be taken back
+UNDO_MERGE_SECONDS = 2.0        # changes of one property window this close
+                                # together are one step (a number typed)
 
 # the picture of the program itself: a spectrum under its own name
 APP_ICON_SIZE = 512             # the icon is drawn this large and scaled down
@@ -743,9 +746,11 @@ COPYABLE = ("shape", "arrow", "note")   # a legend or an axis label is not copie
 # and a graph can be brought in front of another one.
 # the axes come last: with two objects at the same height the axis is
 # the one in front, which is where the frame has always been drawn
-STACK_KINDS = ("series", "shape", "arrow", "note", "axis")
+# the title is the member "text" / "title" (the selection names it so)
+STACK_KINDS = ("text", "series", "shape", "arrow", "note", "axis")
 STACK_NAMES = {"series": "Curve", "shape": "Drawing", "arrow": "Arrow",
-               "note": "Text box", "picture": "Picture", "axis": "Axis"}
+               "note": "Text box", "picture": "Picture", "axis": "Axis",
+               "text": "Title"}
 Z_STACK_BASE = 2.0          # the very back of the stack (a plain curve sits here)
 Z_STACK_STEP = 0.02         # the usual distance between two neighbours
 Z_STACK_SPAN = 3.0          # the whole stack stays inside base ... base + span
@@ -781,8 +786,11 @@ Z_SERIES_SPREAD = 0.006
 # at 2.5 to begin with: where matplotlib draws the frame, in front of
 # the curves.  It is one member of the stack like anything else, so it
 # can be sent behind a drawing and brought out again.
+# The title starts behind everything (matplotlib would put it at 3, over
+# every drawing, arrow and text box, whatever their place in the stack):
+# an object laid over it covers it, and `Bring to front` lifts it again.
 Z_DEFAULT = {"shape": 5.0, "arrow": 5.0, "note": 6.0, "series": 2.0,
-             "axis": 2.5}
+             "axis": 2.5, "text": 1.9}
 # the styles whose curve is a whole group of drawn things (every bar, every
 # slice), which the exported program has to move together
 STACK_CONTAINERS = ("bar", "stacked_bar", "grouped_bar", "errorbar",
@@ -1004,14 +1012,37 @@ ICON_SAGE = "#4caf7a"
 ICON_SAND = "#efab3a"
 ICON_ROSE = "#e5605c"
 ICON_LILAC = "#9b7fd6"
-# the buttons ("chips") of the two toolbar rows of a diagram window: a light
-# plate with a thin grey edge, blue under the pointer, deeper blue while on
-CHIP_BG = "#f3f3f3"
-CHIP_EDGE = "#c4c4c4"
-CHIP_HOVER_BG = "#e4eefc"
-CHIP_HOVER_EDGE = "#5b93e6"
-CHIP_ON_BG = "#cfe3ff"
-CHIP_ON_EDGE = "#2f7de1"
+# the buttons ("chips") of the two toolbar rows of a diagram window: a
+# plate with a thin edge, blue under the pointer, deeper blue while on.
+# They take the colours of the buttons of the system's own windows (the
+# property windows): light in light mode, and the dark grey of a button in
+# dark mode, with light writing and icons (see `adopt_chip_colors`).
+CHIP_COLORS = {
+    "light": {"CHIP_BG": "#f3f3f3", "CHIP_EDGE": "#c4c4c4",
+              "CHIP_HOVER_BG": "#e4eefc", "CHIP_HOVER_EDGE": "#5b93e6",
+              "CHIP_ON_BG": "#cfe3ff", "CHIP_ON_EDGE": "#2f7de1",
+              "CHIP_FG": "#111111", "CHIP_FG_OFF": "#9aa3ad",
+              # the strokes of the icons on the chips: those of every icon
+              "CHIP_INK": "#3c4450", "CHIP_INK_EDGE": "#4d5663",
+              "CHIP_INK_OFF": "#b6bec9"},
+    "dark": {"CHIP_BG": "#59565e", "CHIP_EDGE": "#6b6870",
+             "CHIP_HOVER_BG": "#4b5d78", "CHIP_HOVER_EDGE": "#5b93e6",
+             "CHIP_ON_BG": "#2f5f9e", "CHIP_ON_EDGE": "#5b9bf0",
+             "CHIP_FG": "#e5e5e6", "CHIP_FG_OFF": "#8e8c93",
+             "CHIP_INK": "#e5e5e6", "CHIP_INK_EDGE": "#d2d1d6",
+             "CHIP_INK_OFF": "#8e8c93"},
+}
+CHIP_BG = CHIP_COLORS["light"]["CHIP_BG"]
+CHIP_EDGE = CHIP_COLORS["light"]["CHIP_EDGE"]
+CHIP_HOVER_BG = CHIP_COLORS["light"]["CHIP_HOVER_BG"]
+CHIP_HOVER_EDGE = CHIP_COLORS["light"]["CHIP_HOVER_EDGE"]
+CHIP_ON_BG = CHIP_COLORS["light"]["CHIP_ON_BG"]
+CHIP_ON_EDGE = CHIP_COLORS["light"]["CHIP_ON_EDGE"]
+CHIP_FG = CHIP_COLORS["light"]["CHIP_FG"]
+CHIP_FG_OFF = CHIP_COLORS["light"]["CHIP_FG_OFF"]
+CHIP_INK = CHIP_COLORS["light"]["CHIP_INK"]
+CHIP_INK_EDGE = CHIP_COLORS["light"]["CHIP_INK_EDGE"]
+CHIP_INK_OFF = CHIP_COLORS["light"]["CHIP_INK_OFF"]
 CHIP_ICON = 16             # the icon on a chip, in pixels
 # the frame drawn while a rectangle is dragged with the zoom tool: light
 # grey shows on a white page and on a dark one alike
@@ -3353,13 +3384,18 @@ class UndoStep:
     the same list can carry every kind of change.
     """
 
-    __slots__ = ("label", "before", "after", "restore")
+    __slots__ = ("label", "before", "after", "restore", "merge", "stamp")
 
-    def __init__(self, label, before, after, restore):
+    def __init__(self, label, before, after, restore, merge=None):
         self.label = str(label)
         self.before = before
         self.after = after
         self.restore = restore
+        # changes made in one property window one right after the other
+        # (the keys of a number, the arrows of a spin box) share a `merge`
+        # key: they become one step instead of one step for every key
+        self.merge = merge
+        self.stamp = time.monotonic()
 
 
 class UndoStack:
@@ -3399,6 +3435,14 @@ class UndoStack:
     def push(self, step):
         if self.busy() or step is None:
             return None
+        top = self.done[-1] if self.done else None
+        if (step.merge is not None and top is not None and not self.undone
+                and top.merge == step.merge
+                and step.stamp - top.stamp <= UNDO_MERGE_SECONDS
+                and top.after == step.before):
+            top.after = step.after          # the same change, carried on
+            top.stamp = step.stamp
+            return top
         self.done.append(step)
         del self.done[:-self.limit]
         self.undone.clear()
@@ -3456,9 +3500,10 @@ class PlotChange:
     two.
     """
 
-    def __init__(self, window, label):
+    def __init__(self, window, label, merge=None):
         self.window = window
         self.label = str(label)
+        self.merge = merge
         self.before = None
 
     def _app(self):
@@ -3482,7 +3527,8 @@ class PlotChange:
             app = self._app()
             if app is not None:
                 try:
-                    app.record_plot(window, self.label, self.before)
+                    app.record_plot(window, self.label, self.before,
+                                    merge=self.merge)
                 except (AttributeError, tk.TclError, ValueError):
                     pass
         return False
@@ -6185,10 +6231,13 @@ class DiagramMirror:
                 if shown != shown_then.get(name, shown):
                     seen[name] = value
                     continue        # typed in and not applied yet: theirs
+            self.__dict__["_mirroring"] = True
             try:
                 field.set(value)
             except (tk.TclError, ValueError):
                 continue
+            finally:
+                self.__dict__["_mirroring"] = False
             seen[name] = shown_then[name] = value
             changed.append(name)
         if changed:
@@ -6209,6 +6258,42 @@ class DiagramMirror:
                 seen[name] = fields[name][1]
 
 
+def dark_appearance(widget):
+    """True while the system draws its windows dark (macOS dark mode).
+
+    The background of a window is a colour of the system that follows the
+    appearance; its brightness tells which one is in force."""
+    try:
+        colour = (ttk.Style(widget).lookup("TFrame", "background")
+                  or widget.cget("background"))
+        red, green, blue = widget.winfo_rgb(colour)
+    except (tk.TclError, ValueError, AttributeError):
+        return False
+    return (0.299 * red + 0.587 * green + 0.114 * blue) / 65535.0 < 0.5
+
+
+def adopt_chip_colors(widget):
+    """The chips of a diagram window take the colours of the buttons of the
+    system's windows: the dark grey ones in dark mode, else the light ones.
+    Set before a diagram window builds its toolbars."""
+    globals().update(CHIP_COLORS["dark" if dark_appearance(widget)
+                                 else "light"])
+    return CHIP_BG
+
+
+@contextlib.contextmanager
+def chip_icon_ink():
+    """Icons painted meanwhile draw their lines in the ink of the chips -
+    light on the dark chips of dark mode, so that they can be seen."""
+    global ICON_INK, ICON_EDGE, ICON_MUTED
+    saved = ICON_INK, ICON_EDGE, ICON_MUTED
+    ICON_INK, ICON_EDGE, ICON_MUTED = CHIP_INK, CHIP_INK_EDGE, CHIP_INK_OFF
+    try:
+        yield
+    finally:
+        ICON_INK, ICON_EDGE, ICON_MUTED = saved
+
+
 class ShapeToolButton(tk.Canvas):
     """Toolbar button with an icon and a small menu arrow on its right.
 
@@ -6220,7 +6305,11 @@ class ShapeToolButton(tk.Canvas):
     ARROW_ZONE = 14
     LINE = ICON_ADD_EDGE            # the outline of the shape it draws
     FILL = ICON_BLUE                # ...and what stands inside it
-    MENU = ICON_EDGE                # the little arrow that opens the list
+
+    @property
+    def MENU(self):
+        """The little arrow that opens the list: the ink of the chips."""
+        return CHIP_INK_EDGE
 
     def __init__(self, master, kind="rect", size=CHIP_ICON + 4, family="shape",
                  background=None, on_draw=None, on_menu=None):
@@ -7015,6 +7104,31 @@ def _paint_padlock(closed):
         draw.line([(cx, cy), (cx, 0.78 * box)], fill=ICON_EDGE,
                   width=max(1, int(round(0.06 * box))))
     return painter
+
+
+def _paint_stack_order(front):
+    """Two overlapping squares: the blue one - the selected object - laid
+    over the other one (`Bring to front`) or slid under it (`Send to back`)."""
+    def painter(draw, box):
+        def blue():
+            _bar(draw, box, 0.36, 0.36, 0.94, 0.94, ICON_BLUE, ICON_ADD_EDGE,
+                 0.07, radius=0.08)
+
+        def paper():
+            _bar(draw, box, 0.06, 0.06, 0.64, 0.64, ICON_PAPER, ICON_EDGE,
+                 0.07, radius=0.08)
+        if front:
+            paper()
+            blue()
+        else:
+            blue()
+            paper()
+    return painter
+
+
+def stack_order_icon(front=True, size=CHIP_ICON):
+    """The icon of `Bring to front` (front) or of `Send to back` (or None)."""
+    return _icon_photo(_paint_stack_order(bool(front)), int(size))
 
 
 def padlock_icon(closed=True, size=18):
@@ -10053,9 +10167,11 @@ class SeriesStyleDialog(DiagramMirror, PairedFields, ToolDialog):
                  pie_cfg=None, on_pie_cfg=None,
                  surface_cfg=None, on_surface_cfg=None,
                  view3d=None, on_view3d=None,
-                 available_columns=None, on_curve=None):
+                 available_columns=None, on_curve=None, record=None):
         super().__init__(master, "Curve properties", on_close=on_close)
         self.line = line
+        # `with record():` around a change makes it a step of Undo
+        self.record = record
         # another curve of the diagram chosen at the top of the window: the
         # diagram opens its window in the place of this one
         self.on_curve = on_curve
@@ -11389,7 +11505,49 @@ class SeriesStyleDialog(DiagramMirror, PairedFields, ToolDialog):
         self._label_left()
         super().close(give_focus)
 
+    def take_fields(self, other):
+        """Show what the window `other` of the same curve shows: every
+        field, colour and kept setting (see `PlotWindow.refresh_curve_windows`).
+        Nothing is sent to the diagram meanwhile."""
+        loading, self._loading = self._loading, True
+        try:
+            for name, value in list(vars(other).items()):
+                mine = self.__dict__.get(name)
+                if isinstance(value, tk.Variable) and isinstance(mine, tk.Variable):
+                    try:
+                        if mine.get() != value.get():
+                            mine.set(value.get())
+                    except (tk.TclError, ValueError):
+                        pass
+                elif isinstance(value, ColorSwatch) and isinstance(mine, ColorSwatch):
+                    if mine.color != value.color:
+                        mine.set_color(value.color)
+                elif isinstance(value, dict) and name.endswith("_cfg") \
+                        and isinstance(mine, dict):
+                    self.__dict__[name] = dict(value)
+            self.line = other.line
+            # what the diagram says now is what the fields show
+            self.__dict__.pop("_mirror_state", None)
+            self.mirror(force=True)
+            self._update_section_visibility()
+        finally:
+            self._loading = loading
+        return True
+
     def _apply(self, *_args):
+        """Send the settings to the diagram: one step that Undo takes back.
+
+        A field that only follows the diagram (`mirror`, after an Undo say)
+        sends nothing new and makes no step."""
+        if self._loading:
+            return None
+        record = getattr(self, "record", None)
+        if record is None or self.__dict__.get("_mirroring"):
+            return self._apply_now()
+        with record():
+            return self._apply_now()
+
+    def _apply_now(self):
         if self._loading:
             return
         # whatever changed on the diagram since this window last looked is
@@ -19947,6 +20105,7 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         # where each curve stands in the stack; the drawings, the arrows and
         # the text boxes keep theirs in their own state, under "z"
         self.series_z: dict = {}        # Y column name -> its place in the stack
+        self.title_z = None             # the place of the title (None: the back)
         # (kind, key) -> "left" / "right": which of the two axes a drawn
         # object is on, so that it can stand between the curves of both
         self._object_side: dict = {}
@@ -20229,7 +20388,10 @@ class PlotWindow(AfterGuard, tk.Toplevel):
                               on_mode=self._sync_view_tools)
         toolbar.update()
         self.toolbar = toolbar
-        self._build_tool_row(toolbar)
+        # the buttons in the colours of the system's buttons (dark mode)
+        adopt_chip_colors(self)
+        with chip_icon_ink():
+            self._build_tool_row(toolbar)
         # `Zoom to the selected region` ends with the first rectangle: told
         # after the toolbar, which zooms on the same release of the button
         self.canvas.mpl_connect("button_release_event",
@@ -20244,7 +20406,8 @@ class PlotWindow(AfterGuard, tk.Toplevel):
                                          lambda _e: self.cancel_tools())
         self._bind_keys()
         toolbar.pack(side="top", fill="x")
-        self._build_format_toolbar()
+        with chip_icon_ink():
+            self._build_format_toolbar()
         # the status line: the messages on the left (where the pointer is,
         # what was copied...), the zoom slider in the right corner
         status = ttk.Frame(self, padding=(8, 3))
@@ -20891,7 +21054,7 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         opts = dict(
             text=text,
             font=font_spec or ("", 10),
-            bg=CHIP_BG, fg="#111111",
+            bg=CHIP_BG, fg=CHIP_FG,
             padx=padx, pady=2,
             relief="flat", highlightthickness=1,
             highlightbackground=CHIP_EDGE, cursor="hand2",
@@ -20922,7 +21085,8 @@ class PlotWindow(AfterGuard, tk.Toplevel):
 
     def _build_tool_row(self, toolbar):
         """The first toolbar row: Export image | Undo, Redo | Text, Draw,
-        Arrow, Picture, Align, Lock - and `?` in the right corner.
+        Arrow, Picture | Bring to front, Send to back | Align, Lock - and `?`
+        in the right corner.
 
         The buttons look like the ones of the second row - chips with
         16-pixel icons; Export image has a wider one.  The zoom to a region,
@@ -20993,7 +21157,26 @@ class PlotWindow(AfterGuard, tk.Toplevel):
             "Picture: choose a file - or paste one, or drop one "
             "into the diagram",
             padx=4, image=self._picture_icon)
-        self.picture_button.pack(side="left", padx=(0, 3), pady=3)
+        self.picture_button.pack(side="left", pady=3)
+        group_gap()                     # what is drawn | which is in front
+
+        # the selected object in front of all the others, or behind them:
+        # the same as those lines of the menu of a right click
+        self._front_icon = stack_order_icon(True)
+        self.front_button = self._chip(
+            toolbar, "" if self._front_icon else "Front",
+            self.front_selection,
+            "Bring to front: the selected object in front of all the others",
+            padx=4, image=self._front_icon)
+        self.front_button.pack(side="left", padx=(0, 3), pady=3)
+        self._back_icon = stack_order_icon(False)
+        self.back_button = self._chip(
+            toolbar, "" if self._back_icon else "Back",
+            self.back_selection,
+            "Send to back: the selected object behind all the others",
+            padx=4, image=self._back_icon)
+        self.back_button.pack(side="left", pady=3)
+        group_gap()                     # which is in front | how it is laid
 
         self._align_icon = align_tool_icon(size=CHIP_ICON, master=self)
         self.align_menu_button = self._chip(
@@ -21050,7 +21233,7 @@ class PlotWindow(AfterGuard, tk.Toplevel):
                 if icon is not None:
                     chip.configure(image=icon)
                 else:
-                    chip.configure(foreground="#111111" if can else "#9aa3ad")
+                    chip.configure(foreground=CHIP_FG if can else CHIP_FG_OFF)
             except tk.TclError:
                 pass
         return True
@@ -22539,6 +22722,12 @@ class PlotWindow(AfterGuard, tk.Toplevel):
             pad=self.page_points(self.fonts["title_pad"]),
         )
         self.ax.title.set_picker(True)
+        self.ax.title.set_zorder(self.title_height())
+
+    def title_height(self):
+        """The place of the title in the stack (see `Z_DEFAULT`)."""
+        z = getattr(self, "title_z", None)
+        return float(Z_DEFAULT["text"]) if z is None else float(z)
 
     def _refresh_auto_title(self):
         """Keep an automatic title in step when the X or Y axis label changes.
@@ -24369,6 +24558,7 @@ class PlotWindow(AfterGuard, tk.Toplevel):
 
         text, size, color, _none = now()
         name = f"bar-label-{column}"
+        apply = self.recorded("the colour bar label", apply, merge=name)
         return self._show_dialog(name, lambda: TextStyleDialog(
             self, "Colour bar label", text, size, apply, color=color,
             hint="Drag the label on the diagram to move it.  An empty\n"
@@ -27994,12 +28184,13 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         if ta != "center":
             title_extra += ", multialignment=%s" % lit(ta)
         out = ["", "# ----------------------------------- the title and the texts",
-               "ax.set_title(%s, fontsize=%s, color=%s, pad=%s * PT%s)"
+               "ax.set_title(%s, fontsize=%s, color=%s, pad=%s * PT%s, "
+               "zorder=%s)"
                % (lit(self.ax.get_title()),
                   lit(float(self.ax.title.get_fontsize())),
                   lit(store_color(self.ax.title.get_color())),
                   lit(float(self.fonts["title_pad"])),
-                  title_extra)]
+                  title_extra, lit(self.title_height()))]
         artists = {"title": "ax.title", "x": "ax.xaxis.label",
                    "y": "ax.yaxis.label", "y2": "ax2.yaxis.label"}
         for name, artist in artists.items():
@@ -28244,7 +28435,8 @@ class PlotWindow(AfterGuard, tk.Toplevel):
                       "underline": bool(self.fonts.get("title_underline", False)),
                       "align": normalize_align(self.fonts.get("title_align"), "center"),
                       "color": safe_hex(self.fonts["title_color"], "#000000"),
-                      "pad": float(self.fonts["title_pad"])},
+                      "pad": float(self.fonts["title_pad"]),
+                      "z": self.title_height()},
             "legend": {"visible": self.legend_visible, "location": self.legend_loc,
                        "size": self.fonts["legend"],
                        "color": safe_hex(self.fonts["legend_color"], "#000000")},
@@ -28496,6 +28688,9 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         self.fonts["title_align"] = normalize_align(title.get("align", "center"), "center")
         self.fonts["title_color"] = title.get("color", self.fonts["title_color"])
         self.fonts["title_pad"] = float(title.get("pad", self.fonts["title_pad"]))
+        # a file written before the title had a place: at the back
+        self.title_z = (None if title.get("z") is None
+                        else float(title["z"]))
         restored_title = title.get("text", self.ax.get_title())
         self.apply_title_artist(restored_title)
         self._auto_title = (restored_title
@@ -29784,6 +29979,7 @@ class PlotWindow(AfterGuard, tk.Toplevel):
             self.refresh_arrow(key)
             self.draw()
 
+        apply = self.recorded("the arrow", apply, merge=f"arrow-{key}")
         return self._show_dialog(f"arrow-{key}", lambda: ArrowDialog(
             self, state, apply, on_delete=lambda: self.remove_arrow(key),
             on_close=lambda _d: self._dialogs.pop(f"arrow-{key}", None),
@@ -30466,9 +30662,19 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         return moved
 
     # -- which object is in front of which ---------------------------------
-    def changed(self, label="the diagram"):
+    def changed(self, label="the diagram", merge=None):
         """`with window.changed("..."):` remembers a command for Undo."""
-        return PlotChange(self, label)
+        return PlotChange(self, label, merge)
+
+    def recorded(self, label, function, merge=None):
+        """`function` - what a property window applies - as a step that
+        Undo takes back.  The windows apply every change at once; with a
+        `merge` key the changes made one right after the other (a number
+        being typed) are one step and not one for every key."""
+        def run(*args, **kwargs):
+            with self.changed(label, merge=merge):
+                return function(*args, **kwargs)
+        return run
 
     def claim_key(self, kind, wanted=None):
         """The name a new object gets.
@@ -30656,6 +30862,11 @@ class PlotWindow(AfterGuard, tk.Toplevel):
 
     def object_z(self, kind, key):
         """Where one object stands in the stack now, or None."""
+        if kind == "text":
+            # the title, while there is one to see
+            if key != "title" or not self.text_shown("title"):
+                return None
+            return self.title_height()
         if kind == "axis":
             which = self.axis_key(key)
             if which is None or not self.axis_drawn(which):
@@ -30680,6 +30891,12 @@ class PlotWindow(AfterGuard, tk.Toplevel):
 
     def set_object_z(self, kind, key, z):
         """Put one object at height `z` and remember it there."""
+        if kind == "text":
+            if key != "title":
+                return False
+            self.title_z = float(z)
+            self.ax.title.set_zorder(float(z))
+            return True
         if kind == "series":
             return self.set_series_zorder(key, z)
         if kind == "axis":
@@ -30824,6 +31041,7 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         entries = []
         for rank, kind in enumerate(STACK_KINDS):
             keys = (list(self.series) if kind == "series"
+                    else ["title"] if kind == "text"
                     else list(self.stack_store(kind) or {}))
             for order, key in enumerate(keys):
                 z = self.object_z(kind, key)
@@ -30958,6 +31176,8 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         name = self.series_at(self._mouse_event(x, y))
         if name is not None:
             candidates.append(("series", name))
+        if self.text_at(x, y) == "title":
+            candidates.append(("text", "title"))
         side = self.frame_side_at(x, y)
         if side is not None and self.axis_key(side) is not None:
             candidates.append(("axis", self.axis_key(side)))
@@ -31304,6 +31524,8 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         if kind is None:
             self.flash("Select an object first, or use the right button on it")
             return False
+        if kind == "text" and key != "title":
+            kind = "axis"                # an axis label goes with its axis
         return self.move_in_stack(kind, key, step)
 
     def front_selection(self, _event=None):
@@ -32719,9 +32941,12 @@ class PlotWindow(AfterGuard, tk.Toplevel):
             self.refresh_shape(key)
             self.draw()
 
+        apply = self.recorded("the drawing", apply, merge=f"shape-{key}")
+        fit = self.recorded("the drawing",
+                            lambda: self.fit_picture_ratio(key))
         return self._show_dialog(f"shape-{key}", lambda: ShapeDialog(
             self, state, apply, on_delete=lambda: self.remove_shape(key),
-            on_fit=lambda: self.fit_picture_ratio(key),
+            on_fit=fit,
             on_close=lambda _d: self._dialogs.pop(f"shape-{key}", None),
             source=lambda: self.shape_state.get(key)))
 
@@ -32903,6 +33128,7 @@ class PlotWindow(AfterGuard, tk.Toplevel):
             self.refresh_note(key)
             self.draw()
 
+        apply = self.recorded("the text box", apply, merge=f"note-{key}")
         return self._show_dialog(f"note-{key}", lambda: TextBoxDialog(
             self, "Text box", state["text"], state, apply, rotation=True,
             multiline=True,
@@ -33592,9 +33818,8 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         if (self._shape_drag or {}).get("mode") == "bar-move" \
                 and not self._shape_drag.get("moved"):
             dragged = False                    # the bar was only clicked
-        if (self._text_drag or {}).get("bar") is not None \
-                and self._text_drag.get("moved"):
-            dragged = True                     # the label of a bar was moved
+        if (self._text_drag or {}).get("moved"):
+            dragged = True      # the title, a label, a text box was moved
         self._plot_drag = None
         self._finish_drag(event)
         self._open_pending_rename()
@@ -35185,7 +35410,9 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         self._dialogs[key] = dialog
         return dialog
 
-    def open_series_dialog(self, line):
+    def open_series_dialog(self, line, build_only=False):
+        """The Curve properties window of one curve.  `build_only` gives the
+        function that makes it instead of opening it (`refresh_curve_windows`)."""
         column = getattr(line, "aplot_series", None)
         state = self.legend_state.get(column) or {}
 
@@ -35299,7 +35526,7 @@ class PlotWindow(AfterGuard, tk.Toplevel):
                 self.refresh_series_visuals(column)
 
         cols = list(self.df.columns)
-        return self._show_dialog(id(line), lambda: SeriesStyleDialog(
+        factory = (lambda: SeriesStyleDialog(
             self, line,
             on_change=lambda: (self.refresh_series_visuals(column), self.refresh_legend(), self.draw()),
             on_close=lambda _d: self._dialogs.pop(id(line), None),
@@ -35327,7 +35554,12 @@ class PlotWindow(AfterGuard, tk.Toplevel):
             error_cfg=self.error_cfg.get(column),
             on_error_cfg=set_error_cfg,
             available_columns=cols,
-            on_curve=self.switch_series_dialog))
+            on_curve=self.switch_series_dialog,
+            record=lambda: self.changed(f"the curve '{column}'",
+                                        merge=f"curve-{column}")))
+        if build_only:
+            return factory
+        return self._show_dialog(id(line), factory)
 
     def curve_choices(self):
         """Every curve of the diagram as the curve window lists it: its
@@ -35380,6 +35612,46 @@ class PlotWindow(AfterGuard, tk.Toplevel):
             new.place_at = spot
         return new
 
+    def refresh_curve_windows(self):
+        """Undo or Redo changed the diagram: an open Curve properties window
+        shows the settings the curve has now.
+
+        The window follows only some of the diagram by itself (`mirror`);
+        with the old settings of a colour surface, say, still in its fields
+        its next change would send them back and quietly take the Undo
+        back.  So a window of the curve as it is now is made unseen, and
+        what its fields hold is copied into the open one, which stays
+        where it is, as it is."""
+        refreshed = []
+        for dialog in list(self._dialogs.values()):
+            if not isinstance(dialog, SeriesStyleDialog):
+                continue
+            try:
+                if not dialog.winfo_exists():
+                    continue
+            except tk.TclError:
+                continue
+            line = self.series.get(dialog.column)
+            if line is None:
+                continue
+            fresh = None
+            dialog._loading = True        # what is copied sends nothing back
+            try:
+                dialog._cancel_label_job()
+                fresh = self.open_series_dialog(line, build_only=True)()
+                dialog.take_fields(fresh)
+                refreshed.append(dialog)
+            except (tk.TclError, AttributeError, KeyError, ValueError):
+                pass
+            finally:
+                if fresh is not None:
+                    try:
+                        fresh.destroy()
+                    except tk.TclError:
+                        pass
+                dialog._loading = False
+        return refreshed
+
     def open_axes_dialog(self, which="x"):
         existing = self._dialogs.get("axes")
         if existing is not None and existing.winfo_exists() \
@@ -35423,6 +35695,7 @@ class PlotWindow(AfterGuard, tk.Toplevel):
             self.refresh_window_title()
             self.draw()
 
+        apply = self.recorded("the title", apply, merge="title-text")
         return self._show_dialog("title-text", lambda: TextStyleDialog(
             self, "Plot title", self.ax.get_title(), self.fonts["title"], apply,
             color=safe_hex(self.fonts["title_color"], "#000000"),
@@ -35459,6 +35732,7 @@ class PlotWindow(AfterGuard, tk.Toplevel):
                 cfg["label_pad"] = distance
             self.apply_axis(which, cfg)
 
+        apply = self.recorded("the axis label", apply, merge=f"label-{which}")
         return self._show_dialog(f"label-{which}", lambda: TextStyleDialog(
             self, f"{axis_name(which, self.ax3d is not None)} label",
             self.axis_label(which),
@@ -35498,6 +35772,7 @@ class PlotWindow(AfterGuard, tk.Toplevel):
             self.refresh_legend()
             self.draw()
 
+        apply = self.recorded("the legend", apply, merge=f"legend-{column}")
         return self._show_dialog(f"legend-{column}", lambda: TextBoxDialog(
             self, f"Legend of '{column}'", line.get_label(), state, apply,
             hint="An empty text hides this legend box.",
@@ -35563,7 +35838,7 @@ It also answers a few questions on the command line:
 
 ## Version
 
-This is **APlot 1.13.0 (2026-12-17)**.  The number is written in one place
+This is **APlot 1.13.1 (2026-12-18)**.  The number is written in one place
 only, `APP_VERSION` near the top of `aplot.py` (with `APP_VERSION_DATE`
 beside it); the About window, `python3 aplot.py --version`, APlot.app on a
 Mac and every saved `.aplt` file (`application_version` in
@@ -35761,9 +36036,9 @@ Installing them:
   (once) - or in Terminal `xattr -dr com.apple.quarantine
   /Applications/APlot.app`.  "Read me first.txt" in the disk image says
   this, and the Quick Look extensions are in it as an optional `.zip`.
-* **.deb**: `sudo apt install ./aplot_1.13.0_amd64.deb` (a double click
+* **.deb**: `sudo apt install ./aplot_1.13.1_amd64.deb` (a double click
   opens it in the software installer too).  **.rpm**: `sudo dnf install
-  ./aplot-1.13.0-1.x86_64.rpm` (openSUSE: `sudo zypper install
+  ./aplot-1.13.1-1.x86_64.rpm` (openSUSE: `sudo zypper install
   --allow-unsigned-rpm ...`).  APlot is then in the applications menu,
   `aplot` starts it in a terminal, and the graph files have their icon and
   picture; it lives in `/usr/lib/aplot`, and even the thumbnailer runs on
@@ -35827,8 +36102,8 @@ updated with the newest `aplot.py` of the `main` branch, as always.
   the `.rpm` on Fedora and the `.msi` on Windows and tests each, and only
   then publishes the release with every package at once:
 
-        git tag -a v1.13.0 -m "APlot 1.13.0"
-        git push origin v1.13.0
+        git tag -a v1.13.1 -m "APlot 1.13.1"
+        git push origin v1.13.1
 
   (`Actions > Packages > Run workflow` builds and tests everything without
   a release; the packages are then downloads of that run.)  The releases
@@ -36278,7 +36553,10 @@ question is switched off on its own (switching off the one for columns
 leaves the one for rows), and `Settings > Questions` switches them on
 again.  Deleting a whole sheet (a tab) always asks, because `Undo` cannot
 bring a sheet back, and so does deleting a diagram (`Plot > Delete this
-diagram...`).
+diagram...`).  The diagrams drawn from that sheet alone - closed ones
+included - have nothing left to draw: the question names them, and they
+are deleted with the sheet.  (A sheet glued to others with `Plot with
+previous tab` keeps its diagrams: they still draw the other sheets.)
 
 Clearing, copying and pasting cells are done with the keys (`Delete`,
 `Ctrl/Cmd+C`, `Ctrl/Cmd+V`, `Ctrl/Cmd+X`) or with the `Edit` menu, which
@@ -36536,13 +36814,18 @@ anticlockwise and a clockwise round arrow, `Cmd/Ctrl+Z` and
 `Shift+Cmd/Ctrl+Z`: the steps of the whole program, as in the `Edit` menu,
 grey while there is nothing to take back or to do again), then the tools
 that put something on the diagram - the `T` of the text tool, the drawing
-tool, the arrow tool and the picture button - and the layout tools,
-`Align ▾` and the padlock of `Lock`; each group stands apart from the next
+tool, the arrow tool and the picture button - then **`Bring to front`**
+and **`Send to back`** (two overlapping squares, the blue one on top or
+underneath: the selected object in front of all the others or behind
+them, as in the menu of a right click), and the layout tools, `Align ▾`
+and the padlock of `Lock`; each group stands apart from the next
 by a thin line, and the `?` of the keyboard shortcuts sits in the right
 corner.  The buttons are the same **chips** as the ones of the second row
-(`B`, `I`, `U`...): a light plate with a thin grey edge and a 16-pixel icon
-(`Export image` has a wider one), light blue under the pointer, and pressed
-in, deeper blue, while the tool is on and waiting for the diagram.  The
+(`B`, `I`, `U`...), in the colours of the buttons of the property windows:
+a light plate with a thin grey edge - or, in dark mode, the dark grey of
+those buttons with light writing and icons - and a 16-pixel icon
+(`Export image` has a wider one), blue under the pointer, and pressed in,
+deeper blue, while the tool is on and waiting for the diagram.  The
 zoom to a region, the pan and the views - the previous, the next and the
 original one - are in the **`Zoom` menu of a right click on the paper**
 (see `Resizing the graph on the page`); the rectangle of the zoom is drawn
@@ -37641,8 +37924,9 @@ many pixels as it needs, and gets a larger copy or the whole picture.
 ### Which object is in front
 
 Everything drawn inside the plot area stands in one **stack**: the curves,
-the drawings, the pictures, the arrows, the text boxes **and the three
-axes** together.  What is higher in the stack is painted over what is
+the drawings, the pictures, the arrows, the text boxes, **the three
+axes and the title** together.  The title starts at the very back, so
+anything laid over it covers it; `Bring to front` lifts it out again.  What is higher in the stack is painted over what is
 lower, and every one of them can be moved up and down in it - so a picture
 can be pushed **behind** the curves as a background, one curve can be
 brought out **in front of** another one, and a drawing can be laid over the
@@ -37651,14 +37935,15 @@ frame or sent back under it.
 * A **right click** on any of them (`Ctrl`+click on a Mac, or the right
   button of the mouse) opens a small menu.  Its first line names what was
   found under the pointer - `Curve`, `Drawing`, `Picture`, `Arrow`,
-  `Text box`, `Bottom X axis` and the other axis names, or `The paper of
-  the diagram` when the pointer was on the empty paper.
+  `Text box`, `Title`, `Bottom X axis` and the other axis names, or `The
+  paper of the diagram` when the pointer was on the empty paper.
 * Four commands move it: **Bring to front** and **Send to back** take it
   the whole way in one click, while **Bring forward** and **Send backward**
   lift it past exactly **one** neighbour - clicking the same line again and
   again walks it through the stack, and the toolbar says at every step what
   it has just passed.  All four are in the **Plot** menu as well, for
-  whatever is selected.
+  whatever is selected, and the first two are buttons of the toolbar
+  (after `Picture`).  An axis label moves with its axis.
 * **Copy** and **Cut** put a text box, a drawing, a picture or an arrow
   aside - `Cut` takes it out of the diagram as well.  A **curve** belongs
   to the spreadsheet, so those two lines are greyed out over a curve; it
@@ -37886,7 +38171,11 @@ everything that can carry the graph, and the graph is kept inside the
 **page**, so it cannot be pushed off it.
 
 The whole drag is **one step**: `Edit > Undo` (`Ctrl/Cmd+Z`) puts the graph
-back where it was.  The arrow keys still move it by single pixels while an
+back where it was.  So is every drag of a title, an axis label or a text
+box, and every change made in a property window of the diagram (`Curve
+properties`, a text, a label, a legend box, a drawing, an arrow); changes
+made one right after the other in the same window - the keys of a number
+being typed - are one step together.  The arrow keys still move it by single pixels while an
 axis is selected, and `Frame and origin` still takes the same two distances
 as numbers.
 
@@ -39971,6 +40260,7 @@ The numbers follow Semantic Versioning, `MAJOR.MINOR.PATCH` - see
 
 | Version | Date | What changed |
 | --- | --- | --- |
+| 1.13.1 | 2026-12-18 | **Bring to front and Send to back in the toolbar**: two new buttons of the first toolbar row of a diagram, after `Picture` and between two thin lines, put the selected object in front of all the others or behind them - the same as `Bring to front` and `Send to back` of the menu of a right click.  **The title can be covered**: the title is a member of the stack of objects like the curves, the drawings, the arrows and the text boxes.  It starts behind everything, so a drawing, a picture, an arrow or a text box laid over it covers it - before, it looked in front while it was being dragged and went behind the title the moment it was let go, because matplotlib drew the title above every object.  A right click on the title (or the new buttons, with the title selected) moves it in the stack; its place is saved in the `.aplt` file and written into the exported matplotlib program, and a graph saved before opens with its title at the back.  **Undo and Redo, step by step**: a change made in a property window of a diagram - `Curve properties` (a colour scale, say), the title, an axis label, a legend box, a text box, a drawing, an arrow, the colour bar label - is a step of its own, and so is a title, an axis label or a text box dragged with the pointer.  Before, none of them was a step: Undo after a colour scale was chosen and the title dragged went back to an older step and took the colour scale with it, and Redo did not bring it back.  Changes made one right after the other in the same window (the keys of a number being typed) are one step together, and an open `Curve properties` window shows what Undo or Redo put back, so its next change does not send the old settings again.  **Deleting a sheet deletes its diagrams**: the diagrams drawn from that sheet alone - closed ones too - have nothing left to draw, so the question of `Delete tab` names them and they go with the sheet; before, they stayed in the `Window` menu, now drawing another sheet, and opened empty.  A sheet glued to others with `Plot with previous tab` keeps its diagrams.  **The buttons of a diagram window in dark mode**: the chips of its two toolbar rows take the dark grey of the buttons of the property windows, with light writing and icons, instead of light plates on a dark window.  A thin line also stands between the tools that put something on the diagram (`Picture`) and the layout tools (`Align`, `Lock`). |
 | 1.13.0 | 2026-12-17 | **Grouped bar chart**: a new plot style, `Grouped Bar Chart` (`grouped_bar` in a program), puts the bars of its columns side by side at each X - one equal place for each column, in the order of the legend.  The columns on the left and on the right Y axis make **one group**, because they stand at the same X values; the group closes up when a column leaves it (unticked, deleted or given another style) and takes the step of the X values of all its columns (with a first column of names, one group per name).  A grouped bar chart has **one width**, that of the whole group: `Group width` in `Curve properties` changes it for every grouped column.  The exported matplotlib program puts the bars in the same places.  **Bar colours from a program**: `d.curve(column, color=...)` colours the bars of a bar chart and of a histogram as well - before, only the hidden curve took the colour and the bars kept that of the palette - and the new `bar={...}` sets the bar settings (`width`, `color`, `alpha`, `edgecolor`, `edgewidth`, `hatch`).  **Fix**: the exported matplotlib program gave a bar its width in units of X, while the diagram takes it as a share of the step between the X values; with X values 10 apart the bars of the program were ten times too narrow.  They now have the width of the diagram.  **The diagram window, tidied up**: the first toolbar row is `Export image` (a new icon - a graph and an arrow to a page marked PNG and PDF; `Cmd/Ctrl+E`) | **`Undo` and `Redo`** (an anticlockwise and a clockwise round arrow, `Cmd/Ctrl+Z` and `Shift+Cmd/Ctrl+Z`, grey while there is nothing to take back or to do again) | the text, drawing, arrow and picture tools with `Align` and `Lock`, which came up from the second row - and `?` in the right corner.  The **magnifier is gone**: it stayed on after zooming, so the next click somewhere else zoomed again and spoiled the view.  Its place is `Zoom to the selected region` in the `Zoom` menu of a right click on the paper, which is good for **one** rectangle: the zoom goes off when the button is let go (a click that drew none ends it too), after 30 seconds without a rectangle, or with `Esc`.  **The status line** has the messages on the left - where the pointer is, what was copied, what a tool waits for; they were in the top right corner - and the zoom slider in the right corner; the hints it showed are gone. |
 | 1.12.4 | 2026-12-17 | **Closed diagrams stay in the graph**: closing a diagram window only puts the diagram away - it is still part of the graph, is saved with it (marked closed in the file) and keeps following the sheets.  Before, closing a diagram took it out of the graph, and the next `Save` wrote the file without it, even after `Save` had been chosen when it was closed.  **The `Window` menu lists every diagram**: the ones on the screen, then the closed ones under `Closed diagrams` - choosing one opens it again where and as it was, `Open All Closed Diagrams` brings back all of them, and a diagram keeps its number while it is closed.  A graph opens with the diagrams that were on the screen when it was saved.  **`Plot > Delete this diagram...`** takes a diagram out of the graph, after asking.  Closing a diagram no longer asks about saving, so the question of 1.12.2 and its line in `Settings > Questions` are gone.  **The first toolbar row of a diagram window** is `Save` | `Zoom` | the text, drawing, arrow and picture tools, as the same chips as the second row (16-pixel icons, pressed in while on); matplotlib's `Home`, `Back`, `Forward`, `Pan` and `Subplots` buttons are gone - the views and `Pan` are in the new **`Zoom` menu of a right click on the paper** (`Zoom to rectangle`, `Pan`, `Previous view`, `Next view`, `Original view`), and `Esc` switches the zoom and the pan off.  **The zoom rectangle is light grey**: it was a white dashed line, which a white page hid.  **The tests never wait**: the zoom slider test no longer opens a real menu (on a Mac it stood open until a zoom was chosen), and `tests/runall.sh` names each test before running it and stops one that runs longer than ten minutes (`TIMED OUT`, `TEST_TIMEOUT` sets the limit). |
 | 1.12.3 | 2026-12-16 | **About APlot names the website and the citation**: `Help > About APlot` shows the website, <https://varallyay.github.io/aplot.html>, as a link that opens in the browser, and how to cite APlot - Z. Várallyay, “APlot – Data Visualizer,” Zenodo, 2026, doi: 10.5281/zenodo.24778936 - with a `Copy citation` button; the developer line no longer carries a date and a place.  The window is APlot's own on macOS as well now, because the message box of the system cannot hold a link.  **The tests are in the repository**: the `tests` folder beside `aplot.py` takes the place of `aplot-tests.zip`, with a new test of the About window, and `tests/runall.sh` runs on a Mac too (without `xvfb-run` the tests open on the desktop).  The README gives the citation, and its new section `Tests` says how to run them. |
@@ -40527,6 +40817,22 @@ class App:
         menu.add_command(label="Delete tab", command=lambda: self.delete_tab(idx))
         menu.tk_popup(event.x_root, event.y_root)
 
+    def diagrams_of_tab(self, index):
+        """The diagrams (shown or closed) that draw the sheet at `index`
+        and nothing else: deleting that sheet leaves them without data.
+
+        A sheet glued to others (`Plot with previous tab`) is not alone:
+        the diagrams of its group still have the other sheets."""
+        index = int(index)
+        if self.tab_ticked(index) or self.tab_ticked(index + 1):
+            return []
+        found = []
+        for window in self.open_windows():
+            where = getattr(window, "source_tab", None)
+            if where is not None and int(where) == index:
+                found.append(window)
+        return found
+
     def tab_group_end(self, index):
         """The last sheet of the run glued (`Plot with previous tab`) after
         the sheet at `index` - `index` itself when nothing is glued to it."""
@@ -40892,7 +41198,28 @@ class App:
             return
             
         current_name = self.notebook.tab(idx, "text")
-        if messagebox.askyesno("Delete Tab", f"Delete tab '{current_name}' with its data?", parent=self.root):
+        # the diagrams drawn from this sheet alone have nothing left to
+        # draw without it: they go with it (closed ones too, which would
+        # else stay in the Window menu and open empty)
+        orphans = self.diagrams_of_tab(idx)
+        question = f"Delete tab '{current_name}' with its data?"
+        if orphans:
+            names = []
+            for window in orphans:
+                try:
+                    names.append(window.window_label())
+                except (AttributeError, tk.TclError):
+                    names.append("A diagram")
+            listed = "\n".join(f"  \u2022 {name}" for name in names[:8])
+            if len(names) > 8:
+                listed += f"\n  \u2022 ... and {len(names) - 8} more"
+            question += ("\n\nThe diagram drawn from it is deleted too:"
+                         if len(orphans) == 1 else
+                         f"\n\nThe {len(orphans)} diagrams drawn from it "
+                         "are deleted too:") + f"\n{listed}"
+        if messagebox.askyesno("Delete Tab", question, parent=self.root):
+            for window in orphans:
+                self.delete_diagram(window, ask=False)
             # the sheets glued to this one stay together, as a group of
             # their own: they are not handed over to the sheet before it
             if not self.tab_ticked(idx) and self.tab_ticked(idx + 1):
@@ -43368,6 +43695,7 @@ class App:
         for window in self.open_windows():
             if id(window) == snapshot.get("window"):
                 window.apply_state(snapshot.get("state") or {}, place=False)
+                window.refresh_curve_windows()
                 return True
         return False
 
@@ -43415,7 +43743,7 @@ class App:
         self.refresh_edit_menus()
         return True
 
-    def record_plot(self, window, label, before):
+    def record_plot(self, window, label, before, merge=None):
         """Remember what one command did to a diagram."""
         if window is None or self.undo.busy():
             return False
@@ -43423,7 +43751,7 @@ class App:
         if before is None or after is None or before == after:
             return False
         self.undo.push(UndoStep(label, before, after,
-                                self.apply_plot_document))
+                                self.apply_plot_document, merge=merge))
         self.refresh_edit_menus()
         self._mark_dirty(True)
         return True

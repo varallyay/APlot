@@ -178,9 +178,14 @@ settle(10)               # (1.10.1) the label is drawn when the typing pauses
 assert plot.surface_cfg["y"]["bar_label"] == "Field [V/m]"
 assert near(plot.color_bar_box("y"), placed), plot.color_bar_box("y")
 assert plot.bar_label_artist("y").get_text() == "Field [V/m]"
-# Undo takes the drag back, Redo does it again
+# Undo takes the label back (a change of the curve window is a step of its
+# own), then the drag; Redo does them again
 dialog.close()
 settle(2)
+app.undo_step()
+settle(4)
+assert not plot.surface_cfg["y"].get("bar_label")
+assert near(plot.color_bar_box("y"), placed), plot.color_bar_box("y")
 app.undo_step()
 settle(4)
 assert near(plot.color_bar_box("y"), aplot.BAR_BOX), plot.color_bar_box("y")
@@ -189,6 +194,10 @@ app.redo_step()
 settle(4)
 assert near(plot.color_bar_box("y"), placed)
 assert near(bar_middle(plot), (here[0] - 40, here[1]), 1.0)
+app.redo_step()
+settle(4)
+assert plot.surface_cfg["y"]["bar_label"] == "Field [V/m]"
+assert near(plot.color_bar_box("y"), placed)
 dialog = plot.open_series_dialog(plot.series["y"])
 settle(4)
 dialog.sf_bar_label_var.set("Field [V/m]")

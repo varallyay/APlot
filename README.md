@@ -43,7 +43,7 @@ It also answers a few questions on the command line:
 
 ## Version
 
-This is **APlot 1.13.0 (2026-12-17)**.  The number is written in one place
+This is **APlot 1.13.1 (2026-12-18)**.  The number is written in one place
 only, `APP_VERSION` near the top of `aplot.py` (with `APP_VERSION_DATE`
 beside it); the About window, `python3 aplot.py --version`, APlot.app on a
 Mac and every saved `.aplt` file (`application_version` in
@@ -241,9 +241,9 @@ Installing them:
   (once) - or in Terminal `xattr -dr com.apple.quarantine
   /Applications/APlot.app`.  "Read me first.txt" in the disk image says
   this, and the Quick Look extensions are in it as an optional `.zip`.
-* **.deb**: `sudo apt install ./aplot_1.13.0_amd64.deb` (a double click
+* **.deb**: `sudo apt install ./aplot_1.13.1_amd64.deb` (a double click
   opens it in the software installer too).  **.rpm**: `sudo dnf install
-  ./aplot-1.13.0-1.x86_64.rpm` (openSUSE: `sudo zypper install
+  ./aplot-1.13.1-1.x86_64.rpm` (openSUSE: `sudo zypper install
   --allow-unsigned-rpm ...`).  APlot is then in the applications menu,
   `aplot` starts it in a terminal, and the graph files have their icon and
   picture; it lives in `/usr/lib/aplot`, and even the thumbnailer runs on
@@ -307,8 +307,8 @@ updated with the newest `aplot.py` of the `main` branch, as always.
   the `.rpm` on Fedora and the `.msi` on Windows and tests each, and only
   then publishes the release with every package at once:
 
-        git tag -a v1.13.0 -m "APlot 1.13.0"
-        git push origin v1.13.0
+        git tag -a v1.13.1 -m "APlot 1.13.1"
+        git push origin v1.13.1
 
   (`Actions > Packages > Run workflow` builds and tests everything without
   a release; the packages are then downloads of that run.)  The releases
@@ -758,7 +758,10 @@ question is switched off on its own (switching off the one for columns
 leaves the one for rows), and `Settings > Questions` switches them on
 again.  Deleting a whole sheet (a tab) always asks, because `Undo` cannot
 bring a sheet back, and so does deleting a diagram (`Plot > Delete this
-diagram...`).
+diagram...`).  The diagrams drawn from that sheet alone - closed ones
+included - have nothing left to draw: the question names them, and they
+are deleted with the sheet.  (A sheet glued to others with `Plot with
+previous tab` keeps its diagrams: they still draw the other sheets.)
 
 Clearing, copying and pasting cells are done with the keys (`Delete`,
 `Ctrl/Cmd+C`, `Ctrl/Cmd+V`, `Ctrl/Cmd+X`) or with the `Edit` menu, which
@@ -1016,13 +1019,18 @@ anticlockwise and a clockwise round arrow, `Cmd/Ctrl+Z` and
 `Shift+Cmd/Ctrl+Z`: the steps of the whole program, as in the `Edit` menu,
 grey while there is nothing to take back or to do again), then the tools
 that put something on the diagram - the `T` of the text tool, the drawing
-tool, the arrow tool and the picture button - and the layout tools,
-`Align ▾` and the padlock of `Lock`; each group stands apart from the next
+tool, the arrow tool and the picture button - then **`Bring to front`**
+and **`Send to back`** (two overlapping squares, the blue one on top or
+underneath: the selected object in front of all the others or behind
+them, as in the menu of a right click), and the layout tools, `Align ▾`
+and the padlock of `Lock`; each group stands apart from the next
 by a thin line, and the `?` of the keyboard shortcuts sits in the right
 corner.  The buttons are the same **chips** as the ones of the second row
-(`B`, `I`, `U`...): a light plate with a thin grey edge and a 16-pixel icon
-(`Export image` has a wider one), light blue under the pointer, and pressed
-in, deeper blue, while the tool is on and waiting for the diagram.  The
+(`B`, `I`, `U`...), in the colours of the buttons of the property windows:
+a light plate with a thin grey edge - or, in dark mode, the dark grey of
+those buttons with light writing and icons - and a 16-pixel icon
+(`Export image` has a wider one), blue under the pointer, and pressed in,
+deeper blue, while the tool is on and waiting for the diagram.  The
 zoom to a region, the pan and the views - the previous, the next and the
 original one - are in the **`Zoom` menu of a right click on the paper**
 (see `Resizing the graph on the page`); the rectangle of the zoom is drawn
@@ -2121,8 +2129,9 @@ many pixels as it needs, and gets a larger copy or the whole picture.
 ### Which object is in front
 
 Everything drawn inside the plot area stands in one **stack**: the curves,
-the drawings, the pictures, the arrows, the text boxes **and the three
-axes** together.  What is higher in the stack is painted over what is
+the drawings, the pictures, the arrows, the text boxes, **the three
+axes and the title** together.  The title starts at the very back, so
+anything laid over it covers it; `Bring to front` lifts it out again.  What is higher in the stack is painted over what is
 lower, and every one of them can be moved up and down in it - so a picture
 can be pushed **behind** the curves as a background, one curve can be
 brought out **in front of** another one, and a drawing can be laid over the
@@ -2131,14 +2140,15 @@ frame or sent back under it.
 * A **right click** on any of them (`Ctrl`+click on a Mac, or the right
   button of the mouse) opens a small menu.  Its first line names what was
   found under the pointer - `Curve`, `Drawing`, `Picture`, `Arrow`,
-  `Text box`, `Bottom X axis` and the other axis names, or `The paper of
-  the diagram` when the pointer was on the empty paper.
+  `Text box`, `Title`, `Bottom X axis` and the other axis names, or `The
+  paper of the diagram` when the pointer was on the empty paper.
 * Four commands move it: **Bring to front** and **Send to back** take it
   the whole way in one click, while **Bring forward** and **Send backward**
   lift it past exactly **one** neighbour - clicking the same line again and
   again walks it through the stack, and the toolbar says at every step what
   it has just passed.  All four are in the **Plot** menu as well, for
-  whatever is selected.
+  whatever is selected, and the first two are buttons of the toolbar
+  (after `Picture`).  An axis label moves with its axis.
 * **Copy** and **Cut** put a text box, a drawing, a picture or an arrow
   aside - `Cut` takes it out of the diagram as well.  A **curve** belongs
   to the spreadsheet, so those two lines are greyed out over a curve; it
@@ -2366,7 +2376,11 @@ everything that can carry the graph, and the graph is kept inside the
 **page**, so it cannot be pushed off it.
 
 The whole drag is **one step**: `Edit > Undo` (`Ctrl/Cmd+Z`) puts the graph
-back where it was.  The arrow keys still move it by single pixels while an
+back where it was.  So is every drag of a title, an axis label or a text
+box, and every change made in a property window of the diagram (`Curve
+properties`, a text, a label, a legend box, a drawing, an arrow); changes
+made one right after the other in the same window - the keys of a number
+being typed - are one step together.  The arrow keys still move it by single pixels while an
 axis is selected, and `Frame and origin` still takes the same two distances
 as numbers.
 
