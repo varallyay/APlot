@@ -129,7 +129,7 @@ BatchExportDialog        File > Batch export from template...
 
 Version
 -------
-1.13.2 (2026-12-23) - see `APP_VERSION` below and VERSION_HISTORY.md (the
+1.13.3 (2026-12-23) - see `APP_VERSION` below and VERSION_HISTORY.md (the
 same text as VERSION_HISTORY in this file).  Numbers follow Semantic Versioning: MAJOR.MINOR.PATCH.
 
 Developer
@@ -358,7 +358,7 @@ APP_WM_CLASS = "Aplot"
 # Each release also gets a line in VERSION_HISTORY (and VERSION_HISTORY.md), the
 # date below, the same number in the description at the top of this file -
 # and, with git, a tag: `git tag -a v1.0.0 -m "APlot 1.0.0"`.
-APP_VERSION = "1.13.2"
+APP_VERSION = "1.13.3"
 APP_VERSION_DATE = "2026-12-23"
 __version__ = APP_VERSION
 # The Quick Look extensions of a Mac (the APlotQuickLook folder) have their
@@ -6533,6 +6533,8 @@ class PlotSplitButton(ttk.Button):
     def _clicked(self, event):
         # The right 20 pixels are the dropdown zone
         if event.x > self.winfo_width() - 20:
+            if IconListPopup.dismissed_by(event):
+                return "break"       # this click closed the open list
             if self.on_menu:
                 self.on_menu(self)
             return "break"
@@ -7469,11 +7471,24 @@ class IconListPopup:
     on a line, `hint` - (title, columns, explanation, example rows) or
     None - is shown in a little window beside the list.  A click on a line
     closes the list and runs its command; a click anywhere else, `Esc`, or
-    the program losing the keyboard closes it without one.  `Up`, `Down`
-    and `Return` choose with the keys.
+    the keyboard going to another window or program closes it without one.
+    `Up`, `Down` and `Return` choose with the keys.
+
+    The list holds no grab: a grab of a Mac swallows the clicks in the
+    other windows of the program, so a graph window could not be clicked
+    (nor right clicked) while the list was open.  Instead every widget of
+    the program gets the tag `WATCH_TAG` in front of its own ones while the
+    list is open: a press of a button anywhere outside the list closes it
+    and still does its own work - before any binding of the widget could
+    stop it with "break".
     """
 
     current = None                 # the one list that is open
+    WATCH_TAG = "APlotIconListWatch"
+    # (widget path, event time) of the click that last closed a list from
+    # outside: the button that opens the list does not open it again
+    # with the same click
+    dismissed = None
 
     def __init__(self, master, entries, where, delay=TOOLTIP_DELAY):
         if IconListPopup.current is not None:
@@ -7490,6 +7505,9 @@ class IconListPopup:
         self._focus_job = None
         self._pointer_job = None
         self._pointer_seen = None
+        self._watch_job = None
+        self._watched = []             # widgets that carry WATCH_TAG
+        self._watch_command = None     # the Tcl command of that binding
         self._pressed = False
         self._closed = False
         colors = ICON_LIST_COLORS["dark" if dark_appearance(master)
@@ -7558,14 +7576,92 @@ class IconListPopup:
             pass
         try:
             window.focus_force()
-            # a click elsewhere in the program closes it; on a Mac the
-            # frameless window cannot take the keyboard, so the program
-            # losing it closes the list as well
-            window.grab_set()
         except tk.TclError:
             pass
+        # a click elsewhere in the program closes it (watched from the
+        # next idle moment, so the click that opened it does not count),
+        # and so does the keyboard going to another window or program
+        try:
+            self._watch_job = window.after_idle(self._watch_clicks)
+        except tk.TclError:
+            self._watch_job = None
         self._watch_focus()
         self._watch_pointer()
+
+    # -- clicks elsewhere --------------------------------------------------
+    def _watch_clicks(self):
+        """Put WATCH_TAG in front of the tags of every widget of the
+        program but the list and its hint."""
+        self._watch_job = None
+        if self._closed:
+            return
+        tag = IconListPopup.WATCH_TAG
+        try:
+            root = self.master._root()
+            self._watch_command = root.bind_class(
+                tag, "<ButtonPress>", self._press_elsewhere)
+        except tk.TclError:
+            return
+        stack = [root]
+        while stack:
+            widget = stack.pop()
+            if widget is self.window:
+                continue
+            try:
+                tags = widget.bindtags()
+                if tag not in tags:
+                    widget.bindtags((tag,) + tuple(tags))
+                    self._watched.append(widget)
+                stack.extend(widget.winfo_children())
+            except tk.TclError:
+                pass
+
+    def _unwatch_clicks(self):
+        tag = IconListPopup.WATCH_TAG
+        watched, self._watched = self._watched, []
+        for widget in watched:
+            try:
+                tags = widget.bindtags()
+                if tag in tags:
+                    widget.bindtags(tuple(one for one in tags if one != tag))
+            except tk.TclError:
+                pass                      # gone in the meantime
+        command, self._watch_command = self._watch_command, None
+        if command is None:
+            return
+        try:
+            root = self.master._root()
+            root.unbind_class(tag, "<ButtonPress>")
+            # this may run inside that very binding: its command goes later
+            root.after_idle(lambda: root.deletecommand(command))
+        except tk.TclError:
+            pass
+
+    def _press_elsewhere(self, event):
+        """A press of a button outside the list: closed, and the click
+        goes on to do its own work (a right click opens its menu)."""
+        if self._closed:
+            return None
+        marker = (str(event.widget), getattr(event, "time", None))
+        IconListPopup.dismissed = marker
+        try:            # only for this click: gone at the next idle moment
+            self.master.after_idle(IconListPopup._forget_dismissed, marker)
+        except tk.TclError:
+            pass
+        self.close()
+        return None
+
+    @staticmethod
+    def _forget_dismissed(marker):
+        if IconListPopup.dismissed == marker:
+            IconListPopup.dismissed = None
+
+    @staticmethod
+    def dismissed_by(event):
+        """Whether this click has just closed a list (from outside)."""
+        return IconListPopup.dismissed is not None and \
+            IconListPopup.dismissed == (str(event.widget),
+                                        getattr(event, "time", None))
 
     # -- the pointer -------------------------------------------------------
     def row_at(self, x_root, y_root):
@@ -7770,17 +7866,25 @@ class IconListPopup:
         return True
 
     def _watch_focus(self):
-        """Close the list once another program has the keyboard.  (Looked
-        at now and then: a <FocusOut> binding of the main window could not
-        be taken away again without taking its own ones with it.)"""
+        """Close the list once another program or another window of this
+        one (a graph window, say) has the keyboard.  (Looked at now and
+        then: a <FocusOut> binding of the main window could not be taken
+        away again without taking its own ones with it.)"""
         self._focus_job = None
         if self._closed:
             return
         try:
-            if self.master.focus_get() is None:     # another program
+            focus = self.master.focus_get()
+            if focus is None:                        # another program
                 self.close()
                 return
-        except (tk.TclError, KeyError):
+            # the list itself, or the window it was opened from (the
+            # keyboard stays there until the list takes it)
+            if focus.winfo_toplevel() not in (self.window,
+                                              self.master.winfo_toplevel()):
+                self.close()
+                return
+        except (tk.TclError, KeyError, AttributeError):
             pass                     # a window Tk cannot name: no answer
         try:
             self._focus_job = self.window.after(200, self._watch_focus)
@@ -7790,6 +7894,7 @@ class IconListPopup:
     def _destroyed(self, event):
         if event.widget is self.window:
             self._closed = True
+            self._unwatch_clicks()
             if IconListPopup.current is self:
                 IconListPopup.current = None
 
@@ -7798,17 +7903,14 @@ class IconListPopup:
             return
         self._closed = True
         self.hide_hint()
-        for job in (self._focus_job, self._pointer_job):
+        for job in (self._focus_job, self._pointer_job, self._watch_job):
             if job is not None:
                 try:
                     self.window.after_cancel(job)
                 except (tk.TclError, ValueError):
                     pass
-        self._focus_job = self._pointer_job = None
-        try:
-            self.window.grab_release()
-        except tk.TclError:
-            pass
+        self._focus_job = self._pointer_job = self._watch_job = None
+        self._unwatch_clicks()
         try:
             self.window.destroy()
         except tk.TclError:
@@ -36467,7 +36569,7 @@ It also answers a few questions on the command line:
 
 ## Version
 
-This is **APlot 1.13.2 (2026-12-23)**.  The number is written in one place
+This is **APlot 1.13.3 (2026-12-23)**.  The number is written in one place
 only, `APP_VERSION` near the top of `aplot.py` (with `APP_VERSION_DATE`
 beside it); the About window, `python3 aplot.py --version`, APlot.app on a
 Mac and every saved `.aplt` file (`application_version` in
@@ -36665,9 +36767,9 @@ Installing them:
   (once) - or in Terminal `xattr -dr com.apple.quarantine
   /Applications/APlot.app`.  "Read me first.txt" in the disk image says
   this, and the Quick Look extensions are in it as an optional `.zip`.
-* **.deb**: `sudo apt install ./aplot_1.13.2_amd64.deb` (a double click
+* **.deb**: `sudo apt install ./aplot_1.13.3_amd64.deb` (a double click
   opens it in the software installer too).  **.rpm**: `sudo dnf install
-  ./aplot-1.13.2-1.x86_64.rpm` (openSUSE: `sudo zypper install
+  ./aplot-1.13.3-1.x86_64.rpm` (openSUSE: `sudo zypper install
   --allow-unsigned-rpm ...`).  APlot is then in the applications menu,
   `aplot` starts it in a terminal, and the graph files have their icon and
   picture; it lives in `/usr/lib/aplot`, and even the thumbnailer runs on
@@ -36731,8 +36833,8 @@ updated with the newest `aplot.py` of the `main` branch, as always.
   the `.rpm` on Fedora and the `.msi` on Windows and tests each, and only
   then publishes the release with every package at once:
 
-        git tag -a v1.13.2 -m "APlot 1.13.2"
-        git push origin v1.13.2
+        git tag -a v1.13.3 -m "APlot 1.13.3"
+        git push origin v1.13.3
 
   (`Actions > Packages > Run workflow` builds and tests everything without
   a release; the packages are then downloads of that run.)  The releases
@@ -40897,6 +40999,7 @@ The numbers follow Semantic Versioning, `MAJOR.MINOR.PATCH` - see
 
 | Version | Date | What changed |
 | --- | --- | --- |
+| 1.13.3 | 2026-12-23 | **The list of the `Plot` button closes with a click elsewhere**: a click in a graph window or anywhere else in the main window closes the open list and does its own work at once - a right click on a graph opens its menu.  Before, on a Mac, the list held on to the pointer: the clicks of the other windows were lost and only `Esc` closed it.  The list also closes when another window of APlot takes the keyboard, and a second click on the arrow of the `Plot` button closes it instead of opening it again. |
 | 1.13.2 | 2026-12-23 | **The columns of every plot style**: resting the pointer on a style in the list of the `Plot` button shows beside the list what the table has to look like for it - the columns it reads (`x | y1 | y2 | ...`, `x | mean1 | sd1 | ...`, `x | y | z`, names and values for a pie), what they mean and a small example table.  The list is drawn by the program now (a menu of the system cannot show a hint), with the same pictures and names; `Up`, `Down` and `Return` choose with the keys, `Esc` or a click elsewhere closes it.  **Zoom to the selected region works at once**: chosen from the menu of a right click, it went off again before a rectangle could be drawn, because the button of that right click (the left one, with `Ctrl`+click on a Mac) was let go after the menu had closed and counted as the end of the rectangle.  Only a release after a press made during the zoom ends it now, and while the zoom or the pan is on, a press on a curve, a drawing or a text no longer grabs it.  **Zoom, pan and the views of a surface in space**: the zoom to a region, `Original view`, `Previous view`, `Next view` and the pan show on a 3D surface or wireframe at once - before, they showed only after one more click on the paper, and the pan did not seem to work at all.  **Bring forward and Send backward go past what overlaps**: one click takes the object past the next object that overlaps it on the page, and past the curves, axes and objects before that one which it does not touch; before, it went past one neighbour per click, so a title sent backward needed a dozen clicks before it went behind the drawing laid over it.  With nothing overlapping in that direction it goes the whole way.  **The status line keeps a new message**: a message no longer disappears early when an older message's time runs out.  **No warnings at the start** with pandas 3 (`future.infer_string`) and matplotlib 3.11 (`nonsingular`). |
 | 1.13.1 | 2026-12-18 | **Bring to front and Send to back in the toolbar**: two new buttons of the first toolbar row of a diagram, after `Picture` and between two thin lines, put the selected object in front of all the others or behind them - the same as `Bring to front` and `Send to back` of the menu of a right click.  **The title can be covered**: the title is a member of the stack of objects like the curves, the drawings, the arrows and the text boxes.  It starts behind everything, so a drawing, a picture, an arrow or a text box laid over it covers it - before, it looked in front while it was being dragged and went behind the title the moment it was let go, because matplotlib drew the title above every object.  A right click on the title (or the new buttons, with the title selected) moves it in the stack; its place is saved in the `.aplt` file and written into the exported matplotlib program, and a graph saved before opens with its title at the back.  **Undo and Redo, step by step**: a change made in a property window of a diagram - `Curve properties` (a colour scale, say), the title, an axis label, a legend box, a text box, a drawing, an arrow, the colour bar label - is a step of its own, and so is a title, an axis label or a text box dragged with the pointer.  Before, none of them was a step: Undo after a colour scale was chosen and the title dragged went back to an older step and took the colour scale with it, and Redo did not bring it back.  Changes made one right after the other in the same window (the keys of a number being typed) are one step together, and an open `Curve properties` window shows what Undo or Redo put back, so its next change does not send the old settings again.  **Deleting a sheet deletes its diagrams**: the diagrams drawn from that sheet alone - closed ones too - have nothing left to draw, so the question of `Delete tab` names them and they go with the sheet; before, they stayed in the `Window` menu, now drawing another sheet, and opened empty.  A sheet glued to others with `Plot with previous tab` keeps its diagrams.  **The buttons of a diagram window in dark mode**: the chips of its two toolbar rows take the dark grey of the buttons of the property windows, with light writing and icons, instead of light plates on a dark window.  A thin line also stands between the tools that put something on the diagram (`Picture`) and the layout tools (`Align`, `Lock`). |
 | 1.13.0 | 2026-12-17 | **Grouped bar chart**: a new plot style, `Grouped Bar Chart` (`grouped_bar` in a program), puts the bars of its columns side by side at each X - one equal place for each column, in the order of the legend.  The columns on the left and on the right Y axis make **one group**, because they stand at the same X values; the group closes up when a column leaves it (unticked, deleted or given another style) and takes the step of the X values of all its columns (with a first column of names, one group per name).  A grouped bar chart has **one width**, that of the whole group: `Group width` in `Curve properties` changes it for every grouped column.  The exported matplotlib program puts the bars in the same places.  **Bar colours from a program**: `d.curve(column, color=...)` colours the bars of a bar chart and of a histogram as well - before, only the hidden curve took the colour and the bars kept that of the palette - and the new `bar={...}` sets the bar settings (`width`, `color`, `alpha`, `edgecolor`, `edgewidth`, `hatch`).  **Fix**: the exported matplotlib program gave a bar its width in units of X, while the diagram takes it as a share of the step between the X values; with X values 10 apart the bars of the program were ten times too narrow.  They now have the width of the diagram.  **The diagram window, tidied up**: the first toolbar row is `Export image` (a new icon - a graph and an arrow to a page marked PNG and PDF; `Cmd/Ctrl+E`) | **`Undo` and `Redo`** (an anticlockwise and a clockwise round arrow, `Cmd/Ctrl+Z` and `Shift+Cmd/Ctrl+Z`, grey while there is nothing to take back or to do again) | the text, drawing, arrow and picture tools with `Align` and `Lock`, which came up from the second row - and `?` in the right corner.  The **magnifier is gone**: it stayed on after zooming, so the next click somewhere else zoomed again and spoiled the view.  Its place is `Zoom to the selected region` in the `Zoom` menu of a right click on the paper, which is good for **one** rectangle: the zoom goes off when the button is let go (a click that drew none ends it too), after 30 seconds without a rectangle, or with `Esc`.  **The status line** has the messages on the left - where the pointer is, what was copied, what a tool waits for; they were in the top right corner - and the zoom slider in the right corner; the hints it showed are gone. |

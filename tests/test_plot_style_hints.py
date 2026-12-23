@@ -168,6 +168,63 @@ second.close()
 settle(2)
 print("a click chooses, a click outside or Esc closes, the keys choose ok")
 
+# -- 4. the rest of the program stays usable while the list is open ------------
+# no grab: a grab of a Mac swallowed the clicks of the graph windows, so the
+# list could only be closed with Esc and a right click did nothing
+tag = aplot.IconListPopup.WATCH_TAG
+other = tk.Toplevel(root)                 # stands for a graph window
+graph = tk.Canvas(other, width=200, height=120)
+graph.pack()
+right_clicks = []
+
+
+def own_menu(_event):
+    right_clicks.append(1)
+    return "break"                        # like the canvas of a graph
+
+
+graph.bind("<Button-3>", own_menu)
+settle(3)
+popup = app._show_plot_style_menu()
+settle(3)
+assert root.grab_current() is None, "the list holds no grab"
+assert tag in graph.bindtags() and tag in button.bindtags()
+assert tag not in popup.window.bindtags()
+graph.event_generate("<Button-3>", x=20, y=20)
+settle(2)
+assert not popup.window.winfo_exists() and aplot.IconListPopup.current is None
+assert right_clicks == [1], "the right click still does its own work"
+assert tag not in graph.bindtags() and tag not in button.bindtags()
+assert not root.bind_class(tag, "<ButtonPress>"), "the watch is taken away"
+# a click in the main window closes it as well
+popup = app._show_plot_style_menu()
+settle(3)
+app.root.winfo_children()[0].event_generate("<ButtonPress-1>", x=2, y=2)
+settle(2)
+assert not popup.window.winfo_exists()
+# the keyboard going to another window of the program closes it
+popup = app._show_plot_style_menu()
+settle(3)
+popup.master.focus_get = lambda: graph
+time.sleep(0.25)
+settle(3)
+assert not popup.window.winfo_exists()
+del popup.master.focus_get
+# a click on the arrow of the Plot button closes the open list, and that
+# same click does not open it again
+popup = app._show_plot_style_menu()
+settle(3)
+button.event_generate("<ButtonPress-1>", x=button.winfo_width() - 5, y=5)
+settle(2)
+assert not popup.window.winfo_exists() and aplot.IconListPopup.current is None
+button.event_generate("<ButtonPress-1>", x=button.winfo_width() - 5, y=5)
+settle(2)
+assert aplot.IconListPopup.current is not None, "the next click opens it"
+aplot.IconListPopup.current.close()
+other.destroy()
+settle(2)
+print("a click or right click in another window closes the list and works ok")
+
 assert not errors, errors
 root.destroy()
 print("ALL OK")
