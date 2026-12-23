@@ -43,7 +43,7 @@ It also answers a few questions on the command line:
 
 ## Version
 
-This is **APlot 1.13.3 (2026-12-23)**.  The number is written in one place
+This is **APlot 1.14.0 (2026-12-23)**.  The number is written in one place
 only, `APP_VERSION` near the top of `aplot.py` (with `APP_VERSION_DATE`
 beside it); the About window, `python3 aplot.py --version`, APlot.app on a
 Mac and every saved `.aplt` file (`application_version` in
@@ -241,9 +241,9 @@ Installing them:
   (once) - or in Terminal `xattr -dr com.apple.quarantine
   /Applications/APlot.app`.  "Read me first.txt" in the disk image says
   this, and the Quick Look extensions are in it as an optional `.zip`.
-* **.deb**: `sudo apt install ./aplot_1.13.3_amd64.deb` (a double click
+* **.deb**: `sudo apt install ./aplot_1.14.0_amd64.deb` (a double click
   opens it in the software installer too).  **.rpm**: `sudo dnf install
-  ./aplot-1.13.3-1.x86_64.rpm` (openSUSE: `sudo zypper install
+  ./aplot-1.14.0-1.x86_64.rpm` (openSUSE: `sudo zypper install
   --allow-unsigned-rpm ...`).  APlot is then in the applications menu,
   `aplot` starts it in a terminal, and the graph files have their icon and
   picture; it lives in `/usr/lib/aplot`, and even the thumbnailer runs on
@@ -307,8 +307,8 @@ updated with the newest `aplot.py` of the `main` branch, as always.
   the `.rpm` on Fedora and the `.msi` on Windows and tests each, and only
   then publishes the release with every package at once:
 
-        git tag -a v1.13.3 -m "APlot 1.13.3"
-        git push origin v1.13.3
+        git tag -a v1.14.0 -m "APlot 1.14.0"
+        git push origin v1.14.0
 
   (`Actions > Packages > Run workflow` builds and tests everything without
   a release; the packages are then downloads of that run.)  The releases
@@ -1551,6 +1551,48 @@ bin.
 Bins that are already counted in the table (one row per bar, `x` = the
 position of the bar and `y` = its height) are a **bar chart**, not a
 histogram - that is what the `Bar Chart` style is for.
+
+### Dates
+
+A column whose every value is a **date** is a date column, and a diagram
+draws it on a **time axis**: the curve stands at its days, and the ticks
+carry dates - only as much of them as they need (`Mar`, `05`, `09`, ...
+with `2024-Mar` at the end of the axis; months, years or hours, as the
+range asks).  A date is typed, pasted or read as text, in any of these
+forms (a time of the day may follow: `12:30`, `12:30:15`):
+
+| Form | Example |
+| --- | --- |
+| year first (ISO) | `2024-03-01`, `2024-03-01T12:30`, `2024.03.01.`, `2024/03/01` |
+| day first, with dots | `01.03.2024` |
+| slashes, the year last | `3/1/2024` - month first; a column with a first number above 12 (`13/1/2024`) is read day first |
+| with the name of the month | `15-Nov-1998`, `15 Nov 98`, `Nov 15, 2024`, `1998-Nov-15` |
+
+* A single value that is no date - a word, a number, `2024-02-30` - makes
+  the column an ordinary one again; empty cells are gaps, as everywhere.
+* The **X column** of dates gives a time axis; so does a **Y axis** whose
+  every curve is a column of dates (when something happened).
+* **Axes properties**: `From` and `To` show and take dates (a number is
+  read as a day number); `Major ticks interval` counts **days** - 7 for a
+  week, and 28 or more are whole months, 360 or more whole years, the
+  ticks standing on the first day of each.  The automatic range ends on
+  whole days (whole hours or minutes for a short range).
+* **Sorting** by a date column puts the rows in the order of time, in any
+  of the forms above.
+* **Sheets glued together** are matched up on the day, whatever form each
+  of them writes its dates in.
+* **Regression** fits against the days (the slope of a straight line is
+  then per day, counted from 1970-01-01) and writes the fitted curve at
+  its dates.
+* An **Excel** workbook gives its dates as dates of the sheet
+  (`2024-03-01`, with the time when a value of the column has one);
+  **Export as matplotlib script** writes the day numbers with the same
+  date ticks.
+
+Inside a diagram a date is the day number of matplotlib - days since
+1970-01-01, the time of the day as the fraction - so the `.aplt` file
+keeps the dates of the sheet as they were typed, and an axis range as
+day numbers.
 
 ### One single column: the row number is the X axis
 
@@ -4012,6 +4054,7 @@ belong to the characters of that text, exactly as everywhere else.
 | Save graph (.aplt) | `Cmd/Ctrl+S` | Saves the data together with every diagram that is open.  This is the **disc button** of the toolbar. |
 | Save graph as... | | The same, always asking for a new name. |
 | Import data (CSV, TXT, DAT)... | `Cmd/Ctrl+I` | Reads one or more data files (CSV, TXT, DAT, TSV, ASC, XLSX); opens new tabs when the active sheet already holds data.  This is the **arrow button** of the toolbar (files can also be dragged and dropped onto the window). |
+| Import other projects | | A submenu: `GraphPad Prism files (pzfx, prism)...` and `OriginLab project files (opj, opju)...` read the project of another program - its tables become sheets and its graphs diagrams (see `Importing projects of other programs`).  Such files can also be dropped onto the window. |
 | Export data (CSV, TXT, DAT)... | `Shift+Cmd/Ctrl+S` | Writes the sheet into a text data file (`.csv`, `.txt`, `.dat`). |
 | Export figure (image)... | `Cmd/Ctrl+E` | Writes the graph as a picture (PNG, PDF, SVG, ...), cut out of the page. |
 | Export as matplotlib script... | `Shift+Cmd/Ctrl+E` | Writes the diagram as a Python program. |
@@ -4091,6 +4134,65 @@ a diagram opened or anything changed on it are asked about as before.
 stays in step when its diagram window is closed or opened again, so
 closing the diagram and then the spreadsheet does not ask at all when
 nothing was changed since the last save.
+
+### Importing projects of other programs
+
+`File > Import other projects` opens a submenu with one item for each
+program APlot can read the projects of:
+
+| Item | Files | Program |
+| --- | --- | --- |
+| `GraphPad Prism files (pzfx, prism)...` | `.pzfx` (Prism 5 and newer), `.prism` (Prism 10 and newer) | GraphPad Prism |
+| `OriginLab project files (opj, opju)...` | `.opj` (the classic format), `.opju` (Origin 2018 and newer) | OriginLab Origin |
+
+The project is read without the program, and what it holds is turned
+into a graph of APlot:
+
+* every **data table** of Prism and every **worksheet** of Origin becomes
+  a **sheet** with the same name, its X column first - the long names
+  and units of Origin are the column names (`Voltage (V)`), the
+  sub-columns of Prism (replicates, mean and SD, ...) columns of their
+  own, with a `(mean)` column after replicates; the dates of Origin
+  become dates of the sheet (see `Dates`), drawn on a time axis;
+* every **graph** becomes a **diagram**: the curves, drawn as in the
+  project (line, scatter, line + symbol, bars) in their colours, line
+  styles and symbols, the legend texts, the axis titles, the ranges
+  and the tick spacing of the axes, linear or logarithmic, and the free
+  text labels as text boxes.  An Origin graph of two layers laid over
+  each other gets the second layer as its right Y axis; a Prism graph of
+  mean and SD data is drawn with error bars.  The first six diagrams are
+  put on the screen; the others of a larger project wait, closed, in the
+  `Window` menu (`Open All Closed Diagrams` brings them all).
+
+A diagram draws from **the sheets it was made from** whenever these
+sheets belong to that graph alone and its curves are drawn against their
+first column: the sheets are glued together (`Plot with previous tab`),
+and the columns the graph does not show are left unticked - so editing a
+number changes the diagram.  A graph whose sheets are shared with
+another graph - or whose sheets cannot be matched up row by row, because
+an X value comes twice in them (the cycles of a voltammogram) - gets a
+sheet of its own, named after the graph, with copies of the columns it
+draws: the curves of every X column one block of rows after the other.
+
+On an empty window the project takes its place as a **new graph**: the
+title bar shows the name of the project, and `Save` asks for the name of
+the `.aplt` file - the file of the other program is never written to.
+When the window already holds work, the sheets and diagrams of the
+project are added beside it.  A `.pzfx`, `.prism`, `.opj` or `.opju`
+file dropped onto the window, opened from the Finder or given on the
+command line (`aplot.py project.opju`) is imported the same way.
+
+What does not come over: the analyses of Prism (their result tables
+come as sheets, a fitted curve as a curve where its points are stored in
+the file), the matrices, 3D and contour plots of Origin, error bars of
+Origin and the finer points of the look (fonts, symbol sizes, page
+layout).  The readers are `prism_read.py` and `opj_read.py`, written
+into `aplot.py` (`EMBEDDED_READERS`) so that APlot stays one file; both
+formats were worked out from real files, as neither program describes
+them.  The readers are kept on their own beside the APlot folder
+(`../prism_read`, `../opj_read`); after a change of one of them,
+`python3 packaging/embed_readers.py` writes them into `aplot.py` again
+(`--check` only says whether they differ).
 
 ### Exporting the diagram
 

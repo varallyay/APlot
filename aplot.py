@@ -44,6 +44,11 @@ Files
 * .aplt (a ZIP container: the JSON document plus a PNG picture of the
   graph) for the data together with every property of every open
   diagram - File > Save graph / Open graph
+* File > Import other projects: GraphPad Prism (.pzfx, .prism) and
+  OriginLab Origin (.opj, .opju) projects - their tables as sheets, their
+  graphs as diagrams (the two readers are in EMBEDDED_READERS)
+* columns of dates (2024-03-01, 01.03.2024, 15-Nov-1998, ...) are drawn on
+  a time axis with dates at the ticks
 * Help > Documentation shows README.md (the same text is in this file),
   Help > Version history VERSION_HISTORY.md (also in this file)
 
@@ -129,7 +134,7 @@ BatchExportDialog        File > Batch export from template...
 
 Version
 -------
-1.13.3 (2026-12-23) - see `APP_VERSION` below and VERSION_HISTORY.md (the
+1.14.0 (2026-12-23) - see `APP_VERSION` below and VERSION_HISTORY.md (the
 same text as VERSION_HISTORY in this file).  Numbers follow Semantic Versioning: MAJOR.MINOR.PATCH.
 
 Developer
@@ -149,6 +154,7 @@ import atexit
 import base64
 import contextlib
 import copy
+import datetime as _dt
 import functools
 import hashlib
 import io
@@ -293,6 +299,8 @@ from matplotlib.lines import Line2D
 from matplotlib.patches import (Ellipse, FancyBboxPatch, Polygon,
                                 Rectangle)
 from matplotlib.text import Text
+import matplotlib.dates as mdates
+from matplotlib.dates import AutoDateLocator, ConciseDateFormatter
 from matplotlib.ticker import (AutoLocator, AutoMinorLocator, FixedFormatter,
                                FixedLocator, Formatter, FuncFormatter,
                                LogFormatterSciNotation, LogLocator,
@@ -358,7 +366,7 @@ APP_WM_CLASS = "Aplot"
 # Each release also gets a line in VERSION_HISTORY (and VERSION_HISTORY.md), the
 # date below, the same number in the description at the top of this file -
 # and, with git, a tag: `git tag -a v1.0.0 -m "APlot 1.0.0"`.
-APP_VERSION = "1.13.3"
+APP_VERSION = "1.14.0"
 APP_VERSION_DATE = "2026-12-23"
 __version__ = APP_VERSION
 # The Quick Look extensions of a Mac (the APlotQuickLook folder) have their
@@ -1704,6 +1712,203 @@ def clean_tick_labels(value):
                 continue
             pairs.append([position, "" if one[1] is None else str(one[1])])
     return sorted(pairs, key=lambda pair: pair[0])
+
+
+# --------------------------------------------------------------------------
+# dates
+# --------------------------------------------------------------------------
+# A date in a sheet is a text, as it was typed or read: `2024-03-01`,
+# `2024.03.01. 12:30`, `01.03.2024`, `3/1/2024 8:15:30`.  A column whose
+# every value is such a date is a **date column**: a diagram draws it as
+# the day numbers of matplotlib (days since 1970-01-01, a time of the day
+# the fraction) and writes dates at the ticks of its axis.
+_DATE_TIME = r"(?:(?:T|\s+)(\d{1,2}):(\d{2})(?::(\d{2})(?:[.,](\d{1,6}))?)?)?\s*$"
+DATE_FORMS = (
+    # the year first: 2024-03-01, 2024.03.01., 2024/03/01
+    ("ymd", re.compile(r"(\d{4})([-./])(\d{1,2})\2(\d{1,2})\.?" + _DATE_TIME)),
+    # the day first, with dots: 01.03.2024
+    ("dmy", re.compile(r"(\d{1,2})\.(\d{1,2})\.(\d{4})\.?" + _DATE_TIME)),
+    # slashes and the year last: 3/1/2024 - the month first, unless a
+    # first number above 12 shows that the day is
+    ("slash", re.compile(r"(\d{1,2})/(\d{1,2})/(\d{4})" + _DATE_TIME)),
+    # the month by its (English) name: 15-Nov-1998, 15 Nov 98, 15. Nov. 1998
+    ("dMy", re.compile(r"(\d{1,2})\.?[-\s/]\s*([A-Za-z]{3,9})\.?[-\s/,]\s*"
+                       r"(\d{4}|\d{2})" + _DATE_TIME)),
+    # Nov 15, 1998 and November 15 1998
+    ("Mdy", re.compile(r"([A-Za-z]{3,9})\.?\s+(\d{1,2}),?\s+(\d{4})" + _DATE_TIME)),
+    # 1998-Nov-15
+    ("yMd", re.compile(r"(\d{4})[-\s]([A-Za-z]{3,9})\.?[-\s](\d{1,2})" + _DATE_TIME)),
+)
+MONTH_NAMES = {name: number for number, names in enumerate((
+    ("jan", "january"), ("feb", "february"), ("mar", "march"),
+    ("apr", "april"), ("may",), ("jun", "june"), ("jul", "july"),
+    ("aug", "august"), ("sep", "sept", "september"), ("oct", "october"),
+    ("nov", "november"), ("dec", "december")), start=1) for name in names}
+
+
+def _date_fields(text):
+    """(form, numbers) of a date written as text, or None."""
+    for form, pattern in DATE_FORMS:
+        found = pattern.match(text.strip())
+        if found:
+            groups = list(found.groups())
+            if form == "ymd":
+                del groups[1]          # the separator, `-`, `.` or `/`
+            fraction = groups.pop()    # the digits after the seconds
+            if form in ("dMy", "Mdy", "yMd"):
+                place = {"dMy": 1, "Mdy": 0, "yMd": 1}[form]
+                month = MONTH_NAMES.get(groups[place].lower())
+                if month is None:
+                    continue           # a word that is no month
+                groups[place] = str(month)
+                if form == "dMy" and len(groups[2]) == 2:   # 15-Nov-98
+                    year = int(groups[2])
+                    groups[2] = str(year + (1900 if year >= 70 else 2000))
+            numbers = [int(one) if one else 0 for one in groups]
+            numbers.append(int(fraction.ljust(6, "0")[:6]) if fraction else 0)
+            return form, numbers
+    return None
+
+
+def _date_of(form, numbers, day_first=False):
+    """The datetime of the fields of `_date_fields`, or None if no such day."""
+    if form in ("ymd", "yMd"):
+        year, month, day = numbers[0], numbers[1], numbers[2]
+    elif form == "Mdy":
+        month, day, year = numbers[0], numbers[1], numbers[2]
+    elif form in ("dmy", "dMy") or day_first:
+        day, month, year = numbers[0], numbers[1], numbers[2]
+    else:
+        month, day, year = numbers[0], numbers[1], numbers[2]
+    hour, minute, second, micro = numbers[3:7]
+    try:
+        return _dt.datetime(year, month, day, hour, minute, second, micro)
+    except ValueError:
+        return None
+
+
+def _a_moment(value):
+    """A datetime of a cell that holds one already (Excel), or None."""
+    if value is pd.NaT:
+        return None
+    if isinstance(value, pd.Timestamp):
+        return None if pd.isna(value) else value.tz_localize(None).to_pydatetime() \
+            if value.tzinfo else value.to_pydatetime()
+    if isinstance(value, _dt.datetime):
+        return value.replace(tzinfo=None)
+    if isinstance(value, _dt.date):
+        return _dt.datetime(value.year, value.month, value.day)
+    return None
+
+
+def _no_value(value):
+    """An empty cell, or one of the marks of a gap / a value left out."""
+    if value is None:
+        return True
+    if isinstance(value, float) and math.isnan(value):
+        return True
+    if value is pd.NaT:
+        return True
+    return isinstance(value, str) and (not value.strip()
+                                       or value in (GAP_MARK, EXCLUDED_MARK))
+
+
+def date_cells(values):
+    """The cells of a date column as day numbers, or None when the column
+    is no date column (a value that is no date, or no date at all).
+    Empty cells and marks are handed back as they are."""
+    found, slash_day_first, seen = [], False, False
+    for value in values:
+        if _no_value(value):
+            found.append(None)
+            continue
+        moment = _a_moment(value)
+        if moment is not None:
+            found.append(("at", moment))
+            seen = True
+            continue
+        if not isinstance(value, str):
+            return None                 # a number is no date
+        fields = _date_fields(value)
+        if fields is None:
+            return None
+        if fields[0] == "slash" and fields[1][0] > 12:
+            slash_day_first = True
+        found.append(fields)
+        seen = True
+    if not seen:
+        return None
+    moments = []
+    for one in found:
+        if one is None:
+            continue
+        moment = one[1] if one[0] == "at" else _date_of(*one, slash_day_first)
+        if moment is None:
+            return None                 # 31.02.2024: no such day
+        moments.append(moment)
+    numbers = iter(mdates.date2num(moments))
+    return [value if one is None else float(next(numbers))
+            for value, one in zip(values, found)]
+
+
+def date_number(value):
+    """The day number of one date (text or a datetime), or None."""
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return None
+    cells = date_cells([value])
+    return None if cells is None or cells[0] is None else float(cells[0])
+
+
+def date_text(number, seconds=None):
+    """A day number written as a date: `2024-03-01`, with the time of the
+    day when it has one (`2024-03-01 12:30`, `... 12:30:15`)."""
+    whole = round(float(number) * 86400.0)
+    moment = mdates.num2date(whole / 86400.0).replace(tzinfo=None)
+    if seconds is None:
+        seconds = bool(moment.second)
+    if not (moment.hour or moment.minute or moment.second):
+        return moment.strftime("%Y-%m-%d")
+    return moment.strftime("%Y-%m-%d %H:%M:%S" if seconds else "%Y-%m-%d %H:%M")
+
+
+def dates_as_numbers(frame):
+    """The date columns of `frame` as day numbers (in place); their names
+    are kept in `frame.attrs["aplot_dates"]` for the diagram."""
+    dates = []
+    for name in list(frame.columns):
+        column = frame[name]
+        if not (column.dtype == object
+                or pd.api.types.is_datetime64_any_dtype(column)):
+            continue
+        cells = date_cells(column.tolist())
+        if cells is None:
+            continue
+        frame[name] = pd.Series(cells, index=frame.index, dtype=object)
+        dates.append(str(name))
+    frame.attrs["aplot_dates"] = dates
+    return frame
+
+
+def dates_as_text(frame):
+    """The dates and times of `frame` (an Excel workbook gives them as
+    datetimes) as the texts a sheet keeps: the day alone when no value of
+    the column has a time of the day."""
+    for name in list(frame.columns):
+        column = frame[name]
+        if not (pd.api.types.is_datetime64_any_dtype(column)
+                or (column.dtype == object
+                    and any(_a_moment(v) is not None for v in column))):
+            continue
+        moments = [_a_moment(v) for v in column]
+        timed = [m for m in moments if m is not None]
+        clock = any(m.hour or m.minute or m.second for m in timed)
+        seconds = any(m.second for m in timed)
+        form = ("%Y-%m-%d %H:%M:%S" if seconds else "%Y-%m-%d %H:%M") \
+            if clock else "%Y-%m-%d"
+        frame[name] = pd.Series(
+            [m.strftime(form) if m is not None else ("" if _no_value(v) else v)
+             for m, v in zip(moments, column)], index=frame.index, dtype=object)
+    return frame
 
 
 # --------------------------------------------------------------------------
@@ -12343,8 +12548,8 @@ class AxisTab(DiagramMirror, PairedFields, ttk.Frame):
         self.named_ticks_var = tk.BooleanVar(value=bool(self._tick_labels))
         self.auto_var = tk.BooleanVar(value=cfg["auto"])
         self.ends_var = tk.BooleanVar(value=bool(cfg.get("ends_on_ticks", True)))
-        self.min_var = tk.StringVar(value=f"{low:g}")
-        self.max_var = tk.StringVar(value=f"{high:g}")
+        self.min_var = tk.StringVar(value=plot.axis_value_text(which, low))
+        self.max_var = tk.StringVar(value=plot.axis_value_text(which, high))
         self.step_var = tk.StringVar(
             value="" if cfg["step"] in (None, 0) else f"{cfg['step']:g}")
         self.step_note_var = tk.StringVar(value="")
@@ -12528,8 +12733,8 @@ class AxisTab(DiagramMirror, PairedFields, ttk.Frame):
             try:
                 manual = not bool(self.auto_var.get())
                 step = to_float(self.step_var.get(), None)
-                low = to_float(self.min_var.get(), None)
-                high = to_float(self.max_var.get(), None)
+                low = self.plot.axis_value(self.which, self.min_var.get(), None)
+                high = self.plot.axis_value(self.which, self.max_var.get(), None)
             except (tk.TclError, AttributeError):
                 manual = False
             if manual and step:
@@ -12705,7 +12910,8 @@ class AxisTab(DiagramMirror, PairedFields, ttk.Frame):
     def _show_range(self, low, high):
         """Put one range into the two boxes, if it is not already there."""
         try:
-            wanted = (f"{float(low):g}", f"{float(high):g}")
+            wanted = (self.plot.axis_value_text(self.which, low),
+                      self.plot.axis_value_text(self.which, high))
         except (TypeError, ValueError):
             return False
         self._range_shown = wanted
@@ -12746,8 +12952,8 @@ class AxisTab(DiagramMirror, PairedFields, ttk.Frame):
         return {
             "auto": self.auto_var.get(),
             "ends_on_ticks": bool(self.ends_var.get()),
-            "min": to_float(self.min_var.get(), low),
-            "max": to_float(self.max_var.get(), high),
+            "min": self.plot.axis_value(self.which, self.min_var.get(), low),
+            "max": self.plot.axis_value(self.which, self.max_var.get(), high),
             "step": to_float(self.step_var.get(), None),
             "minor": max(0, to_int(self.minor_var.get(), 0)),
             "label": self.label_var.get(),
@@ -15606,7 +15812,12 @@ class RegressionDialog(ToolDialog):
         # the values left out of the analysis (the # button) are not fitted
         frame = table.analysis_frame()
         x_name = self.x_name()
-        x_values = pd.to_numeric(frame[x_name], errors="coerce").to_numpy(float)
+        # a column of dates is fitted against its day numbers
+        dated = date_cells(frame[x_name].tolist())
+        self._x_dates = dated is not None
+        x_values = pd.to_numeric(pd.Series(dated) if dated is not None
+                                 else frame[x_name],
+                                 errors="coerce").to_numpy(float)
         if not np.isfinite(x_values).any():
             # a first column of names is no X axis: the row numbers are
             x_values = np.arange(1, len(frame) + 1, dtype=float)
@@ -15666,7 +15877,10 @@ class RegressionDialog(ToolDialog):
             base = np.concatenate([base, one["x"]])
         grid = fit_grid(base, points=points, margin=margin)
 
-        sheet = {x_name: [rounded(one) for one in grid]}
+        if getattr(self, "_x_dates", False):    # the curve at its dates
+            sheet = {x_name: [date_text(one, seconds=True) for one in grid]}
+        else:
+            sheet = {x_name: [rounded(one) for one in grid]}
         for result in results:
             curve = fitted_curve(result, grid)
             sheet[f"{result['column']} fit"] = [
@@ -16140,7 +16354,8 @@ class DataTable(AfterGuard, ttk.Frame):
         columns = self.plot_columns()
         if len(columns) < max(1, int(least)):
             return self.df.iloc[:, :0]
-        return self.analysis_frame(excluded)[columns].copy()
+        # a column of dates reaches the diagram as day numbers
+        return dates_as_numbers(self.analysis_frame(excluded)[columns].copy())
 
     # -- cells left out of the diagrams and of the analysis ------------------
     @staticmethod
@@ -19794,6 +20009,9 @@ class DataTable(AfterGuard, ttk.Frame):
         value = self.df.iat[row, column]
         if self._blank(value):
             return 2, ""
+        when = date_number(value)        # 01.03.2024 before 15.03.2024
+        if when is not None:
+            return 0, when
         return 1, str(value).strip().casefold()
 
     def sort_order(self, column, ascending=True, rows=None):
@@ -20633,6 +20851,8 @@ class PlotWindow(AfterGuard, tk.Toplevel):
                   f"{config.get('window', 'plot_height')}"))
 
         self.df = df
+        # the columns that held dates: they arrive as day numbers
+        self.date_columns = set(getattr(df, "attrs", {}).get("aplot_dates", ()))
         self.plot_style = plot_style
         self.series_style: dict = {}          # Y column name -> plot style code
         self.bar_containers: dict = {}        # Y column name -> BarContainer
@@ -23198,10 +23418,32 @@ class PlotWindow(AfterGuard, tk.Toplevel):
                 if not self.make_marker_room(ax, scalex, scaley):
                     break
                 ax.autoscale_view(tight=False, scalex=scalex, scaley=scaley)
+            self.round_date_ends(ax, scalex, scaley)
         finally:
             for fill in hidden:
                 fill.set_visible(True)
         return None
+
+    def round_date_ends(self, ax, scalex=True, scaley=True):
+        """The automatic range of an axis of dates ends on whole days (whole
+        hours over a day or two, whole minutes over an hour), not at the odd
+        moments the margins around the data give."""
+        pairs = ([("x", scalex), ("y", scaley)] if ax is self.ax
+                 else [("y2", scaley)] if ax is self.ax2 else [])
+        for which, scaled in pairs:
+            if not scaled or not self.axis_is_date(which):
+                continue
+            getter, setter = ((ax.get_xlim, ax.set_xlim) if which == "x"
+                              else (ax.get_ylim, ax.set_ylim))
+            first, last = getter()
+            low, high = sorted((float(first), float(last)))
+            span = high - low
+            unit = 1.0 if span >= 3.0 else (1.0 / 24.0 if span >= 0.125
+                                            else 1.0 / 1440.0)
+            low = math.floor(low / unit + 1e-9) * unit
+            high = math.ceil(high / unit - 1e-9) * unit
+            if high > low:
+                setter((low, high) if first <= last else (high, low))
 
     def make_marker_room(self, ax, scalex=True, scaley=True):
         """Let the data limits of `ax` take in the markers of its curves.
@@ -23450,8 +23692,80 @@ class PlotWindow(AfterGuard, tk.Toplevel):
             return ""
         return too_many_ticks_note(step, count)
 
+    # -- an axis of dates -------------------------------------------------
+    def axis_is_date(self, which):
+        """True while an axis carries dates: the X axis when the X column
+        is a date column, a Y axis when every curve on it is one."""
+        dates = getattr(self, "date_columns", None)
+        if not dates or getattr(self, "ax3d", None) is not None:
+            return False
+        try:
+            if which == "x":
+                return (bool(len(self.df.columns))
+                        and str(self.df.columns[0]) in dates
+                        and self.needs_x_axis() and not self.x_is_rows())
+            if which not in ("y", "y2"):
+                return False
+            side = "left" if which == "y" else "right"
+            names = [name for name in self.series
+                     if self.series_side(name) == side
+                     and self.series_style.get(name, self.plot_style)
+                     not in ("histogram", "pie")]
+        except (AttributeError, IndexError, KeyError, TypeError):
+            return False
+        return bool(names) and all(str(name) in dates for name in names)
+
+    def refresh_date_axes(self):
+        """Give the dates (or the numbers) back to an axis whose columns
+        became dates, or stopped being dates, since it was set up."""
+        changed = False
+        for which in ("x", "y", "y2"):
+            if which == "y2" and self.ax2 is None:
+                continue
+            _ax, axis, _name = self._axis_pair(which)
+            if bool(getattr(axis, "aplot_date_ticks", False)) != \
+                    self.axis_is_date(which):
+                self.apply_axis(which, dict(self.axis_cfg[which]), redraw=False)
+                changed = True
+        return changed
+
+    def calendar_steps(self, which, step):
+        """(locator, its source) of the interval `step` (days) on an axis of
+        dates: 360 days or more are whole years, 28 or more whole months;
+        None for a shorter interval, or an axis of numbers."""
+        if not self.axis_is_date(which):
+            return None
+        if step >= 360.0:
+            years = max(1, int(round(step / 365.25)))
+            return mdates.YearLocator(base=years), f"mdates.YearLocator(base={years})"
+        if step >= 28.0:
+            months = max(1, int(round(step / 30.44)))
+            return (mdates.MonthLocator(interval=months),
+                    f"mdates.MonthLocator(interval={months})")
+        return None
+
+    def axis_value_text(self, which, value):
+        """One end of the range of an axis as the axes dialog writes it."""
+        if self.axis_is_date(which):
+            try:
+                return date_text(value)
+            except (ValueError, OverflowError, TypeError):
+                pass
+        return f"{float(value):g}"
+
+    def axis_value(self, which, text, default=None):
+        """What was typed for one end of an axis: a number, or on an axis
+        of dates a date (a number is taken as a day number)."""
+        if self.axis_is_date(which):
+            number = date_number(str(text))
+            if number is not None:
+                return number
+        return to_float(text, default)
+
     def major_locator(self, which, log_base=None):
         """The locator of the major ticks: ends on ticks, or matplotlib's."""
+        if log_base is None and self.axis_is_date(which):
+            return AutoDateLocator()    # days, months or years, as they fit
         ends = self.ends_on_ticks(which)
         if log_base is None:
             return EndTickLocator() if ends else AutoLocator()
@@ -27401,6 +27715,10 @@ class PlotWindow(AfterGuard, tk.Toplevel):
             self.df = self.df.rename(columns={
                 column: str(new) for column in self.df.columns
                 if str(column) == str(old)})
+            dates = getattr(self, "date_columns", set())
+            if str(old) in dates:
+                dates.discard(str(old))
+                dates.add(str(new))
         for store in (self.error_partner, self.error_partner_low):
             for key in list(store):
                 value = store[key]
@@ -27625,6 +27943,7 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         if not columns:
             return False
         self.df = df
+        self.date_columns = set(getattr(df, "attrs", {}).get("aplot_dates", ()))
         x_col = columns[0]
         self.x_col = x_col
         if layout is not None:
@@ -27664,6 +27983,7 @@ class PlotWindow(AfterGuard, tk.Toplevel):
 
         self._refresh_x_label()  # a second filled column ends the row numbers
         self.apply_style_axes()  # the axes follow the styles that are drawn
+        self.refresh_date_axes() # a column that became dates, or stopped
         self._rescale()          # manual ranges are left untouched
         self.apply_frame(self.frame_cfg, redraw=False)
         self.refresh_fills()
@@ -27776,6 +28096,7 @@ class PlotWindow(AfterGuard, tk.Toplevel):
             "from matplotlib.image import BboxImage",
             "from mpl_toolkits.mplot3d.art3d import Line3DCollection",
             "from matplotlib.patches import Ellipse, Polygon, Rectangle",
+            "import matplotlib.dates as mdates",
             "from matplotlib.ticker import (AutoMinorLocator, FuncFormatter,",
             "                               LogFormatterSciNotation, LogLocator,",
             "                               MultipleLocator, NullFormatter,",
@@ -28024,10 +28345,20 @@ class PlotWindow(AfterGuard, tk.Toplevel):
                                % (name, axis_name,
                                   lit(float(LOG_BASES.get(scale, 10.0)))))
             else:
+                dated = self.axis_is_date(which)
+                calendar = (self.calendar_steps(which, step)
+                            if dated and step else None)
                 if not axis_cfg.get("auto", True) and step \
+                        and self.step_fits(step, low, high) and calendar:
+                    out.append("%s.%saxis.set_major_locator(%s)"
+                               % (name, axis_name, calendar[1]))
+                elif not axis_cfg.get("auto", True) and step \
                         and self.step_fits(step, low, high):
                     out.append("%s.%saxis.set_major_locator(MultipleLocator(%s))"
                                % (name, axis_name, lit(float(step))))
+                elif dated:              # the values are day numbers
+                    out.append("%s.%saxis.set_major_locator("
+                               "mdates.AutoDateLocator())" % (name, axis_name))
                 elif self.ends_on_ticks(which):
                     # the ticks the diagram shows: both ends are among them
                     spacing = self.end_tick_spacing(which)
@@ -28042,6 +28373,11 @@ class PlotWindow(AfterGuard, tk.Toplevel):
                 # texts at the ticks instead of numbers
                 named = (clean_tick_labels(axis_cfg.get("tick_labels"))
                          or self.row_name_ticks(which))
+                if dated and not named:
+                    out.append("%s.%saxis.set_major_formatter("
+                               "mdates.ConciseDateFormatter(%s.%saxis."
+                               "get_major_locator()))"
+                               % (name, axis_name, name, axis_name))
                 if named:
                     out.append("%s.set_%sticks([%s])" % (
                         name, axis_name, ", ".join(lit(float(p)) for p, _ in named)))
@@ -34996,6 +35332,11 @@ class PlotWindow(AfterGuard, tk.Toplevel):
                 log_base = self.log_major_base(LOG_BASES.get(scale, 10.0),
                                                step, (low, high))
                 axis.set_major_locator(self.major_locator(which, log_base))
+            elif step and step > 0 and self.step_fits(step, low, high) \
+                    and self.calendar_steps(which, step) is not None:
+                # an interval of a year or of months on an axis of dates:
+                # the ticks stand on the first days of years or months
+                axis.set_major_locator(self.calendar_steps(which, step)[0])
             elif step and step > 0 and self.step_fits(step, low, high):
                 count = int(round((high - low) / step)) + 1
                 if count > 1:
@@ -35034,6 +35375,16 @@ class PlotWindow(AfterGuard, tk.Toplevel):
             elif getattr(axis, "aplot_named_ticks", False):
                 axis.set_major_formatter(ScalarFormatter())   # numbers again
                 axis.aplot_named_ticks = False
+            # an axis of dates writes dates: only as much of them as the
+            # ticks need (`Mar`, `05`, `09` ... and `2024-Mar` at the end)
+            if not named and self.axis_is_date(which):
+                axis.set_major_formatter(
+                    ConciseDateFormatter(axis.get_major_locator()))
+                axis.aplot_date_ticks = True
+            elif getattr(axis, "aplot_date_ticks", False):
+                if not named:
+                    axis.set_major_formatter(ScalarFormatter())
+                axis.aplot_date_ticks = False
         # the numbers (or texts) turned; a quarter turn stands them upright
         # against the axis, which is what names along an X axis want
         ax.tick_params(axis=axis_name, which="major", labelrotation=tick_rotation)
@@ -36569,7 +36920,7 @@ It also answers a few questions on the command line:
 
 ## Version
 
-This is **APlot 1.13.3 (2026-12-23)**.  The number is written in one place
+This is **APlot 1.14.0 (2026-12-23)**.  The number is written in one place
 only, `APP_VERSION` near the top of `aplot.py` (with `APP_VERSION_DATE`
 beside it); the About window, `python3 aplot.py --version`, APlot.app on a
 Mac and every saved `.aplt` file (`application_version` in
@@ -36767,9 +37118,9 @@ Installing them:
   (once) - or in Terminal `xattr -dr com.apple.quarantine
   /Applications/APlot.app`.  "Read me first.txt" in the disk image says
   this, and the Quick Look extensions are in it as an optional `.zip`.
-* **.deb**: `sudo apt install ./aplot_1.13.3_amd64.deb` (a double click
+* **.deb**: `sudo apt install ./aplot_1.14.0_amd64.deb` (a double click
   opens it in the software installer too).  **.rpm**: `sudo dnf install
-  ./aplot-1.13.3-1.x86_64.rpm` (openSUSE: `sudo zypper install
+  ./aplot-1.14.0-1.x86_64.rpm` (openSUSE: `sudo zypper install
   --allow-unsigned-rpm ...`).  APlot is then in the applications menu,
   `aplot` starts it in a terminal, and the graph files have their icon and
   picture; it lives in `/usr/lib/aplot`, and even the thumbnailer runs on
@@ -36833,8 +37184,8 @@ updated with the newest `aplot.py` of the `main` branch, as always.
   the `.rpm` on Fedora and the `.msi` on Windows and tests each, and only
   then publishes the release with every package at once:
 
-        git tag -a v1.13.3 -m "APlot 1.13.3"
-        git push origin v1.13.3
+        git tag -a v1.14.0 -m "APlot 1.14.0"
+        git push origin v1.14.0
 
   (`Actions > Packages > Run workflow` builds and tests everything without
   a release; the packages are then downloads of that run.)  The releases
@@ -38077,6 +38428,48 @@ bin.
 Bins that are already counted in the table (one row per bar, `x` = the
 position of the bar and `y` = its height) are a **bar chart**, not a
 histogram - that is what the `Bar Chart` style is for.
+
+### Dates
+
+A column whose every value is a **date** is a date column, and a diagram
+draws it on a **time axis**: the curve stands at its days, and the ticks
+carry dates - only as much of them as they need (`Mar`, `05`, `09`, ...
+with `2024-Mar` at the end of the axis; months, years or hours, as the
+range asks).  A date is typed, pasted or read as text, in any of these
+forms (a time of the day may follow: `12:30`, `12:30:15`):
+
+| Form | Example |
+| --- | --- |
+| year first (ISO) | `2024-03-01`, `2024-03-01T12:30`, `2024.03.01.`, `2024/03/01` |
+| day first, with dots | `01.03.2024` |
+| slashes, the year last | `3/1/2024` - month first; a column with a first number above 12 (`13/1/2024`) is read day first |
+| with the name of the month | `15-Nov-1998`, `15 Nov 98`, `Nov 15, 2024`, `1998-Nov-15` |
+
+* A single value that is no date - a word, a number, `2024-02-30` - makes
+  the column an ordinary one again; empty cells are gaps, as everywhere.
+* The **X column** of dates gives a time axis; so does a **Y axis** whose
+  every curve is a column of dates (when something happened).
+* **Axes properties**: `From` and `To` show and take dates (a number is
+  read as a day number); `Major ticks interval` counts **days** - 7 for a
+  week, and 28 or more are whole months, 360 or more whole years, the
+  ticks standing on the first day of each.  The automatic range ends on
+  whole days (whole hours or minutes for a short range).
+* **Sorting** by a date column puts the rows in the order of time, in any
+  of the forms above.
+* **Sheets glued together** are matched up on the day, whatever form each
+  of them writes its dates in.
+* **Regression** fits against the days (the slope of a straight line is
+  then per day, counted from 1970-01-01) and writes the fitted curve at
+  its dates.
+* An **Excel** workbook gives its dates as dates of the sheet
+  (`2024-03-01`, with the time when a value of the column has one);
+  **Export as matplotlib script** writes the day numbers with the same
+  date ticks.
+
+Inside a diagram a date is the day number of matplotlib - days since
+1970-01-01, the time of the day as the fraction - so the `.aplt` file
+keeps the dates of the sheet as they were typed, and an axis range as
+day numbers.
 
 ### One single column: the row number is the X axis
 
@@ -40538,6 +40931,7 @@ belong to the characters of that text, exactly as everywhere else.
 | Save graph (.aplt) | `Cmd/Ctrl+S` | Saves the data together with every diagram that is open.  This is the **disc button** of the toolbar. |
 | Save graph as... | | The same, always asking for a new name. |
 | Import data (CSV, TXT, DAT)... | `Cmd/Ctrl+I` | Reads one or more data files (CSV, TXT, DAT, TSV, ASC, XLSX); opens new tabs when the active sheet already holds data.  This is the **arrow button** of the toolbar (files can also be dragged and dropped onto the window). |
+| Import other projects | | A submenu: `GraphPad Prism files (pzfx, prism)...` and `OriginLab project files (opj, opju)...` read the project of another program - its tables become sheets and its graphs diagrams (see `Importing projects of other programs`).  Such files can also be dropped onto the window. |
 | Export data (CSV, TXT, DAT)... | `Shift+Cmd/Ctrl+S` | Writes the sheet into a text data file (`.csv`, `.txt`, `.dat`). |
 | Export figure (image)... | `Cmd/Ctrl+E` | Writes the graph as a picture (PNG, PDF, SVG, ...), cut out of the page. |
 | Export as matplotlib script... | `Shift+Cmd/Ctrl+E` | Writes the diagram as a Python program. |
@@ -40617,6 +41011,65 @@ a diagram opened or anything changed on it are asked about as before.
 stays in step when its diagram window is closed or opened again, so
 closing the diagram and then the spreadsheet does not ask at all when
 nothing was changed since the last save.
+
+### Importing projects of other programs
+
+`File > Import other projects` opens a submenu with one item for each
+program APlot can read the projects of:
+
+| Item | Files | Program |
+| --- | --- | --- |
+| `GraphPad Prism files (pzfx, prism)...` | `.pzfx` (Prism 5 and newer), `.prism` (Prism 10 and newer) | GraphPad Prism |
+| `OriginLab project files (opj, opju)...` | `.opj` (the classic format), `.opju` (Origin 2018 and newer) | OriginLab Origin |
+
+The project is read without the program, and what it holds is turned
+into a graph of APlot:
+
+* every **data table** of Prism and every **worksheet** of Origin becomes
+  a **sheet** with the same name, its X column first - the long names
+  and units of Origin are the column names (`Voltage (V)`), the
+  sub-columns of Prism (replicates, mean and SD, ...) columns of their
+  own, with a `(mean)` column after replicates; the dates of Origin
+  become dates of the sheet (see `Dates`), drawn on a time axis;
+* every **graph** becomes a **diagram**: the curves, drawn as in the
+  project (line, scatter, line + symbol, bars) in their colours, line
+  styles and symbols, the legend texts, the axis titles, the ranges
+  and the tick spacing of the axes, linear or logarithmic, and the free
+  text labels as text boxes.  An Origin graph of two layers laid over
+  each other gets the second layer as its right Y axis; a Prism graph of
+  mean and SD data is drawn with error bars.  The first six diagrams are
+  put on the screen; the others of a larger project wait, closed, in the
+  `Window` menu (`Open All Closed Diagrams` brings them all).
+
+A diagram draws from **the sheets it was made from** whenever these
+sheets belong to that graph alone and its curves are drawn against their
+first column: the sheets are glued together (`Plot with previous tab`),
+and the columns the graph does not show are left unticked - so editing a
+number changes the diagram.  A graph whose sheets are shared with
+another graph - or whose sheets cannot be matched up row by row, because
+an X value comes twice in them (the cycles of a voltammogram) - gets a
+sheet of its own, named after the graph, with copies of the columns it
+draws: the curves of every X column one block of rows after the other.
+
+On an empty window the project takes its place as a **new graph**: the
+title bar shows the name of the project, and `Save` asks for the name of
+the `.aplt` file - the file of the other program is never written to.
+When the window already holds work, the sheets and diagrams of the
+project are added beside it.  A `.pzfx`, `.prism`, `.opj` or `.opju`
+file dropped onto the window, opened from the Finder or given on the
+command line (`aplot.py project.opju`) is imported the same way.
+
+What does not come over: the analyses of Prism (their result tables
+come as sheets, a fitted curve as a curve where its points are stored in
+the file), the matrices, 3D and contour plots of Origin, error bars of
+Origin and the finer points of the look (fonts, symbol sizes, page
+layout).  The readers are `prism_read.py` and `opj_read.py`, written
+into `aplot.py` (`EMBEDDED_READERS`) so that APlot stays one file; both
+formats were worked out from real files, as neither program describes
+them.  The readers are kept on their own beside the APlot folder
+(`../prism_read`, `../opj_read`); after a change of one of them,
+`python3 packaging/embed_readers.py` writes them into `aplot.py` again
+(`--check` only says whether they differ).
 
 ### Exporting the diagram
 
@@ -40999,6 +41452,7 @@ The numbers follow Semantic Versioning, `MAJOR.MINOR.PATCH` - see
 
 | Version | Date | What changed |
 | --- | --- | --- |
+| 1.14.0 | 2026-12-23 | **Projects of other programs**: `File > Import other projects` is a submenu with `GraphPad Prism files (pzfx, prism)...` and `OriginLab project files (opj, opju)...`.  The project is read without the program: every data table or worksheet becomes a sheet (Origin's long names and units are the column names, Prism's sub-columns columns of their own), every graph a diagram with its curves, their styles, colours and symbols, the legend texts, the axis titles with their sub- and superscripts, the ranges, tick intervals and log scales, and the free labels as text boxes; a second Origin layer laid over the first is the right Y axis, Prism's mean and SD data are error bars.  A graph draws from its own sheets, glued together, when no other graph shares them; otherwise it gets a sheet with copies of its columns.  On an empty window the project is a new graph without a file (`Save` asks for a name, the other program's file is never written), beside work it is added; the first six diagrams are shown, the others wait in the `Window` menu; dropped files, the Finder and the command line import them too.  The readers (`opj_read.py`, `prism_read.py`) are written into `aplot.py`; `packaging/embed_readers.py` writes them in again after a change.  **Dates**: a column of dates (`2024-03-01`, `01.03.2024`, `3/1/2024`, `15-Nov-1998`, with a time of the day or without) is drawn on a time axis with dates at the ticks; `Axes properties` shows and takes dates, an interval of 28 or 360 days or more is whole months or years; sorting, glued sheets and the regression follow the days; Excel dates arrive as dates; the matplotlib script writes date ticks too. |
 | 1.13.3 | 2026-12-23 | **The list of the `Plot` button closes with a click elsewhere**: a click in a graph window or anywhere else in the main window closes the open list and does its own work at once - a right click on a graph opens its menu.  Before, on a Mac, the list held on to the pointer: the clicks of the other windows were lost and only `Esc` closed it.  The list also closes when another window of APlot takes the keyboard, and a second click on the arrow of the `Plot` button closes it instead of opening it again. |
 | 1.13.2 | 2026-12-23 | **The columns of every plot style**: resting the pointer on a style in the list of the `Plot` button shows beside the list what the table has to look like for it - the columns it reads (`x | y1 | y2 | ...`, `x | mean1 | sd1 | ...`, `x | y | z`, names and values for a pie), what they mean and a small example table.  The list is drawn by the program now (a menu of the system cannot show a hint), with the same pictures and names; `Up`, `Down` and `Return` choose with the keys, `Esc` or a click elsewhere closes it.  **Zoom to the selected region works at once**: chosen from the menu of a right click, it went off again before a rectangle could be drawn, because the button of that right click (the left one, with `Ctrl`+click on a Mac) was let go after the menu had closed and counted as the end of the rectangle.  Only a release after a press made during the zoom ends it now, and while the zoom or the pan is on, a press on a curve, a drawing or a text no longer grabs it.  **Zoom, pan and the views of a surface in space**: the zoom to a region, `Original view`, `Previous view`, `Next view` and the pan show on a 3D surface or wireframe at once - before, they showed only after one more click on the paper, and the pan did not seem to work at all.  **Bring forward and Send backward go past what overlaps**: one click takes the object past the next object that overlaps it on the page, and past the curves, axes and objects before that one which it does not touch; before, it went past one neighbour per click, so a title sent backward needed a dozen clicks before it went behind the drawing laid over it.  With nothing overlapping in that direction it goes the whole way.  **The status line keeps a new message**: a message no longer disappears early when an older message's time runs out.  **No warnings at the start** with pandas 3 (`future.infer_string`) and matplotlib 3.11 (`nonsingular`). |
 | 1.13.1 | 2026-12-18 | **Bring to front and Send to back in the toolbar**: two new buttons of the first toolbar row of a diagram, after `Picture` and between two thin lines, put the selected object in front of all the others or behind them - the same as `Bring to front` and `Send to back` of the menu of a right click.  **The title can be covered**: the title is a member of the stack of objects like the curves, the drawings, the arrows and the text boxes.  It starts behind everything, so a drawing, a picture, an arrow or a text box laid over it covers it - before, it looked in front while it was being dragged and went behind the title the moment it was let go, because matplotlib drew the title above every object.  A right click on the title (or the new buttons, with the title selected) moves it in the stack; its place is saved in the `.aplt` file and written into the exported matplotlib program, and a graph saved before opens with its title at the back.  **Undo and Redo, step by step**: a change made in a property window of a diagram - `Curve properties` (a colour scale, say), the title, an axis label, a legend box, a text box, a drawing, an arrow, the colour bar label - is a step of its own, and so is a title, an axis label or a text box dragged with the pointer.  Before, none of them was a step: Undo after a colour scale was chosen and the title dragged went back to an older step and took the colour scale with it, and Redo did not bring it back.  Changes made one right after the other in the same window (the keys of a number being typed) are one step together, and an open `Curve properties` window shows what Undo or Redo put back, so its next change does not send the old settings again.  **Deleting a sheet deletes its diagrams**: the diagrams drawn from that sheet alone - closed ones too - have nothing left to draw, so the question of `Delete tab` names them and they go with the sheet; before, they stayed in the `Window` menu, now drawing another sheet, and opened empty.  A sheet glued to others with `Plot with previous tab` keeps its diagrams.  **The buttons of a diagram window in dark mode**: the chips of its two toolbar rows take the dark grey of the buttons of the property windows, with light writing and icons, instead of light plates on a dark window.  A thin line also stands between the tools that put something on the diagram (`Picture`) and the layout tools (`Align`, `Lock`). |
@@ -42583,6 +43037,14 @@ class App:
         file_menu.add_command(label="Import data (CSV, TXT, DAT)...",
                               accelerator=f"{ACCEL_NAME}+I",
                               command=self.load_csv)
+        # the projects of other programs, one item each in a submenu
+        others = tk.Menu(file_menu, tearoff=0)
+        for label, reader, endings in FOREIGN_PROJECTS:
+            kinds = ", ".join(ending.lstrip(".") for ending in endings)
+            others.add_command(
+                label=f"{label} files ({kinds})...",
+                command=lambda one=reader: self.import_project(one))
+        file_menu.add_cascade(label="Import other projects", menu=others)
         file_menu.add_command(label="Export data (CSV, TXT, DAT)...",
                               accelerator=f"Shift+{ACCEL_NAME}+S",
                               command=self.save_csv)
@@ -43397,6 +43859,10 @@ class App:
             self._drop_dialog = ask_drop_project_action(
                 self.root, Path(graphs[0]).name, on_choice=_picked)
             return True
+        projects = [one for one in files
+                    if one.lower().endswith(FOREIGN_SUFFIXES)]
+        if projects:
+            return any([self.import_project(path=one) for one in projects])
         data_files = [one for one in files
                       if not one.lower().endswith(NON_DATA_DROP_SUFFIXES)]
         if not data_files:
@@ -43439,7 +43905,8 @@ class App:
         first_tab_index = None
         first_sheet = True
         for sheet_name, df in sheets.items():
-            frame = df.where(df.notna(), "")
+            frame = dates_as_text(df.copy())
+            frame = frame.where(frame.notna(), "")
             name = str(sheet_name)
             if first_sheet and (replace_all or not self._table_has_data(self.table)):
                 target_idx = 0 if replace_all else self.active_tab_index
@@ -43604,6 +44071,77 @@ class App:
         if isinstance(path, (list, tuple)):
             return self.import_files(path, replace_current=False)
         return self.import_files([path], replace_current=False)
+
+    # -- projects of other programs: GraphPad Prism, OriginLab Origin ------
+    def import_project(self, reader=None, path=None):
+        """`File > Import other projects`: a GraphPad Prism (.pzfx, .prism)
+        or OriginLab Origin (.opj, .opju) project - its tables become
+        sheets, its graphs diagrams (see `foreign_project_document`).
+
+        On an empty window the project takes its place as a new graph that
+        has no file yet (`Save` asks for a name); beside work that is there
+        already, its sheets and diagrams are added to it."""
+        if path is None:
+            kinds = [one for one in FOREIGN_PROJECTS
+                     if reader in (None, one[1])]
+            patterns = [(f"{label} files", " ".join(f"*{e}" for e in endings))
+                        for label, _reader, endings in kinds]
+            path = filedialog.askopenfilename(
+                title="Import other projects", parent=self.root,
+                filetypes=patterns + [("All files", "*.*")])
+            if not path:
+                return False
+        path = str(path)
+        name = Path(path).name
+        if foreign_kind(path) is None:
+            messagebox.showerror(
+                "Error", f"'{name}' is not a GraphPad Prism or OriginLab "
+                         "Origin project.", parent=self.root)
+            return False
+        for tab in self.tables:
+            tab._commit_edit()
+        self.say(f"Reading {name}...")
+        try:
+            self.root.configure(cursor="watch")
+            self.root.update_idletasks()
+        except tk.TclError:
+            pass
+        try:
+            document, problems = foreign_project_document(path)
+        except Exception as error:          # a file the readers cannot follow
+            messagebox.showerror("Error", f"Could not import '{name}': {error}",
+                                 parent=self.root)
+            return False
+        finally:
+            try:
+                self.root.configure(cursor="")
+            except tk.TclError:
+                pass
+        sheets, diagrams = len(document["tabs"]), len(document["plots"])
+        # a project of many graphs does not cover the screen with windows
+        for number, state in enumerate(document["plots"]):
+            state["closed"] = number >= FOREIGN_SHOWN
+        if self._workspace_has_work():
+            done = self.merge_document(document)
+        else:
+            done = self.load_document(document)
+            if done:
+                # a new graph: it is not in its file yet, and Save must not
+                # write over the file of the other program
+                self.project_path = None
+                self._saved_signature = None
+                self._base_title = f"{APP_NAME} - {name}"
+                self._set_dirty_title(True)
+        if done:
+            note = (f"Imported '{name}': {sheets} sheet(s), "
+                    f"{diagrams} diagram(s)")
+            if diagrams > FOREIGN_SHOWN:
+                note += (f", {diagrams - FOREIGN_SHOWN} of them closed "
+                         "(Window menu)")
+            if problems:
+                note += f" - {len(problems)} part(s) could not be read"
+            self.say(note)
+        return bool(done)
 
     def set_file_title(self, path, info=None, rename_tab=True):
         """Show the file name (and what was detected) in the window title."""
@@ -44051,6 +44589,15 @@ class App:
             except tk.TclError:
                 pass
             return bool(self.load_project(graphs[0]))
+        projects = [one for one in existing
+                    if one.lower().endswith(FOREIGN_SUFFIXES)]
+        if projects:
+            try:
+                self.root.deiconify()
+                self.root.lift()
+            except tk.TclError:
+                pass
+            return any([self.import_project(path=one) for one in projects])
         data_files = [one for one in existing
                       if one.lower().endswith(DATA_SUFFIXES)]
         if data_files:
@@ -45451,6 +45998,17 @@ class App:
             pass
         # ... and is simply not there: the curve runs on from its neighbours
         merged = merged.mask(merged.isin([EXCLUDED_MARK]), np.nan)
+        # the date columns by the names they have in the group; the X of
+        # the group is a date when the first sheet's X is one
+        dates = []
+        for position, (own_x, names, frame) in enumerate(pieces):
+            for column in frame.attrs.get("aplot_dates", ()):
+                if column == own_x:
+                    if position == 0:
+                        dates.append(str(base_x))
+                else:
+                    dates.append(str(names.get(column, column)))
+        merged.attrs["aplot_dates"] = dates
         return merged
 
     def plot_layout(self, index=None):
@@ -48296,13 +48854,4150 @@ def run_command(argv):
     return None
 
 
+# --------------------------------------------------------------------------
+# projects of other programs: GraphPad Prism and OriginLab Origin
+# --------------------------------------------------------------------------
+# `File > Import other projects` reads them with the two readers that are
+# kept in this file (`EMBEDDED_READERS`) and turns what they
+# find into an APlot document - the contents of an `.aplt` file - which is
+# then shown like an opened graph: every table or worksheet becomes a sheet,
+# every graph a diagram with its curves, colours, axis ranges and titles.
+#
+# A diagram draws the sheets it was made from wherever it can: a graph whose
+# curves are the columns of sheets that no other graph uses gets those
+# sheets glued together ("plot with previous"), the columns it does not draw
+# left unticked.  Any other graph gets sheets of its own with copies of the
+# columns it draws, named after the graph.
+
+FOREIGN_PROJECTS = [
+    # (menu label, reader, endings)
+    ("GraphPad Prism", "prism_read", (".pzfx", ".prism")),
+    ("OriginLab project", "opj_read", (".opj", ".opju")),
+]
+FOREIGN_SUFFIXES = tuple(ending for _label, _reader, endings in FOREIGN_PROJECTS
+                         for ending in endings)
+FOREIGN_TAB_NAME = 40        # the longest name a sheet gets from a project
+ORIGIN_DAY_1970 = 2440587.0  # the day number of 1970-01-01 in Origin
+FOREIGN_SHOWN = 6            # diagrams of a project put on the screen; the
+                             # others wait, closed, in the Window menu
+
+# Origin: plot types -> APlot styles; symbol shapes and line styles
+ORIGIN_STYLES = {200: "line", 201: "scatter", 202: "line_symbol", 203: "bar",
+                 215: "bar", 213: "stacked_bar", 216: "stacked_bar",
+                 204: "line", 214: "line", 219: "histogram", 225: "pie"}
+ORIGIN_MARKERS = {1: "s", 2: "o", 3: "^", 4: "v", 5: "D", 6: "+", 7: "x",
+                  8: "*", 9: "_", 10: "|", 15: "<", 16: ">", 17: "h",
+                  18: "*", 19: "p", 20: "o"}
+ORIGIN_LINES = {"solid": "-", "dash": "--", "dot": ":", "dash_dot": "-.",
+                "dash_dot_dot": "-.", "short_dash": "--", "short_dot": ":",
+                "short_dash_dot": "-."}
+PRISM_MARKERS = {"circle": "o", "square": "s", "diamond": "D"}
+# Prism formats with one error column after the mean
+PRISM_ERROR_FORMATS = ("sd", "y_sd", "sem", "y_sem", "cv", "y_cv")
+
+
+def foreign_reader(name):
+    """The reader module `opj_read` or `prism_read`, made from its source
+    in `EMBEDDED_READERS` the first time it is asked for."""
+    module_name = f"aplot_{name}"
+    module = sys.modules.get(module_name)
+    if module is None:
+        import types
+        module = types.ModuleType(module_name)
+        module.__file__ = f"{name}.py (in {Path(__file__).name})"
+        # dataclasses look their module up while the classes are made
+        sys.modules[module_name] = module
+        try:
+            exec(compile(EMBEDDED_READERS[name], module.__file__, "exec",
+                         dont_inherit=True), module.__dict__)
+        except BaseException:
+            sys.modules.pop(module_name, None)
+            raise
+    return module
+
+
+def foreign_kind(path):
+    """(menu label, reader) of a project file of another program, or None."""
+    ending = Path(str(path)).suffix.lower()
+    for label, reader, endings in FOREIGN_PROJECTS:
+        if ending in endings:
+            return label, reader
+    return None
+
+
+def _cell(value):
+    """A value as a cell of a sheet: a finite number, a text or None."""
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        return int(value)
+    if isinstance(value, (int, np.integer)):
+        return int(value)
+    if isinstance(value, (float, np.floating)):
+        value = float(value)
+        return value if math.isfinite(value) else None
+    text = str(value)
+    return text if text.strip() else None
+
+
+def _short(text, limit=FOREIGN_TAB_NAME):
+    text = " ".join(str(text or "").split())
+    return text if len(text) <= limit else text[:limit - 1].rstrip() + "…"
+
+
+def _hex(color):
+    """'#rrggbb' of a colour the readers give ('#rrggbbaa' too), or None."""
+    if isinstance(color, dict):
+        color = color.get("hex")
+    if not isinstance(color, str):
+        return None
+    color = color.strip()
+    if re.fullmatch(r"#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?", color):
+        return color[:7].lower()
+    return None
+
+
+def _axis_cfg(label, low, high, step=None, scale="linear"):
+    """An axis of a diagram as `apply_axis` takes it: a fixed range when
+    the project gives a sensible one, otherwise the automatic range."""
+    cfg = {"label": str(label or "")}
+    scale = scale if scale in LOG_BASES else "linear"
+    cfg["scale"] = scale
+    good = all(isinstance(v, (int, float)) and math.isfinite(v)
+               for v in (low, high)) and high != low
+    if good and scale != "linear" and min(low, high) <= 0:
+        good = False
+    if good:
+        cfg.update(auto=False, min=float(min(low, high)),
+                   max=float(max(low, high)))
+        if high < low:
+            cfg["direction"] = "reverse"
+        span = abs(high - low)
+        if (scale == "linear" and isinstance(step, (int, float))
+                and math.isfinite(step) and step > 0
+                and span / step <= 40):
+            cfg["step"] = float(step)
+    else:
+        cfg["auto"] = True
+    return cfg
+
+
+def _relative(rect, frame, angle=0.0):
+    """Where a text box starts that fills `rect` (left, top, right, bottom,
+    in the page units of the project, Y downwards), as a place of the axes
+    (0..1, Y upwards), the frame of the plot being `frame`.  A text box
+    stands on the middle of its first side: the left one, or for a text
+    turned upright the bottom one (the top one, turned the other way)."""
+    try:
+        left, top, right, bottom = (float(v) for v in frame)
+        x0, y0, x1, y1 = (float(v) for v in rect)
+    except (TypeError, ValueError):
+        return None
+    if right == left or bottom == top:
+        return None
+    turn = float(angle or 0.0) % 360.0
+    if 45.0 <= turn < 135.0:
+        px, py = (x0 + x1) / 2.0, y1
+    elif 225.0 <= turn < 315.0:
+        px, py = (x0 + x1) / 2.0, y0
+    else:
+        px, py = x0, (y0 + y1) / 2.0
+    x = (px - left) / (right - left)
+    y = (bottom - py) / (bottom - top)
+    if not (-0.5 <= x <= 1.5 and -0.5 <= y <= 1.5):
+        return None
+    return [round(x, 4), round(y, 4)]
+
+
+# -- what the two readers found, in one form -------------------------------
+#
+# sheet: {"key", "name", "columns": [{"key", "name", "values", "text"}]}
+#        the first column is the X of the sheet
+# graph: {"name", "title", "axes": {"x": cfg, "y": cfg, "y2": cfg},
+#         "curves": [curve], "notes": [note], "legend": bool,
+#         "errorbar": bool}
+# curve: {"sheet", "x" (column key or None: the row numbers), "y",
+#         "err" (error column or None), "label", "side", "style", "color",
+#         "linestyle", "linewidth", "marker", "markersize"}
+
+def _script_text(plain, up):
+    """A part written above (`up`) or below the line, as mathtext."""
+    plain = re.sub(r"([\\$%#&_{}^~])", r"\\\1", plain).replace(" ", r"\ ")
+    return f"${'^' if up else '_'}{{\\mathrm{{{plain or ' '}}}}}$"
+
+
+def _origin_text(text, reader, math=True):
+    """The text of an Origin label without its formatting codes; the codes
+    of characters (`\\(40)` is a bracket) are kept until the codes have
+    been taken away, superscripts and subscripts become mathtext (or stay
+    in the line, `math=False`: the name of a column)."""
+    text = str(text or "").replace("$", "\uE004")
+    # stand-ins, so that the brackets they are do not count as brackets
+    text = re.sub(r"\\\((\d{1,5})\)",
+                  lambda m: chr(0xF0000 + min(int(m.group(1)), 0xFFFF)), text)
+    text = re.sub(r"\\([+\-])\(([^()\\]*)\)",
+                  lambda m: ("\uE001" if m.group(1) == "+" else "\uE002")
+                  + m.group(2) + "\uE003", text)
+    text = reader.clean_origin_text(text)
+    text = re.sub("([\uE001\uE002])([^\uE003]*)\uE003",
+                  lambda m: (_script_text(m.group(2), m.group(1) == "\uE001")
+                             if math else m.group(2)), text)
+    text = text.replace("\uE004", r"\$" if math else "$")
+    return re.sub("[\U000F0000-\U000FFFFF]",
+                  lambda m: chr(ord(m.group()) - 0xF0000), text)
+
+
+def _origin_title(axis, reader):
+    """The title of an Origin axis: its own text with sub- and superscripts,
+    or the long name and units of the column it names (`%(?X)`)."""
+    if axis.title and "%(" not in axis.title:
+        return _origin_text(axis.title, reader)
+    return _origin_text(axis.title_resolved, reader)
+
+
+def _origin_parts(path):
+    reader = foreign_reader("opj_read")
+    project = reader.read_opj(str(path))
+    where, sheets, kinds = {}, [], {}
+    used = set()
+    for graph in project.graphs.values():
+        for layer in graph.layers:
+            for curve in layer.curves:
+                used.update((curve.x_dataset, curve.y_dataset))
+    for book in project.workbooks.values():
+        many = len(book.sheets) > 1
+        for sheet in book.sheets:
+            columns = [c for c in sheet.columns
+                       if any(_cell(v) is not None for v in c.values)
+                       or c.dataset in used]
+            if not columns:
+                continue
+            if not book.has_window and not any(c.dataset in used
+                                                for c in columns):
+                continue          # a table of Origin's own, never shown
+            # the X column first: APlot draws against the first column
+            xs = [c for c in columns if c.type == "X"]
+            if xs and columns[0] is not xs[0]:
+                columns.remove(xs[0])
+                columns.insert(0, xs[0])
+            title = book.label or book.name
+            name = f"{title} {sheet.name}" if many else title
+            key = (book.name, sheet.index)
+            entry = {"key": key, "name": _short(name), "columns": []}
+            for column in columns:
+                label = (_origin_text(column.long_name, reader, math=False)
+                         or column.name)
+                if column.units:
+                    label += f" ({_origin_text(column.units, reader, math=False)})"
+                values = column.values
+                if column.value_type == "Date":
+                    # Origin counts its days from 4713 BC, matplotlib from 1970
+                    values = [date_text(v - ORIGIN_DAY_1970)
+                              if isinstance(v, (int, float)) else v
+                              for v in values]
+                kinds[column.dataset] = (
+                    "date" if column.value_type == "Date" else
+                    "text" if any(isinstance(v, str) and v.strip()
+                                  for v in column.values) else "number")
+                entry["columns"].append({
+                    "key": column.dataset, "name": label,
+                    "values": [_cell(v) for v in values],
+                    "text": column.value_type in ("Text", "Date")})
+                where[column.dataset] = key
+            sheets.append(entry)
+
+    graphs = []
+    for graph in project.graphs.values():
+        layers = [layer for layer in graph.layers
+                  if any(c.y_dataset in where and not c.hidden
+                         for c in layer.curves)]
+        groups = []              # layers drawn over each other: one diagram
+        for layer in layers:
+            same = next((g for g in groups if g[0].rect and layer.rect and all(
+                abs(a - b) <= 0.02 * max(1, abs(g[0].rect[2] - g[0].rect[0]))
+                for a, b in zip(g[0].rect, layer.rect))), None)
+            if same is not None and len(same) == 1:
+                same.append(layer)
+            else:
+                groups.append([layer])
+        for number, group in enumerate(groups, start=1):
+            name = graph.name if len(groups) == 1 else f"{graph.name} ({number})"
+            graphs.append(_origin_graph(reader, graph, group, name, where,
+                                        kinds))
+    # what the reader says of every .opju file is no part that went missing
+    return sheets, graphs, [one for one in project.warnings
+                            if not one.startswith("opju: notes")]
+
+
+def _origin_axis_cfg(cfg, columns, kinds):
+    """An axis of an Origin graph whose curves draw `columns`: a range of
+    dates in Origin's day numbers is moved to matplotlib's, and the range
+    of names (Origin puts them at 1, 2, 3 ...) is left to APlot - names
+    that are dates are drawn at their dates there."""
+    found = {kinds.get(one) for one in columns if one}
+    if "date" in found and not cfg.get("auto"):
+        cfg = {**cfg, "min": cfg["min"] - ORIGIN_DAY_1970,
+               "max": cfg["max"] - ORIGIN_DAY_1970}
+    elif "text" in found:
+        cfg = {key: value for key, value in cfg.items()
+               if key in ("label", "scale")}
+        cfg["auto"] = True
+    return cfg
+
+
+def _origin_graph(reader, graph, layers, name, where, kinds=None):
+    kinds = kinds or {}
+    first = layers[0]
+    axes = {"x": _axis_cfg(_origin_title(first.x_axis, reader),
+                           first.x_axis.min, first.x_axis.max,
+                           first.x_axis.step, first.x_axis.scale),
+            "y": _axis_cfg(_origin_title(first.y_axis, reader),
+                           first.y_axis.min, first.y_axis.max,
+                           first.y_axis.step, first.y_axis.scale)}
+    curves, notes = [], []
+    legend = False
+    for side, layer in zip(("left", "right"), layers):
+        if side == "right":
+            axes["y2"] = _axis_cfg(
+                _origin_title(layer.y_axis, reader),
+                layer.y_axis.min, layer.y_axis.max, layer.y_axis.step,
+                layer.y_axis.scale)
+            axes["y2"]["direction"] = axes["y2"].get("direction", "standard")
+        entries = {}
+        for line in re.split(r"[\r\n]+", layer.legend or ""):
+            found = re.match(r"\s*\\l\((\d+)\)\s*(.*)", line)
+            if found and "%(" not in found.group(2):
+                entries[int(found.group(1))] = _origin_text(found.group(2), reader)
+        legend = legend or bool(layer.legend.strip())
+        for number, curve in enumerate(layer.curves, start=1):
+            if curve.hidden or curve.y_dataset not in where:
+                continue
+            style = ORIGIN_STYLES.get(curve.plot_type_code, "line_symbol")
+            color = _hex(curve.line_color)
+            if curve.plot_type_code == 201 or color is None:
+                color = _hex(curve.symbol_color) or color
+            if (isinstance(curve.line_color, dict)
+                    and curve.line_color.get("type") == "increment"):
+                start = next((i for i, (n, _h) in enumerate(reader.REGULAR_COLORS)
+                              if n == curve.line_color.get("start")), None)
+                if start is not None:
+                    color = reader.REGULAR_COLORS[
+                        (start + number - 1) % len(reader.REGULAR_COLORS)][1]
+            x_key = curve.x_dataset if curve.x_dataset in where and \
+                where.get(curve.x_dataset) == where[curve.y_dataset] else None
+            label = entries.get(number) or _origin_text(curve.y_label, reader) \
+                or curve.y_dataset
+            entry = {"sheet": where[curve.y_dataset], "x": x_key,
+                     "y": curve.y_dataset, "err": None, "label": label,
+                     "side": side, "style": style, "color": color,
+                     "linestyle": ORIGIN_LINES.get(curve.line_style, "-"),
+                     "linewidth": min(max(float(curve.line_width or 1.0), 0.3), 8.0)}
+            if style in ("scatter", "line_symbol"):
+                entry["marker"] = ORIGIN_MARKERS.get(curve.symbol_shape, "o")
+                entry["markersize"] = min(max(float(curve.symbol_size or 6) * 0.7,
+                                              2.0), 20.0)
+                entry["markerfacecolor"] = _hex(curve.symbol_fill_color) or color
+            curves.append(entry)
+        for text in layer.texts if side == "left" else ():
+            words = _origin_text(text.text, reader)
+            pos = _relative(text.rect, layer.rect, text.rotation)
+            if not words or pos is None or "%(" in words:
+                continue
+            notes.append({"text": words, "pos": pos,
+                          "angle": float(text.rotation or 0.0),
+                          "size": int(min(max(round((text.font_size or 22) * 0.55),
+                                              6), 28)),
+                          "color": _hex(text.color) or "#000000",
+                          "edge": "none", "face": "none"})
+    axes["x"] = _origin_axis_cfg(axes["x"], [c.x_dataset for layer in layers
+                                             for c in layer.curves], kinds)
+    for which, layer in zip(("y", "y2"), layers):
+        if which in axes:
+            axes[which] = _origin_axis_cfg(
+                axes[which], [c.y_dataset for c in layer.curves], kinds)
+    # the long name of a graph window is no title drawn on the graph
+    return {"name": _short(name), "title": "", "axes": axes,
+            "curves": curves, "notes": notes, "legend": legend,
+            "errorbar": False}
+
+
+def _prism_parts(path):
+    reader = foreign_reader("prism_read")
+    project = reader.read_prism(str(path))
+    where, sheets = {}, []
+    for number, table in enumerate(project.tables):
+        if not table.columns:
+            continue
+        key = ("table", number)
+        entry = {"key": key, "name": _short(table.title or f"Table {number + 1}"),
+                 "columns": []}
+        rows = max((c.n_rows for c in table.columns), default=0)
+
+        def add(column_key, name, values, text=False):
+            entry["columns"].append({"key": column_key, "name": name,
+                                     "values": [_cell(v) for v in values],
+                                     "text": text})
+        order = ([table.x] if table.x else []) + \
+            ([table.row_titles] if table.row_titles else [])
+        if not table.x and not table.row_titles:
+            add((key, "row"), "Row", range(1, rows + 1))
+        for column in order + list(table.y_columns):
+            title = column.title or column.role.upper()
+            many = len(column.values) > 1
+            for sub, values in enumerate(column.values):
+                sub_name = (column.subcolumn_names[sub]
+                            if sub < len(column.subcolumn_names) else str(sub + 1))
+                add((id(column), sub), f"{title} {sub_name}" if many else title,
+                    values, text=column.role == "row_titles")
+            if (many and column.role == "y"
+                    and column.format in ("replicates", "y_replicates")):
+                add((id(column), "mean"), f"{title} (mean)", column.mean())
+            if column.role == "y" and column.id is not None:
+                where.setdefault(("id", column.id), (key, column))
+        sheets.append(entry)
+
+    graphs = []
+    for graph in project.graphs:
+        drawn = []
+        for series in graph.series:
+            if not series.resolved or not series.has_stored_data:
+                continue
+            found = where.get(("id", series.dataset_id))
+            if found is None:
+                continue
+            drawn.append((series, found))
+        if not drawn:
+            continue
+        errorbar = all(len(column.values) >= 2
+                       and str(column.format).lower() in PRISM_ERROR_FORMATS
+                       for _s, (_k, column) in drawn)
+        curves = []
+        for series, (key, column) in drawn:
+            replicates = (len(column.values) > 1 and
+                          column.format in ("replicates", "y_replicates"))
+            y_key = (id(column), "mean") if replicates else (id(column), 0)
+            first = next(c for c in sheets if c["key"] == key)["columns"][0]["key"]
+            line = series.is_curve or series.symbol in (None, "none")
+            style = "line" if line else "scatter"
+            label = (reader._mpl_text(series.label_markup)
+                     if series.label_markup else series.label) or column.title
+            entry = {"sheet": key, "x": first, "y": y_key,
+                     "err": (id(column), 1) if errorbar else None,
+                     "label": label, "side": "left",
+                     "style": "errorbar" if errorbar else style,
+                     "color": _hex(series.color), "linestyle": "-",
+                     "linewidth": 1.5}
+            if not line:
+                entry["marker"] = PRISM_MARKERS.get(series.symbol, "o")
+                entry["markersize"] = 6.0
+                entry["markerfacecolor"] = entry["color"]
+            curves.append(entry)
+        axes = {}
+        for which in ("x", "y"):
+            axis = graph.axes.get(which)
+            title = (reader._mpl_text(axis.title_markup)
+                     if axis and axis.title_markup else axis.title if axis else "")
+            axes[which] = (_axis_cfg(title, axis.min, axis.max,
+                                     scale=axis.scale) if axis
+                           else {"auto": True, "label": ""})
+        notes = []
+        for text in graph.texts:
+            if text.role != "label" or text.hidden or not text.text.strip():
+                continue
+            pos = (_relative(text.rect, graph.frame, text.rotation)
+                   if graph.frame else None)
+            if pos is None:
+                continue
+            notes.append({"text": reader._mpl_text(text.markup.strip())
+                          if text.markup else text.text.strip(), "pos": pos,
+                          "angle": float(text.rotation or 0.0),
+                          "edge": "none", "face": "none"})
+        shown = [t for t in graph.texts if t.role == "title" and not t.hidden]
+        graphs.append({"name": _short(graph.title or "Graph"),
+                       "title": (reader._mpl_text(shown[0].markup)
+                                 if shown and shown[0].markup
+                                 else graph.graph_title), "axes": axes,
+                       "curves": curves, "notes": notes,
+                       "legend": bool(graph.legend), "errorbar": errorbar})
+    return sheets, graphs, []
+
+
+# -- from the parts to an APlot document -------------------------------------
+def _unique(name, taken):
+    """`name`, or `name (2)`, `name (3)` ... - the first that is free."""
+    name = str(name) or "Column"
+    candidate, count = name, 2
+    while candidate in taken:
+        candidate = f"{name} ({count})"
+        count += 1
+    taken.add(candidate)
+    return candidate
+
+
+def _rows_of(columns):
+    """The rows of a sheet, the empty rows at its end left out."""
+    length = 0
+    for values in columns:
+        for index in range(len(values) - 1, -1, -1):
+            if values[index] is not None:
+                length = max(length, index + 1)
+                break
+    return [[values[i] if i < len(values) else None for values in columns]
+            for i in range(length)]
+
+
+def _distinct_numbers(values):
+    """True when every value there is a number, and none comes twice."""
+    seen = set()
+    for value in values:
+        if value is None:
+            continue
+        if not isinstance(value, (int, float)) or value in seen:
+            return False
+        seen.add(value)
+    return True
+
+
+def foreign_parts_document(sheets, graphs, name="Imported"):
+    """The APlot document of the sheets and graphs of another program."""
+    by_key = {sheet["key"]: sheet for sheet in sheets}
+    users = {}
+    for number, graph in enumerate(graphs):
+        for curve in graph["curves"]:
+            users.setdefault(curve["sheet"], set()).add(number)
+
+    # which graphs draw their own sheets, glued together
+    direct, owner = {}, {}
+    for number, graph in enumerate(graphs):
+        chain, ok = [], bool(graph["curves"])
+        for curve in graph["curves"]:
+            sheet = by_key.get(curve["sheet"])
+            if (sheet is None or users.get(curve["sheet"]) != {number}
+                    or curve["x"] != sheet["columns"][0]["key"]
+                    or curve["y"] == curve["x"]):
+                ok = False
+                break
+            if curve["sheet"] not in chain:
+                chain.append(curve["sheet"])
+        # glued sheets are matched up row by row on their X values: that
+        # needs X values that are numbers, each of them once - a repeated
+        # X (the cycles of a voltammogram) would pair every row of one
+        # sheet with every row of the other
+        if ok and len(chain) > 1:
+            ok = all(_distinct_numbers(by_key[key]["columns"][0]["values"])
+                     for key in chain)
+        if ok:
+            direct[number] = chain
+            for key in chain:
+                owner[key] = number
+
+    tabs, place = [], {}          # place: sheet key -> (tab index, names)
+
+    def add_tab(title, columns, glued, ticks, taken_names):
+        """`columns`: [(key, name, values, text)]; `ticks`: {key: code}."""
+        names, axes, values = {}, {}, []
+        own = set()
+        for index, (key, column_name, cells, _text) in enumerate(columns):
+            blocked = (own | taken_names) if index else own
+            base = (f"{column_name} ({title})"
+                    if index and column_name in taken_names else column_name)
+            unique, count = base, 2
+            while unique in blocked:
+                unique = f"{base} ({count})"
+                count += 1
+            own.add(unique)
+            if index or not glued:     # the X of the group is taken too
+                taken_names.add(unique)
+            names[key] = unique
+            axes[unique] = "B" if index == 0 else ticks.get(key)
+            values.append(cells)
+        tabs.append({"name": title, "plot_with_previous": bool(glued),
+                     "columns": [names[key] for key, *_rest in columns],
+                     "rows": _rows_of(values), "axes": axes})
+        return len(tabs) - 1, names
+
+    sides = {}
+    for number, graph in enumerate(graphs):
+        for curve in graph["curves"]:
+            code = "R" if curve["side"] == "right" else "L"
+            sides[(number, curve["y"])] = code
+            if curve.get("err"):
+                sides[(number, curve["err"])] = code
+
+    done = set()
+    tab_names = set()
+    for sheet in sheets:
+        key = sheet["key"]
+        if key in done:
+            continue
+        number = owner.get(key)
+        chain = direct[number] if number is not None else [key]
+        taken = set()
+        for position, member in enumerate(chain):
+            data = by_key[member]
+            if number is None:
+                ticks = {c["key"]: (None if c["text"] else "L")
+                         for c in data["columns"][1:]}
+            else:
+                ticks = {c["key"]: sides.get((number, c["key"]))
+                         for c in data["columns"][1:]}
+            title = _unique(data["name"], tab_names)
+            place[member] = add_tab(
+                title, [(c["key"], c["name"], c["values"], c["text"])
+                        for c in data["columns"]],
+                position > 0, ticks, taken)
+            done.add(member)
+
+    plots = []
+    for number, graph in enumerate(graphs):
+        if not graph["curves"]:
+            continue
+        column_name = {}
+        if number in direct:
+            head = place[direct[number][0]][0]
+            for curve in graph["curves"]:
+                column_name[id(curve)] = place[curve["sheet"]][1][curve["y"]]
+        else:
+            # a sheet of its own, with copies of what it draws.  Curves
+            # drawn against different X columns come one block of rows
+            # after the other in it: the X column holds the X values of
+            # every block, and a curve has numbers only in its own block -
+            # the empty cells before and after it are no gap in the line
+            groups = {}
+            for curve in graph["curves"]:
+                groups.setdefault((curve["sheet"], curve["x"]), []).append(curve)
+            x_name, x_text, x_cells = None, False, []
+            ys, y_cells = [], {}
+            for (sheet_key, x_key), members in groups.items():
+                cells = {c["key"]: c for c in by_key[sheet_key]["columns"]}
+                block = []
+                for curve in members:
+                    for key in (curve["y"], curve.get("err")):
+                        if key in cells and (sheet_key, key) not in y_cells:
+                            block.append((sheet_key, key))
+                length = max((len(cells[key]["values"]) for _s, key in block),
+                             default=0)
+                if x_key in cells:
+                    values = list(cells[x_key]["values"][:length])
+                    x_name = x_name or cells[x_key]["name"]
+                    x_text = x_text or cells[x_key]["text"]
+                else:
+                    values = list(range(1, length + 1))
+                    x_name = x_name or "Row"
+                values += [None] * (length - len(values))
+                offset = len(x_cells)
+                x_cells.extend(values)
+                for item in block:
+                    own = cells[item[1]]["values"][:length]
+                    y_cells[item] = [None] * offset + list(own)
+                    ys.append(item)
+            # a copy is named after its curve (the text of its legend)
+            label = {(curve["sheet"], curve["y"]): curve["label"]
+                     for curve in graph["curves"]
+                     if curve["label"] and "$" not in curve["label"]}
+            columns = [("x", x_name or "X", x_cells, x_text)] + [
+                (item, label.get(item, by_key[item[0]]["columns"][
+                    [c["key"] for c in by_key[item[0]]["columns"]].index(item[1])
+                ]["name"]), y_cells[item], False) for item in ys]
+            ticks = {}
+            for curve in graph["curves"]:
+                code = "R" if curve["side"] == "right" else "L"
+                ticks[(curve["sheet"], curve["y"])] = code
+                if curve.get("err"):
+                    ticks[(curve["sheet"], curve["err"])] = code
+            head, names = add_tab(_unique(graph["name"], tab_names), columns,
+                                  False, ticks, set())
+            for curve in graph["curves"]:
+                column_name[id(curve)] = names[(curve["sheet"], curve["y"])]
+
+        styles = [curve["style"] for curve in graph["curves"]]
+        main = max(set(styles), key=styles.count)
+        series = []
+        for curve in graph["curves"]:
+            entry = {"column": column_name[id(curve)], "label": curve["label"],
+                     "axis": curve["side"], "plot_style": curve["style"],
+                     "linestyle": curve["linestyle"],
+                     "linewidth": curve["linewidth"], "visible": True}
+            if curve.get("color"):
+                entry["color"] = curve["color"]
+                entry["markeredgecolor"] = curve["color"]
+            if curve.get("marker"):
+                entry["marker"] = curve["marker"]
+                entry["markersize"] = curve["markersize"]
+                if curve.get("markerfacecolor"):
+                    entry["markerfacecolor"] = curve["markerfacecolor"]
+            elif curve["style"] == "line":
+                entry["marker"] = "None"
+            if curve["style"] in ("bar", "stacked_bar") and curve.get("color"):
+                entry["bar_cfg"] = {"color": curve["color"],
+                                    "edgecolor": curve["color"]}
+            series.append(entry)
+        state = {"plot_style": "errorbar" if graph["errorbar"] else main,
+                 "source_tab": head,
+                 "title": {"text": graph["title"] or ""},
+                 "legend": {"visible": bool(graph["legend"])},
+                 "axes": graph["axes"], "series": series,
+                 "notes": [{"name": f"note{i + 1}", **note}
+                           for i, note in enumerate(graph["notes"])]}
+        plots.append(state)
+
+    if not tabs:
+        raise ValueError("the project contains no data")
+    return {"format": "aplot", "version": 2, "application": APP_NAME,
+            "imported_from": name, "data": tabs[0], "tabs": tabs,
+            "plots": plots}
+
+
+def foreign_project_document(path):
+    """(document, warnings) of a GraphPad Prism or OriginLab Origin project."""
+    kind = foreign_kind(path)
+    if kind is None:
+        raise ValueError(f"{Path(str(path)).name} is not a project APlot can import")
+    reader = kind[1]
+    sheets, graphs, warnings = (_prism_parts(path) if reader == "prism_read"
+                                else _origin_parts(path))
+    document = foreign_parts_document(sheets, graphs, Path(str(path)).name)
+    return document, list(warnings or ())
+
+
+# The two readers, as they are kept on their own: opj_read.py (OriginLab
+# Origin .opj / .opju) and prism_read.py (GraphPad Prism .pzfx / .prism).
+# They are written into this file so that APlot stays one file; each is
+# made into a module of its own the first time it is needed
+# (`foreign_reader`), so their names never meet APlot's own.
+EMBEDDED_READERS = {
+    "opj_read": r'''#!/usr/bin/env python3
+"""
+opj_read.py - extract data and graph information from OriginLab project files
+(.opj and .opju).
+
+Pure Python (standard library only).  pandas and matplotlib are optional:
+  * pandas     -> Project.sheet_dataframe(...) returns DataFrames
+  * matplotlib -> --plot re-draws the Origin graphs as PNG files
+
+What is extracted
+  * every dataset (worksheet column, matrix sheet, function) with its values
+  * workbooks -> sheets -> columns, with column type (X/Y/...), value type
+    (numeric / text / date ...), long name, units, comments and column formula
+  * matrices (values reshaped to rows x columns)                       [.opj]
+  * graphs -> layers -> axes (range, step, scale, title), legend, text labels and
+    curves (plot type, which X/Y columns are plotted, line/symbol style, colours)
+  * notes, the Results Log, project parameters and the folder tree     [.opj]
+
+.opj  (classic binary project): the layout follows the open-source liborigin
+      project (OriginAnyParser), re-implemented here in Python.
+.opju (Origin 2018+ project): reverse-engineered for this script.  It holds the
+      same records as .opj, packed differently:
+        - headers are zero-run encoded blocks (flag 0x80/0x81 + varint length)
+        - numeric columns use FPC floating-point compression (FCM/DFCM
+          predictors, XOR residuals), run-length coded empty cells
+        - text cells are inline strings or references into an LZ4-compressed
+          string pool; Origin "storage" trees are length-prefixed and skipped
+      Datasets are decoded exactly.  Windows/graphs are located by
+      recognising their records in the stream, so a few exotic objects
+      (matrices, complex-valued columns, 3D/contour plots, notes, folder tree)
+      may be missing for .opju; undecodable datasets are listed as warnings.
+
+Command line
+  python opj_read.py project.opj                 # print a summary
+  python opj_read.py project.opju                # same for Origin 2018+ files
+  python opj_read.py project.opj -o out_dir      # write CSV per sheet + project.json
+  python opj_read.py project.opj -o out --plot   # ... and re-draw graphs as PNG
+  python opj_read.py project.opj --encoding cp1250   # e.g. Central-European texts
+
+Python use
+  from opj_read import read_opj                  # reads .opj and .opju
+  prj = read_opj("Nikon_F100_SN.opj")
+  for book in prj.workbooks.values():
+      for sheet in book.sheets:
+          print(book.name, sheet.name, [c.long_name or c.name for c in sheet.columns])
+  df = prj.sheet_dataframe("Book1", "Sheet1")        # needs pandas
+  g = prj.graphs["Graph1"]; print(g.layers[0].curves[0].y_dataset)
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import datetime as _dt
+import json
+import math
+import os
+import re
+import struct
+import sys
+from dataclasses import dataclass, field, asdict
+from typing import Any, Dict, List, Optional
+
+__all__ = ["read_opj", "Project", "OriginParseError"]
+
+MISSING_VALUE = -1.23456789e-300  # Origin's marker for an empty cell
+
+PLOT_TYPES = {
+    101: "Scatter3D", 103: "Surface3D", 183: "Vector3D", 184: "ScatterAndErrorBar3D",
+    185: "TernaryContour", 186: "PolarXrYTheta", 191: "SmithChart", 192: "Polar",
+    193: "BubbleIndexed", 194: "BubbleColorMapped", 200: "Line", 201: "Scatter",
+    202: "LineSymbol", 203: "Column", 204: "Area", 205: "HiLoClose", 206: "Box",
+    207: "ColumnFloat", 208: "Vector", 209: "PlotDot", 210: "Wall3D", 211: "Ribbon3D",
+    212: "Bar3D", 213: "ColumnStack", 214: "AreaStack", 215: "Bar", 216: "BarStack",
+    218: "FlowVector", 219: "Histogram", 220: "MatrixImage", 225: "Pie", 226: "Contour",
+    230: "Unknown", 231: "ErrorBar", 232: "TextPlot", 233: "XErrorBar",
+    236: "SurfaceColorMap", 237: "SurfaceColorFill", 238: "SurfaceWireframe",
+    239: "SurfaceBars", 240: "Line3D", 241: "Text3D", 242: "Mesh3D", 243: "XYZContour",
+    245: "XYZTriangular", 246: "LineSeries", 254: "YErrorBar", 255: "XYErrorBar",
+}
+AXIS_SCALES = {0: "linear", 1: "log10", 2: "probability", 3: "probit", 4: "reciprocal",
+               5: "offset_reciprocal", 6: "logit", 7: "ln", 8: "log2"}
+LINE_STYLES = {0: "solid", 1: "dash", 2: "dot", 3: "dash_dot", 4: "dash_dot_dot",
+               5: "short_dash", 6: "short_dot", 7: "short_dash_dot"}
+LINE_CONNECT = {0: "none", 1: "straight", 2: "2_point_segment", 3: "3_point_segment",
+                8: "b_spline", 9: "spline", 11: "step_horizontal", 12: "step_vertical",
+                13: "step_h_center", 14: "step_v_center", 15: "bezier"}
+COLUMN_TYPES = {3: "X", 0: "Y", 5: "Z", 6: "X-Error", 2: "Y-Error", 4: "Label"}
+REGULAR_COLORS = [  # (name, hex) for Origin's indexed colours
+    ("black", "#000000"), ("red", "#ff0000"), ("green", "#00ff00"), ("blue", "#0000ff"),
+    ("cyan", "#00ffff"), ("magenta", "#ff00ff"), ("yellow", "#ffff00"),
+    ("dark_yellow", "#808000"), ("navy", "#000080"), ("purple", "#800080"),
+    ("wine", "#800000"), ("olive", "#008000"), ("dark_cyan", "#008080"),
+    ("royal", "#0000a0"), ("orange", "#ff8000"), ("violet", "#8000ff"),
+    ("pink", "#ff0080"), ("white", "#ffffff"), ("light_gray", "#c0c0c0"),
+    ("gray", "#808080"), ("light_yellow", "#ffff80"), ("light_cyan", "#80ffff"),
+    ("light_magenta", "#ff80ff"), ("dark_gray", "#404040"),
+]
+# Origin stores dates as day numbers where 2440587.0 is 1970-01-01 00:00
+_ORIGIN_EPOCH_DAY = 2440587.0
+
+
+class OriginParseError(Exception):
+    pass
+
+
+# --------------------------------------------------------------------------- helpers
+def origin_day_to_datetime(value: Optional[float]) -> Optional[_dt.datetime]:
+    """Convert an Origin date/time number (Julian-day based) to a datetime."""
+    if value is None or not isinstance(value, (int, float)) or math.isnan(value):
+        return None
+    try:
+        return _dt.datetime(1970, 1, 1) + _dt.timedelta(days=value - _ORIGIN_EPOCH_DAY)
+    except (OverflowError, ValueError):
+        return None
+
+
+_GREEK = dict(zip("abgdezhqiklmnxoprstufcywABGDEZHQIKLMNXOPRSTUFCYWjJvV",
+                  "αβγδεζηθικλμνξοπρστυφχψωΑΒΓΔΕΖΗΘΙΚΛΜΝΞΟΠΡΣΤΥΦΧΨΩϕϑϖς"))
+_ESCAPE = re.compile(r"\\([a-zA-Z]+\d*|[+\-])(:[^()]*)?\(")
+
+
+def clean_origin_text(text: str) -> str:
+    r"""Strip Origin rich-text escapes such as \b(bold), \i(..), \+(sup), \-(sub),
+    \f:Arial(..), \p120(..); \g(..) is converted to Greek letters."""
+    if not text:
+        return text
+
+    def walk(s: str) -> str:
+        out, i = [], 0
+        while i < len(s):
+            m = _ESCAPE.match(s, i) if s[i] == "\\" else None
+            if not m:
+                out.append(s[i])
+                i += 1
+                continue
+            depth, j = 1, m.end()
+            while j < len(s) and depth:          # find the matching parenthesis
+                depth += {"(": 1, ")": -1}.get(s[j], 0)
+                j += 1
+            inner = walk(s[m.end():j - 1 if depth == 0 else j])
+            if m.group(1) == "g":
+                inner = "".join(_GREEK.get(ch, ch) for ch in inner)
+            out.append(inner)
+            i = j
+        return "".join(out)
+
+    return walk(text).replace("\r\n", "\n").strip()
+
+
+def _color(b: bytes) -> Dict[str, Any]:
+    """Decode a 4-byte Origin colour."""
+    if len(b) < 4:
+        return {"type": "unknown"}
+    c0, c1, c2, c3 = b[0], b[1], b[2], b[3]
+    if c3 == 0:
+        if c0 < 0x64:
+            return _regular(c0)
+        kind = {0: "indexing", 0x40: "mapping", 0x80: "rgb"}.get(c2, "column")
+        return {"type": kind, "column": c0 - 0x64}
+    if c3 == 1:
+        return {"type": "custom", "hex": "#%02x%02x%02x" % (c0, c1, c2)}
+    if c3 == 0x20:
+        d = _regular(c1)
+        return {"type": "increment", "start": d.get("name"), "hex": d.get("hex")}
+    if c3 == 0xFF:
+        if c0 == 0xFC:
+            return {"type": "none"}
+        if c0 == 0xF7:
+            return {"type": "automatic"}
+    return _regular(c0)
+
+
+def _regular(i: int) -> Dict[str, Any]:
+    if i < len(REGULAR_COLORS):
+        n, h = REGULAR_COLORS[i]
+        return {"type": "regular", "index": i, "name": n, "hex": h}
+    return {"type": "regular", "index": i}
+
+
+def _cstr(b: bytes) -> bytes:
+    i = b.find(b"\0")
+    return b if i < 0 else b[:i]
+
+
+# --------------------------------------------------------------------------- data model
+@dataclass
+class Dataset:
+    index: int
+    name: str                  # e.g. "Book1_B", "Book1_A1@5", "MBook1"
+    kind: str                  # "column", "matrix" or "function"
+    data_type: int
+    value_size: int
+    total_rows: int
+    first_row: int
+    last_row: int
+    values: List[Any] = field(default_factory=list)
+    book: str = ""
+    column: str = ""
+    sheet: int = 1             # 1-based sheet number inside the book
+    formula: str = ""          # for functions
+
+
+@dataclass
+class Column:
+    name: str                  # short name, e.g. "A"
+    dataset: str               # dataset name, e.g. "Book1_A"
+    type: str = "Y"            # X, Y, Z, X-Error, Y-Error, Label
+    value_type: str = ""       # Numeric, Text, Text&Numeric, Date, Time, Month, Day
+    long_name: str = ""
+    units: str = ""
+    comments: str = ""
+    formula: str = ""
+    width: int = 0
+    values: List[Any] = field(default_factory=list)
+
+    @property
+    def label(self) -> str:
+        return self.long_name or self.name
+
+
+@dataclass
+class Sheet:
+    name: str
+    index: int                 # 1-based
+    long_name: str = ""
+    columns: List[Column] = field(default_factory=list)
+
+    def column(self, name: str) -> Optional[Column]:
+        for c in self.columns:
+            if c.name == name or c.long_name == name:
+                return c
+        return None
+
+
+@dataclass
+class Workbook:
+    name: str
+    label: str = ""
+    template: str = ""
+    hidden: bool = False
+    created: Optional[str] = None
+    modified: Optional[str] = None
+    sheets: List[Sheet] = field(default_factory=list)
+    has_window: bool = False
+
+    def sheet(self, name_or_index) -> Optional[Sheet]:
+        for s in self.sheets:
+            if s.name == name_or_index or s.index == name_or_index:
+                return s
+        return None
+
+
+@dataclass
+class MatrixSheet:
+    name: str
+    dataset: str
+    rows: int = 0
+    columns: int = 0
+    formula: str = ""
+    x_range: Optional[List[float]] = None
+    y_range: Optional[List[float]] = None
+    values: List[Any] = field(default_factory=list)   # rows x columns (list of lists)
+
+
+@dataclass
+class Matrix:
+    name: str
+    label: str = ""
+    sheets: List[MatrixSheet] = field(default_factory=list)
+
+
+@dataclass
+class TextLabel:
+    name: str
+    text: str
+    text_clean: str = ""
+    rect: Optional[List[int]] = None
+    color: Optional[Dict[str, Any]] = None
+    font_size: int = 0
+    rotation: float = 0.0
+
+
+@dataclass
+class Axis:
+    min: float = 0.0
+    max: float = 0.0
+    step: float = 0.0
+    scale: str = "linear"
+    major_ticks: int = 0
+    minor_ticks: int = 0
+    title: str = ""            # raw Origin text, e.g. "%(?X)"
+    title_resolved: str = ""   # %(?X)/%(?Y) replaced by the column long name
+    title_top_or_right: str = ""
+
+
+@dataclass
+class Curve:
+    plot_type: str
+    plot_type_code: int
+    y_dataset: str = ""
+    x_dataset: str = ""
+    z_dataset: str = ""
+    y_label: str = ""          # long name (or short name) of the Y column
+    x_label: str = ""
+    hidden: bool = False
+    line_connect: str = ""
+    line_style: str = ""
+    line_width: float = 0.0
+    line_color: Optional[Dict[str, Any]] = None
+    symbol_shape: int = 0
+    symbol_size: float = 0.0
+    symbol_color: Optional[Dict[str, Any]] = None
+    symbol_fill_color: Optional[Dict[str, Any]] = None
+
+
+@dataclass
+class Layer:
+    index: int
+    x_axis: Axis = field(default_factory=Axis)
+    y_axis: Axis = field(default_factory=Axis)
+    z_axis: Axis = field(default_factory=Axis)
+    rect: Optional[List[int]] = None
+    legend: str = ""
+    legend_entries: List[str] = field(default_factory=list)
+    texts: List[TextLabel] = field(default_factory=list)
+    curves: List[Curve] = field(default_factory=list)
+
+
+@dataclass
+class Graph:
+    name: str
+    label: str = ""
+    template: str = ""
+    is_layout: bool = False
+    hidden: bool = False
+    width: int = 0
+    height: int = 0
+    created: Optional[str] = None
+    modified: Optional[str] = None
+    layers: List[Layer] = field(default_factory=list)
+
+
+@dataclass
+class Note:
+    name: str
+    label: str = ""
+    text: str = ""
+    created: Optional[str] = None
+    modified: Optional[str] = None
+
+
+@dataclass
+class Project:
+    path: str
+    version_string: str = ""
+    file_version: Optional[float] = None
+    datasets: List[Dataset] = field(default_factory=list)
+    workbooks: Dict[str, Workbook] = field(default_factory=dict)
+    matrices: Dict[str, Matrix] = field(default_factory=dict)
+    graphs: Dict[str, Graph] = field(default_factory=dict)
+    notes: List[Note] = field(default_factory=list)
+    results_log: str = ""
+    parameters: Dict[str, float] = field(default_factory=dict)
+    project_tree: Optional[Dict[str, Any]] = None
+    warnings: List[str] = field(default_factory=list)
+
+    # ---- convenience -------------------------------------------------------
+    def dataset(self, name: str) -> Optional[Dataset]:
+        for d in self.datasets:
+            if d.name == name:
+                return d
+        return None
+
+    def sheet_dataframe(self, book: str, sheet=1, use_long_names: bool = True,
+                        convert_dates: bool = True):
+        """Return a pandas DataFrame for one worksheet (sheet = name or 1-based index)."""
+        import pandas as pd
+        wb = self.workbooks[book]
+        sh = wb.sheet(sheet)
+        if sh is None:
+            raise KeyError(f"sheet {sheet!r} not found in {book}")
+        data, used = {}, set()
+        for c in sh.columns:
+            key = (c.long_name if use_long_names and c.long_name else c.name)
+            if key in used:
+                key = f"{key} ({c.name})"
+            used.add(key)
+            vals = list(c.values)
+            if convert_dates and c.value_type == "Date":
+                vals = [origin_day_to_datetime(v) if isinstance(v, (int, float)) else v
+                        for v in vals]
+            data[key] = pd.Series(vals, dtype=object)
+        df = pd.DataFrame(data)
+        return df.infer_objects()
+
+    def to_dict(self, include_values: bool = True) -> Dict[str, Any]:
+        d = asdict(self)
+        if not include_values:
+            d.pop("datasets", None)
+            for wb in d["workbooks"].values():
+                for s in wb["sheets"]:
+                    for c in s["columns"]:
+                        c["n_values"] = len(c.pop("values"))
+            for m in d["matrices"].values():
+                for s in m["sheets"]:
+                    s.pop("values", None)
+        else:
+            d.pop("datasets", None)   # same values are already inside workbooks/matrices
+        return d
+
+    def summary(self) -> str:
+        out = [f"File: {self.path}",
+               f"Origin file version: {self.version_string}"
+               + (f" (project version {self.file_version:g})" if self.file_version else ""),
+               f"Datasets: {len(self.datasets)}"]
+        for wb in self.workbooks.values():
+            out.append(f"\nWorkbook {wb.name}" + (f"  [{wb.label}]" if wb.label else "")
+                       + ("" if wb.has_window else "  (no window, embedded/hidden table)"))
+            for s in wb.sheets:
+                nrows = max((len(_trim_missing(c.values)) for c in s.columns), default=0)
+                out.append(f"  Sheet {s.index} '{s.name}'"
+                           + (f" ({s.long_name})" if s.long_name else "")
+                           + f": {len(s.columns)} columns, {nrows} rows")
+                for c in s.columns:
+                    vals = _trim_missing(c.values)
+                    preview = ", ".join(_fmt(v, c.value_type) for v in vals[:4])
+                    if len(vals) > 4:
+                        preview += ", ..."
+                    ln = f" '{c.long_name}'" if c.long_name else ""
+                    un = f" [{c.units}]" if c.units else ""
+                    out.append(f"    {c.name:<5} {c.type:<7} {c.value_type:<12}{ln}{un}"
+                               f"  n={len(vals)}  {preview}")
+        for m in self.matrices.values():
+            out.append(f"\nMatrix {m.name}")
+            for s in m.sheets:
+                out.append(f"  {s.name}: {s.rows} x {s.columns}")
+        for g in self.graphs.values():
+            out.append(f"\nGraph {g.name}" + (f"  [{g.label}]" if g.label else "")
+                       + f"  template={g.template}")
+            for L in g.layers:
+                out.append(f"  Layer {L.index}: X [{L.x_axis.min:g} .. {L.x_axis.max:g}] "
+                           f"{L.x_axis.scale}, title={L.x_axis.title_resolved or L.x_axis.title!r}")
+                out.append(f"           Y [{L.y_axis.min:g} .. {L.y_axis.max:g}] "
+                           f"{L.y_axis.scale}, title={L.y_axis.title_resolved or L.y_axis.title!r}")
+                for i, cv in enumerate(L.curves, 1):
+                    out.append(f"    curve {i}: {cv.plot_type:<10} Y={cv.y_dataset} "
+                               f"({cv.y_label})  X={cv.x_dataset} ({cv.x_label})"
+                               + ("  hidden" if cv.hidden else ""))
+                if L.legend:
+                    out.append(f"    legend: {L.legend_entries}")
+                for t in L.texts:
+                    out.append(f"    text '{t.name}': {t.text_clean!r}")
+        for n in self.notes:
+            out.append(f"\nNote {n.name}: {len(n.text)} chars")
+        if self.results_log.strip():
+            out.append(f"\nResults log: {len(self.results_log)} chars")
+        if self.parameters:
+            out.append(f"\nParameters: {self.parameters}")
+        if self.project_tree:
+            out.append("\nProject tree:")
+            out.extend(_tree_lines(self.project_tree, 1))
+        for w in self.warnings:
+            out.append(f"WARNING: {w}")
+        return "\n".join(out)
+
+
+def _trim_missing(values: List[Any]) -> List[Any]:
+    """Drop trailing empty cells."""
+    n = len(values)
+    while n and (values[n - 1] is None or values[n - 1] == ""):
+        n -= 1
+    return values[:n]
+
+
+def _fmt(v, vtype=""):
+    if v is None:
+        return "--"
+    if vtype == "Date" and isinstance(v, (int, float)):
+        d = origin_day_to_datetime(v)
+        if d:
+            return d.strftime("%Y-%m-%d") if d.time() == _dt.time(0) else d.isoformat(" ")
+    if isinstance(v, float):
+        return f"{v:.6g}"
+    return repr(v)
+
+
+def _tree_lines(node, depth):
+    lines = ["  " * depth + f"[{node['name'] or '/'}]"]
+    for item in node.get("items", []):
+        lines.append("  " * (depth + 1) + f"{item['name']} ({item['type']})")
+    for sub in node.get("folders", []):
+        lines.extend(_tree_lines(sub, depth + 1))
+    return lines
+
+
+# --------------------------------------------------------------------------- parser
+class _Parser:
+    def __init__(self, data: bytes, path: str, encoding: str = "auto"):
+        self.d = data
+        self.pos = 0
+        self.enc = encoding
+        self.prj = Project(path=path)
+        self.window_objects: List[tuple] = []   # (kind, name) by window object index
+        self._col_order: Dict[int, List[str]] = {}   # id(sheet) -> column names in window order
+
+    # ---- low-level --------------------------------------------------------
+    def _text(self, b: bytes) -> str:
+        b = _cstr(b)
+        if self.enc == "auto":
+            try:
+                return b.decode("utf-8")
+            except UnicodeDecodeError:
+                return b.decode("cp1252", errors="replace")
+        return b.decode(self.enc, errors="replace")
+
+    def _size(self) -> int:
+        if self.pos + 5 > len(self.d):
+            raise OriginParseError(f"unexpected end of file at {self.pos}")
+        n = struct.unpack_from("<I", self.d, self.pos)[0]
+        if self.d[self.pos + 4] != 0x0A:
+            raise OriginParseError(f"bad block delimiter at offset {self.pos + 4}")
+        self.pos += 5
+        return n
+
+    def _blob(self, n: int) -> bytes:
+        if n == 0:
+            return b""
+        end = self.pos + n
+        if end >= len(self.d) or self.d[end] != 0x0A:
+            raise OriginParseError(f"bad block end at offset {end}")
+        b = self.d[self.pos:end]
+        self.pos = end + 1
+        return b
+
+    def _block(self) -> bytes:
+        return self._blob(self._size())
+
+    # ---- top level ----------------------------------------------------------
+    def parse(self) -> Project:
+        nl = self.d.find(b"\n")
+        head = self.d[:nl].decode("latin1", errors="replace")
+        if not head.startswith("CPYA"):
+            raise OriginParseError("not an Origin project file (missing CPYA signature)")
+        self.prj.version_string = head.rstrip("#").strip()
+        self.pos = nl + 1
+
+        gh = self._block()
+        if len(gh) > 0x23:
+            v = struct.unpack_from("<d", gh, 0x1B)[0]
+            if 0 < v < 1000:
+                self.prj.file_version = round(v, 4)
+        if self._size() != 0:
+            raise OriginParseError("bad global header end mark")
+
+        # datasets
+        while self._dataset():
+            pass
+        self._build_workbooks_from_datasets()
+
+        # windows
+        while self._window():
+            pass
+
+        # remaining sections are optional / best effort
+        for step in (self._parameters, self._notes, self._project_tree):
+            if self.pos >= len(self.d):
+                break
+            try:
+                step()
+            except (OriginParseError, struct.error, IndexError) as e:
+                self.prj.warnings.append(f"{step.__name__.strip('_')}: {e}")
+                break
+        self._resolve_graph_labels()
+        return self.prj
+
+    # ---- datasets ---------------------------------------------------------------
+    def _dataset(self) -> bool:
+        n = self._size()
+        if n == 0:
+            return False
+        h = self._blob(n)
+        data = self._block()
+        mask_n = self._size()
+        self._blob(mask_n)
+
+        ds = self._dataset_from_header(h)
+        dtu = h[0x3F]
+        if ds.kind == "column":
+            ds.values = self._column_values(data, ds.data_type, dtu, ds.value_size)
+        elif ds.kind == "function":
+            ds.formula = self._text(data)
+        else:
+            ds.values = self._matrix_values(data, ds.data_type, dtu, ds.value_size)
+        self.prj.datasets.append(ds)
+        return True
+
+    def _dataset_from_header(self, h: bytes) -> Dataset:
+        data_type = struct.unpack_from("<H", h, 0x16)[0]
+        vs = h[0x3D] or 8
+        total, first, last = struct.unpack_from("<iii", h, 0x19)
+        full = self._text(h[0x58:0x58 + 25])
+        ds = Dataset(index=len(self.prj.datasets), name=full, kind="column",
+                     data_type=data_type, value_size=vs, total_rows=total,
+                     first_row=first, last_row=last)
+        if "_" in full:
+            book, col = full.rsplit("_", 1)
+            sheet = 1
+            if "@" in col:
+                col, s = col.split("@", 1)
+                try:
+                    sheet = int(s)
+                except ValueError:
+                    sheet = 1
+            ds.book, ds.column, ds.sheet = book, col, sheet
+        elif data_type == 0x6081:
+            ds.kind = "function"
+        else:
+            ds.kind = "matrix"
+            ds.book = full.split("@", 1)[0]
+            if "@" in full:
+                try:
+                    ds.sheet = int(full.split("@", 1)[1])
+                except ValueError:
+                    pass
+        return ds
+
+    def _column_values(self, data: bytes, dt: int, dtu: int, vs: int) -> List[Any]:
+        out: List[Any] = []
+        n = len(data) // vs
+        if vs <= 8:
+            fmt = self._numfmt(dt, dtu, vs)
+            for i in range(n):
+                v = struct.unpack_from(fmt, data, i * vs)[0]
+                out.append(None if (fmt == "<d" and v == MISSING_VALUE) else v)
+        elif dt & 0x100:  # Text & Numeric: 2-byte flag + payload
+            for i in range(n):
+                o = i * vs
+                if data[o] == 1:
+                    out.append(self._text(data[o + 2:o + vs]))
+                else:
+                    v = struct.unpack_from("<d", data, o + 2)[0]
+                    out.append(None if v == MISSING_VALUE else v)
+        else:  # pure text
+            for i in range(n):
+                out.append(self._text(data[i * vs:(i + 1) * vs]))
+        return out
+
+    @staticmethod
+    def _numfmt(dt: int, dtu: int, vs: int) -> str:
+        unsigned = bool(dtu & 0x08)
+        if vs == 8:
+            return "<d"
+        if vs == 4:
+            if dt & 0x0800:
+                return "<I" if unsigned else "<i"
+            return "<f"
+        if vs == 2:
+            return "<H" if unsigned else "<h"
+        if vs == 1:
+            return "<B" if unsigned else "<b"
+        return "<%dB" % vs
+
+    def _matrix_values(self, data: bytes, dt: int, dtu: int, vs: int) -> List[Any]:
+        fmt = {0x6001: "<d", 0x6003: "<f", 0x6801: "<i", 0x6803: "<h", 0x6821: "<b"}.get(dt)
+        if fmt is None:
+            fmt = self._numfmt(dt, dtu, vs)
+        if dtu == 8 and fmt in ("<i", "<h", "<b"):
+            fmt = fmt.upper()
+        size = struct.calcsize(fmt)
+        out = []
+        for i in range(len(data) // size):
+            v = struct.unpack_from(fmt, data, i * size)[0]
+            out.append(None if (fmt == "<d" and v == MISSING_VALUE) else v)
+        return out
+
+    def _build_workbooks_from_datasets(self):
+        for ds in self.prj.datasets:
+            if ds.kind == "column":
+                wb = self.prj.workbooks.setdefault(ds.book, Workbook(name=ds.book))
+                sh = wb.sheet(ds.sheet)
+                if sh is None:
+                    sh = Sheet(name=f"Sheet{ds.sheet}", index=ds.sheet)
+                    wb.sheets.append(sh)
+                    wb.sheets.sort(key=lambda s: s.index)
+                vtype = "Text&Numeric" if (ds.value_size > 8 and ds.data_type & 0x100) else (
+                    "Text" if ds.value_size > 8 else "Numeric")
+                sh.columns.append(Column(name=ds.column, dataset=ds.name,
+                                         value_type=vtype, values=ds.values))
+            elif ds.kind == "matrix":
+                m = self.prj.matrices.setdefault(ds.book, Matrix(name=ds.book))
+                m.sheets.append(MatrixSheet(name=ds.name, dataset=ds.name, values=ds.values))
+
+    # ---- windows -------------------------------------------------------------
+    def _window(self) -> bool:
+        n = self._size()
+        if n == 0:
+            return False
+        h = self._blob(n)
+        kind, obj = self._window_from_header(h)
+        li = 0
+        while self._layer(kind, obj, li):
+            li += 1
+        return True
+
+    def _window_from_header(self, h: bytes):
+        name = self._text(h[0x02:0x02 + 25])
+        label = ""
+        if len(h) > 0xC3:
+            label = self._text(h[0xC3:]).split("@${", 1)[0].strip()
+        created = modified = None
+        if len(h) > 0x82:
+            c, m = struct.unpack_from("<dd", h, 0x73)
+            created = _iso(origin_day_to_datetime(c))
+            modified = _iso(origin_day_to_datetime(m))
+        hidden = bool(h[0x69] & 0x08) if len(h) > 0x69 else False
+        template = self._text(h[0x45:0x45 + 20]) if len(h) > 0x59 else ""
+
+        if name in self.prj.workbooks:
+            wb = self.prj.workbooks[name]
+            wb.label, wb.template, wb.hidden = label, template, hidden
+            wb.created, wb.modified, wb.has_window = created, modified, True
+            kind, obj = "workbook", wb
+        elif name in self.prj.matrices:
+            mx = self.prj.matrices[name]
+            mx.label = label
+            kind, obj = "matrix", mx
+        else:
+            g = Graph(name=name, label=label, template=template, hidden=hidden,
+                      created=created, modified=modified, is_layout=(template == "LAYOUT"))
+            if len(h) > 0x27:
+                g.width, g.height = struct.unpack_from("<hh", h, 0x23)
+            self.prj.graphs[name] = g
+            kind, obj = ("layout" if g.is_layout else "graph"), g
+        self.window_objects.append((kind, name))
+        return kind, obj
+
+    def _layer(self, kind: str, obj, li: int) -> bool:
+        n = self._size()
+        if n == 0:
+            return False
+        h = self._blob(n)
+        ctx = self._layer_from_header(kind, obj, li, h)
+        self._annotation_list(ctx)
+        while self._curve(ctx):
+            pass
+        while self._size_skip():      # axis breaks
+            pass
+        for _ in range(3):            # x, y, z axis parameters
+            while self._size_skip():
+                pass
+        return True
+
+    def _layer_from_header(self, kind: str, obj, li: int, h: bytes,
+                           sheet_name: str = "") -> Dict[str, Any]:
+        ctx: Dict[str, Any] = {"kind": kind, "obj": obj, "li": li}
+
+        if kind == "workbook":
+            sh = obj.sheet(li + 1)
+            if sh is None:
+                sh = Sheet(name=f"Sheet{li + 1}", index=li + 1)
+                obj.sheets.append(sh)
+                obj.sheets.sort(key=lambda s: s.index)
+            nm = sheet_name
+            if not nm and len(h) > 0xD2:
+                nm = self._text(h[0xD2:0xD2 + 32])
+            if nm:
+                sh.name = nm
+            ctx["sheet"] = sh
+        elif kind == "matrix":
+            ms = obj.sheets[li] if li < len(obj.sheets) else None
+            if ms is not None:
+                cols = struct.unpack_from("<H", h, 0x2B)[0]
+                rows = struct.unpack_from("<H", h, 0x52)[0]
+                ms.rows, ms.columns = rows, cols
+                if len(h) > 0xD2:
+                    nm = self._text(h[0xD2:0xD2 + 32])
+                    if nm:
+                        ms.name = nm
+                if rows and cols and len(ms.values) >= rows * cols:
+                    flat = ms.values
+                    ms.values = [flat[r * cols:(r + 1) * cols] for r in range(rows)]
+            ctx["msheet"] = ms
+        else:
+            L = Layer(index=li + 1)
+            x0, x1, xs = struct.unpack_from("<3d", h, 0x0F)
+            y0, y1, ys = struct.unpack_from("<3d", h, 0x3A)
+            L.x_axis = Axis(min=x0, max=x1, step=xs, major_ticks=h[0x2B], minor_ticks=h[0x37],
+                            scale=AXIS_SCALES.get(h[0x38], str(h[0x38])))
+            L.y_axis = Axis(min=y0, max=y1, step=ys, major_ticks=h[0x56], minor_ticks=h[0x62],
+                            scale=AXIS_SCALES.get(h[0x63], str(h[0x63])))
+            L.rect = list(struct.unpack_from("<4h", h, 0x71))
+            obj.layers.append(L)
+            ctx["layer"] = L
+        return ctx
+
+    def _size_skip(self) -> bool:
+        n = self._size()
+        if n == 0:
+            return False
+        self._blob(n)
+        return True
+
+    def _annotation_list(self, ctx):
+        while self._annotation(ctx):
+            pass
+
+    def _annotation(self, ctx) -> bool:
+        n = self._size()
+        if n == 0:
+            return False
+        hd = self._blob(n)
+        n1 = self._size()
+        d1 = self._blob(n1)
+        n2 = self._size()
+        if n1 in (0x5E, 0x0A) and n2 == 0x04:   # group of annotations
+            self._annotation_list(ctx)
+            d2 = b""
+        else:
+            d2 = self._blob(n2)
+        n3 = self._size()
+        self._blob(n3)
+        name = self._text(hd[0x46:0x46 + 41])
+        self._annotation_props(ctx, name, hd, d1, d2)
+        return True
+
+    def _annotation_props(self, ctx, name, hd, d1, d2):
+        kind = ctx["kind"]
+        if kind == "workbook":
+            sh: Sheet = ctx["sheet"]
+            col = sh.column(name)
+            if col is not None and not col.formula:
+                col.formula = self._text(d1)
+            elif name == "__LONGNAME":
+                sh.long_name = self._text(d1)
+            return
+        if kind == "matrix":
+            ms: Optional[MatrixSheet] = ctx.get("msheet")
+            if ms is None:
+                return
+            txt = self._text(d1)
+            if name == "MV":
+                ms.formula = txt
+            else:
+                try:
+                    val = float(txt)
+                except ValueError:
+                    return
+                if name in ("X1", "X2"):
+                    ms.x_range = ms.x_range or [0.0, 0.0]
+                    ms.x_range[0 if name == "X1" else 1] = val
+                elif name in ("Y1", "Y2"):
+                    ms.y_range = ms.y_range or [0.0, 0.0]
+                    ms.y_range[0 if name == "Y1" else 1] = val
+            return
+
+        L: Layer = ctx["layer"]
+        text = self._text(d2) if d2 else ""
+        if name in ("XB", "XT", "YL", "YR", "ZF", "ZB"):
+            ax = {"X": L.x_axis, "Y": L.y_axis, "Z": L.z_axis}[name[0]]
+            if name in ("XB", "YL", "ZF"):
+                ax.title = text
+            else:
+                ax.title_top_or_right = text
+            return
+        if name == "Legend":
+            L.legend = text
+            return
+        if name == "3D" and len(d2) >= 0x2A:
+            z0, z1, zs = struct.unpack_from("<3d", d2, 0)
+            L.z_axis.min, L.z_axis.max, L.z_axis.step = z0, z1, zs
+            L.z_axis.scale = AXIS_SCALES.get(d2[0x29], str(d2[0x29]))
+            return
+        ankind = hd[0x02] if len(hd) > 2 else 0xFF
+        if ankind == 0 and text and not name.startswith("_") and name != "DelData":
+            rect = list(struct.unpack_from("<4h", hd, 0x03)) if len(hd) >= 0x0B else None
+            rot = struct.unpack_from("<h", d1, 0x02)[0] / 10 if len(d1) >= 4 else 0
+            L.texts.append(TextLabel(name=name, text=text, text_clean=clean_origin_text(text),
+                                     rect=rect, color=_color(hd[0x33:0x37]),
+                                     font_size=d1[0x04] if len(d1) > 4 else 0, rotation=rot))
+
+    # ---- curves / worksheet columns -----------------------------------------------
+    def _curve(self, ctx) -> bool:
+        n = self._size()
+        if n == 0:
+            return False
+        h = self._blob(n)
+        dn = self._size()
+        dt = self._blob(dn)
+        kind = ctx["kind"]
+        if kind == "workbook":
+            self._column_props(ctx["obj"], ctx["sheet"], h, dt)
+        elif kind in ("graph", "layout"):
+            self._curve_props(ctx["layer"], h)
+        return True
+
+    def _column_props(self, wb: Workbook, sh: Sheet, h: bytes, dt: bytes):
+        name = self._text(h[0x12:])
+        order = self._col_order.setdefault(id(sh), [])
+        if name not in order:
+            order.append(name)
+        col = None
+        for c in sh.columns:
+            if c.name == name:
+                col = c
+                break
+        if col is None:
+            ds_name = f"{wb.name}_{name}" + (f"@{sh.index}" if sh.index > 1 else "")
+            ds = self.prj.dataset(ds_name)
+            col = Column(name=name, dataset=ds_name, values=ds.values if ds else [])
+            sh.columns.append(col)
+        col.type = COLUMN_TYPES.get(h[0x11], "None")
+        if len(h) > 0x4B:
+            w = struct.unpack_from("<H", h, 0x4A)[0] // 10
+            col.width = w or 8
+        c1 = h[0x1E]
+        if c1 in (0x00, 0x10, 0x20, 0x30):
+            col.value_type = "Numeric"
+        elif c1 in (0x09, 0x19, 0x29, 0x39):
+            col.value_type = "Text&Numeric"
+        elif c1 == 0x02:
+            col.value_type = "Time"
+        elif c1 in (0x03, 0x33):
+            col.value_type = "Date"
+        elif c1 in (0x04, 0x34):
+            col.value_type = "Month"
+        elif c1 in (0x05, 0x35):
+            col.value_type = "Day"
+        elif c1 == 0x31:
+            col.value_type = "Text"
+        if dt:
+            lab = self._text(dt).split("@${", 1)[0]
+            parts = lab.split("\r\n")
+            col.long_name = parts[0].strip()
+            if len(parts) > 1:
+                col.units = parts[1].strip()
+            if len(parts) > 2:
+                col.comments = "\n".join(parts[2:]).strip()
+
+    def _ds_name(self, idx_1based: int) -> str:
+        i = idx_1based - 1
+        if 0 <= i < len(self.prj.datasets):
+            return self.prj.datasets[i].name
+        return ""
+
+    def _curve_props(self, L: Layer, h: bytes):
+        code = h[0x4C]
+        cv = Curve(plot_type=PLOT_TYPES.get(code, f"type{code}"), plot_type_code=code)
+        cv.hidden = h[0x26] == 33
+        y = self._ds_name(struct.unpack_from("<H", h, 0x04)[0])
+        x = self._ds_name(struct.unpack_from("<H", h, 0x23)[0])
+        z = ""
+        if len(h) > 0x4E:
+            z = self._ds_name(struct.unpack_from("<H", h, 0x4D)[0])
+        is3d = code in (101, 103, 240, 242, 243, 245) or code in (226,)
+        if is3d:
+            cv.z_dataset, cv.y_dataset, cv.x_dataset = y, x, z
+        else:
+            cv.y_dataset, cv.x_dataset = y, x
+        cv.line_connect = LINE_CONNECT.get(h[0x11], str(h[0x11]))
+        cv.line_style = LINE_STYLES.get(h[0x12], str(h[0x12]))
+        cv.line_width = struct.unpack_from("<H", h, 0x15)[0] / 500.0
+        cv.symbol_shape = h[0x17]
+        cv.symbol_size = struct.unpack_from("<H", h, 0x19)[0] / 500.0
+        if len(h) > 0x16E:
+            cv.line_color = _color(h[0x16A:0x16E])
+            cv.symbol_fill_color = _color(h[0x12E:0x132])
+            cv.symbol_color = _color(h[0x132:0x136])
+        L.curves.append(cv)
+
+    # ---- trailing sections -----------------------------------------------------
+    def _line(self) -> bytes:
+        nl = self.d.find(b"\n", self.pos)
+        if nl < 0:
+            raise OriginParseError("unterminated line")
+        b = self.d[self.pos:nl]
+        self.pos = nl + 1
+        return b
+
+    def _parameters(self):
+        while True:
+            name = self._line()
+            if not name or name[0] == 0:
+                self._size()       # end-of-parameters mark (0)
+                return
+            v = struct.unpack_from("<d", self.d, self.pos)[0]
+            self.pos += 8
+            if self.d[self.pos] != 0x0A:
+                raise OriginParseError("bad parameter delimiter")
+            self.pos += 1
+            self.prj.parameters[self._text(name)] = v
+
+    def _notes(self):
+        while True:
+            n = self._size()
+            if n == 0:
+                return
+            hd = self._blob(n)
+            label = self._text(self._block())
+            content = self._block()
+            l, t, r, b = struct.unpack_from("<4i", hd, 0) if len(hd) >= 16 else (0, 0, 0, 0)
+            if not r or not b:
+                self.prj.results_log = self._text(content)
+                continue
+            note = Note(name=label)
+            if len(hd) >= 0x30:
+                c, m = struct.unpack_from("<dd", hd, 0x20)
+                note.created = _iso(origin_day_to_datetime(c))
+                note.modified = _iso(origin_day_to_datetime(m))
+            lablen = struct.unpack_from("<I", hd, 0x3C)[0] if len(hd) >= 0x40 else 0
+            if lablen > 1:
+                note.label = self._text(content[:lablen])
+                note.text = self._text(content[lablen:])
+            else:
+                note.text = self._text(content)
+            self.prj.notes.append(note)
+
+    def _project_tree(self):
+        self._block()
+        self._block()
+        root = self._folder()
+        self.prj.project_tree = root
+        self._size()
+
+    def _folder(self) -> Dict[str, Any]:
+        self._block()                     # folder header
+        self._size()                      # end of header mark (0)
+        name = self._text(self._block())
+        nprops = self._size()
+        for _ in range(nprops):
+            self._block()
+        node: Dict[str, Any] = {"name": name, "items": [], "folders": []}
+        nfiles = struct.unpack("<I", self._block()[:4])[0]
+        for _ in range(nfiles):
+            self._block()                 # preamble
+            leaf = self._block()
+            self._size()                  # end mark
+            ftype, oid = struct.unpack_from("<II", leaf, 0)
+            if ftype == 0x100000:
+                nm = self.prj.notes[oid].name if oid < len(self.prj.notes) else f"note{oid}"
+                node["items"].append({"name": nm, "type": "note"})
+            elif oid < len(self.window_objects):
+                k, nm = self.window_objects[oid]
+                node["items"].append({"name": nm, "type": k})
+            else:
+                node["items"].append({"name": f"object{oid}", "type": "unknown"})
+        nfolders = struct.unpack("<I", self._block()[:4])[0]
+        for _ in range(nfolders):
+            node["folders"].append(self._folder())
+        return node
+
+    # ---- post-processing -----------------------------------------------------
+    def _column_by_dataset(self, ds_name: str) -> Optional[Column]:
+        ds = self.prj.dataset(ds_name)
+        if ds is None or ds.kind != "column":
+            return None
+        wb = self.prj.workbooks.get(ds.book)
+        sh = wb.sheet(ds.sheet) if wb else None
+        if sh is None:
+            return None
+        for c in sh.columns:
+            if c.dataset == ds_name or c.name == ds.column:
+                return c
+        return None
+
+    def _order_columns(self):
+        """Columns in the order Origin shows them: window order when known,
+        otherwise natural column-name order (A, B, ..., Z, AA, ...)."""
+        for wb in self.prj.workbooks.values():
+            for sh in wb.sheets:
+                order = self._col_order.get(id(sh))
+                if order:
+                    rank = {n: i for i, n in enumerate(order)}
+                    sh.columns.sort(key=lambda c: rank.get(c.name, len(rank)))
+                else:
+                    sh.columns.sort(key=lambda c: (len(c.name), c.name))
+
+    def _resolve_graph_labels(self):
+        self._order_columns()
+        for g in self.prj.graphs.values():
+            for L in g.layers:
+                for cv in L.curves:
+                    for attr, ds in (("y_label", cv.y_dataset), ("x_label", cv.x_dataset)):
+                        c = self._column_by_dataset(ds)
+                        setattr(cv, attr, (c.label if c else "") or ds)
+                first = L.curves[0] if L.curves else None
+                for ax, lab in ((L.x_axis, first.x_label if first else ""),
+                                (L.y_axis, first.y_label if first else "")):
+                    t = ax.title
+                    t = t.replace("%(?X)", L.curves[0].x_label if first else "")
+                    t = t.replace("%(?Y)", L.curves[0].y_label if first else "")
+                    ax.title_resolved = clean_origin_text(t)
+                if L.legend:
+                    entries = []
+                    for m in re.finditer(r"%\((\d+)[^)]*\)", L.legend):
+                        k = int(m.group(1)) - 1
+                        if 0 <= k < len(L.curves):
+                            entries.append(L.curves[k].y_label)
+                    if not entries:
+                        entries = [clean_origin_text(re.sub(r"\\l\(\d+\)", "", L.legend))]
+                    L.legend_entries = entries
+
+
+def _iso(d: Optional[_dt.datetime]) -> Optional[str]:
+    return d.isoformat(sep=" ", timespec="seconds") if d else None
+
+
+# --------------------------------------------------------------------------- .opju codecs
+_M64 = (1 << 64) - 1
+_IDENT = re.compile(rb"[A-Za-z_][A-Za-z0-9_\-]{0,24}\0")
+_ANN_NAME = re.compile(rb"[A-Za-z0-9_&.\-]{1,40}\0")
+_STORAGE_NAME = re.compile(rb"[A-Za-z0-9_#\-.]+")
+
+
+def _varint(b: bytes, p: int):
+    r = s = 0
+    while True:
+        if p >= len(b):
+            raise OriginParseError("varint past end of data")
+        c = b[p]
+        p += 1
+        r |= (c & 0x7F) << s
+        s += 7
+        if c < 0x80:
+            return r, p
+        if s > 63:
+            raise OriginParseError("bad varint")
+
+
+def _zrle(b: bytes, p: int, comp_len: Optional[int] = None,
+          out_len: Optional[int] = None):
+    """Decode Origin's run-length scheme: 0x00-0x7F -> n literal bytes follow,
+    0x80-0xBF -> (t&0x3F)+3 zero bytes, 0xC0-0xFF -> (t&0x3F)+3 copies of the
+    next byte.  Give either the compressed length or the decoded length."""
+    out = bytearray()
+    end = p + comp_len if comp_len is not None else len(b)
+    if end > len(b):
+        raise OriginParseError("block past end of file")
+    while (p < end) if comp_len is not None else (len(out) < out_len):
+        if p >= end:
+            raise OriginParseError("truncated block")
+        t = b[p]
+        p += 1
+        if t >= 0xC0:
+            if p >= end:
+                raise OriginParseError("truncated run")
+            out += bytes([b[p]]) * ((t & 0x3F) + 3)
+            p += 1
+        elif t & 0x80:
+            out += bytes((t & 0x3F) + 3)
+        else:
+            if p + t > end:
+                raise OriginParseError("literal past end of block")
+            out += b[p:p + t]
+            p += t
+    if comp_len is not None and p != end:
+        raise OriginParseError("block length mismatch")
+    if out_len is not None and len(out) != out_len:
+        raise OriginParseError("block size mismatch")
+    return bytes(out), p
+
+
+def _lz4_block(src: bytes, raw_len: int) -> bytes:
+    """Minimal LZ4 block decompressor (pure Python)."""
+    out = bytearray()
+    i, n = 0, len(src)
+    while i < n:
+        tok = src[i]
+        i += 1
+        lit = tok >> 4
+        if lit == 15:
+            while True:
+                c = src[i]
+                i += 1
+                lit += c
+                if c != 255:
+                    break
+        out += src[i:i + lit]
+        i += lit
+        if i >= n or len(out) >= raw_len:
+            break
+        off = src[i] | (src[i + 1] << 8)
+        i += 2
+        ml = tok & 15
+        if ml == 15:
+            while True:
+                c = src[i]
+                i += 1
+                ml += c
+                if c != 255:
+                    break
+        ml += 4
+        start = len(out) - off
+        if start < 0 or off == 0:
+            raise OriginParseError("bad LZ4 offset")
+        for k in range(ml):
+            out.append(out[start + k])
+    return bytes(out[:raw_len])
+
+
+def _fpc_decode(b: bytes, p: int, n: int):
+    """Decode n doubles compressed with FPC (Burtscher & Ratanaworabhan) as used in
+    .opju: first byte = log2(predictor table size); then, for every pair of values,
+    one code byte (low nibble = first value): bit 3 selects the DFCM predictor,
+    bits 0-2 the number of residual bytes (0,1,2,3,5,6,7,8)."""
+    level = b[p]
+    p += 1
+    if not 1 <= level <= 24:
+        raise OriginParseError("bad FPC table size")
+    mask = (1 << level) - 1
+    fcm: Dict[int, int] = {}
+    dfcm: Dict[int, int] = {}
+    h = dh = 0
+    last = pred1 = pred2 = 0
+    out: List[Any] = []
+    i = 0
+    while i < n:
+        ctl = b[p]
+        p += 1
+        for k in (0, 4):
+            if i >= n:
+                break
+            c = (ctl >> k) & 0xF
+            nb = (c & 7) + ((c & 7) >> 2)
+            r = int.from_bytes(b[p:p + nb], "little")
+            p += nb
+            val = r ^ ((last + pred2) & _M64) if c & 8 else r ^ pred1
+            fcm[h] = val
+            h = ((h << 6) ^ (val >> 48)) & mask
+            pred1 = fcm.get(h, 0)
+            stride = (val - last) & _M64
+            last = val
+            dfcm[dh] = stride
+            dh = ((dh << 2) ^ (stride >> 40)) & mask
+            pred2 = dfcm.get(dh, 0)
+            v = struct.unpack("<d", val.to_bytes(8, "little"))[0]
+            out.append(None if v == MISSING_VALUE else v)
+            i += 1
+    return out, p
+
+
+class _OpjuParser(_Parser):
+    """Reader for .opju projects (Origin 2018 and later)."""
+
+    def parse(self) -> Project:
+        d = self.d
+        nl = d.find(b"\n")
+        head = d[:nl].decode("latin1", errors="replace")
+        if not head.startswith("CPYUA"):
+            raise OriginParseError("not an Origin .opju file (missing CPYUA signature)")
+        self.prj.version_string = head.rstrip("#").strip()
+
+        start = self._find_first_dataset(nl + 1)
+        if start is None:
+            raise OriginParseError("no datasets found in .opju file")
+        self._global_header(nl + 1, start)
+
+        p = self._datasets(start)
+        self._build_workbooks_from_datasets()
+        self._windows(p)
+        self._resolve_graph_labels()
+        self.prj.warnings.append(
+            "opju: notes, parameters and the project folder tree are not decoded")
+        return self.prj
+
+    # ---- generic blocks -------------------------------------------------------
+    def _flag_block(self, p: int):
+        """0x80 <varint compressed length> RLE  |  0x81 <varint decoded length> RLE"""
+        f = self.d[p]
+        n, q = _varint(self.d, p + 1)
+        if n == 0 or n > 1 << 24:
+            raise OriginParseError("bad block length")
+        if f == 0x80:
+            return _zrle(self.d, q, comp_len=n)
+        if f == 0x81:
+            return _zrle(self.d, q, out_len=n)
+        raise OriginParseError("not a flagged block")
+
+    def _any_block(self, p: int):
+        """A flagged RLE block, or <varint length><raw bytes>."""
+        if self.d[p] in (0x80, 0x81):
+            return self._flag_block(p)
+        n, q = _varint(self.d, p)
+        if q + n > len(self.d):
+            raise OriginParseError("block past end of file")
+        return self.d[q:q + n], q + n
+
+    @staticmethod
+    def _unpack_small(raw: bytes) -> bytes:
+        """Small data blocks are often RLE-coded without a flag; decode if it fits."""
+        if not raw:
+            return raw
+        try:
+            out, _ = _zrle(raw, 0, comp_len=len(raw))
+            return out
+        except (OriginParseError, IndexError):
+            return raw
+
+    @staticmethod
+    def _is_dataset_header(pl: bytes) -> bool:
+        return (0x80 <= len(pl) <= 0x200 and
+                re.fullmatch(rb"[A-Za-z_][A-Za-z0-9_@\-]{0,24}",
+                             _cstr(pl[0x58:0x58 + 25])) is not None)
+
+    @staticmethod
+    def _is_window_header(pl: bytes) -> bool:
+        return (len(pl) >= 0x80 and pl[0:2] == b"\0\0" and _IDENT.match(pl, 2) is not None
+                and re.match(rb"[A-Za-z0-9_][A-Za-z0-9_ \-]{1,18}\0", pl[0x45:0x59]) is not None)
+
+    def _find_first_dataset(self, p: int) -> Optional[int]:
+        d = self.d
+        while True:
+            p = d.find(b"\x80", p)
+            if p < 0:
+                return None
+            try:
+                pl, _ = self._flag_block(p)
+                if self._is_dataset_header(pl):
+                    return p
+            except (OriginParseError, IndexError):
+                pass
+            p += 1
+
+    def _global_header(self, p0: int, start: int):
+        d = self.d
+        for p in range(p0, start - 5):
+            n = struct.unpack_from("<I", d, p)[0]
+            if 0x23 < n < 0x400 and d[p + 4] == 0x0A and p + 5 + n < start \
+                    and d[p + 5 + n] == 0x0A:
+                v = struct.unpack_from("<d", d, p + 5 + 0x1B)[0]
+                if 3 < v < 100:
+                    self.prj.file_version = round(v, 4)
+                    return
+
+    def _storage_end(self, p: int) -> Optional[int]:
+        """If an Origin storage tree (<len><count><name>...) starts at p, return its end."""
+        d = self.d
+        try:
+            L, q = _varint(d, p)
+            if L < 4 or q + L > len(d):
+                return None
+            c, r = _varint(d, q)
+            if not 1 <= c <= 64:
+                return None
+            k, r = _varint(d, r)
+            if k % 2 == 0 or k < 3:
+                return None
+            name = d[r:r + (k + 1) // 2]
+            if len(name) < 2 or not _STORAGE_NAME.fullmatch(name):
+                return None
+            return q + L
+        except (OriginParseError, IndexError):
+            return None
+
+    # ---- datasets -------------------------------------------------------------
+    def _datasets(self, p: int) -> int:
+        d = self.d
+        while p < len(d):
+            try:
+                hdr, q = self._flag_block(p)
+            except (OriginParseError, IndexError):
+                break
+            if not self._is_dataset_header(hdr):
+                break
+            ds = self._dataset_from_header(hdr)
+            try:
+                kind_ = ("numeric" if ds.value_size <= 8 else
+                         "mixed" if ds.data_type & 0x100 else "text")
+                values, q = self._column_data(q, kind_)
+                stor_len, r = _varint(d, q)
+                storage = d[r:r + stor_len]
+                q = r + stor_len
+                # three more optional sections (e.g. categorical maps), same framing
+                try:
+                    for _ in range(4):
+                        if q < len(d) and d[q] == 0x0A:
+                            q += 1
+                        if q < len(d) and d[q] in (0x80, 0x81):
+                            break
+                        n, r = _varint(d, q)
+                        if r + n > len(d):
+                            break
+                        q = r + n
+                except OriginParseError:
+                    pass
+                if ds.kind == "column":
+                    ds.values = self._resolve_pool(values, storage)
+                else:
+                    ds.values = [v if isinstance(v, float) or v is None else None
+                                 for v in values]
+            except (OriginParseError, IndexError, ValueError, struct.error) as e:
+                self.prj.warnings.append(f"dataset {ds.name}: values not decoded ({e})")
+                q = self._resync(q)
+            self.prj.datasets.append(ds)
+            nxt = d.find(b"\x80", q, q + 40)        # skip the short trailer
+            if nxt < 0:
+                return q
+            p = nxt
+        return p
+
+    def _resync(self, p: int) -> int:
+        d = self.d
+        while True:
+            p = d.find(b"\x80", p + 1)
+            if p < 0:
+                return len(d)
+            try:
+                pl, _ = self._flag_block(p)
+            except (OriginParseError, IndexError):
+                continue
+            if self._is_dataset_header(pl) or self._is_window_header(pl):
+                return p
+
+    def _column_data(self, p: int, kind: str = "mixed"):
+        d = self.d
+        info_len, p = _varint(d, p)          # extra info block (newer files: 24 bytes)
+        if info_len:
+            p += info_len
+            if d[p] != 0x0A:
+                raise OriginParseError("bad column info block")
+            p += 1
+        mode = d[p]
+        if mode not in (4, 5):
+            raise OriginParseError("unknown column mode %d" % mode)
+        nrows, p = _varint(d, p + 1)
+        if kind == "numeric":                # pure numeric column: runs only, no end mark
+            return self._runs(p, nrows, 0, mode)
+        if kind == "text":                   # pure text column: one string per row
+            out = []
+            for _ in range(nrows):
+                v, p = self._text_cell(p, mode)
+                out.append(v)
+            return out, p
+        out: List[Any] = []
+        while True:
+            if d[p:p + 2] == b"\xce\xfa":            # end mark 0xFACE
+                p += 2
+                break
+            flag = struct.unpack_from("<H", d, p)[0]
+            p += 2
+            if flag == 0xFFFF:                         # run of cells of one type
+                cnt, p = _varint(d, p)
+                typ = d[p]
+                p += 1
+                vals, p = self._runs(p, cnt, typ, mode)
+                out += vals
+            elif flag == 0:                            # single numeric cell
+                v, p = self._num_code(p)
+                out.append(v)
+            elif flag == 1:                            # single text cell
+                v, p = self._text_cell(p, mode)
+                out.append(v)
+            else:
+                raise OriginParseError("unknown cell flag %#x" % flag)
+            if len(out) > nrows + 1:
+                raise OriginParseError("too many cells")
+        return out, p
+
+    def _num_code(self, p: int):
+        c = self.d[p]
+        if c == 0x64:
+            return 0.0, p + 1
+        if c == 0x65:
+            return None, p + 1
+        # compact constant: code = 9*n + k, followed by n bytes of the double that end
+        # at byte k (k = 8: the n most significant bytes), little endian
+        nb, k = divmod(c, 9)
+        if 1 <= nb <= k <= 8:
+            raw = bytes(k - nb) + self.d[p + 1:p + 1 + nb] + bytes(8 - k)
+            v = struct.unpack("<d", raw)[0]
+            return (None if v == MISSING_VALUE else v), p + 1 + nb
+        raise OriginParseError("unknown numeric code %#x" % c)
+
+    def _text_cell(self, p: int, mode: int):
+        if mode == 4:                                  # reference into string pool
+            r, p = _varint(self.d, p)
+            return ("__pool__", r), p
+        n, p = _varint(self.d, p)
+        return self._text(self.d[p:p + n]), p + n
+
+    def _runs(self, p: int, count: int, typ: int, mode: int):
+        out: List[Any] = []
+        while len(out) < count:
+            h, p = _varint(self.d, p)
+            if h & 1:                                  # literal run of (h>>1)+1 cells
+                n = (h >> 1) + 1
+                if typ == 0:
+                    vals, p = _fpc_decode(self.d, p, n)
+                    out += vals
+                elif typ == 1:
+                    for _ in range(n):
+                        v, p = self._text_cell(p, mode)
+                        out.append(v)
+                else:
+                    raise OriginParseError("unknown run type %d" % typ)
+            else:                                      # one value repeated h>>1 times
+                n = h >> 1
+                if n == 0:
+                    raise OriginParseError("empty run")
+                if typ == 0:
+                    v, p = self._num_code(p)
+                elif typ == 1:
+                    v, p = self._text_cell(p, mode)
+                else:
+                    raise OriginParseError("unknown run type %d" % typ)
+                out += [v] * n
+        return out, p
+
+    def _resolve_pool(self, values: List[Any], storage: bytes) -> List[Any]:
+        if not any(isinstance(v, tuple) for v in values):
+            return values
+        pool = b""
+        i = storage.find(b"_MSER_STRINGS_PSET")
+        if i >= 0:
+            q = i + len("_MSER_STRINGS_PSET")
+            sub = storage[q + 1]
+            L, q = _varint(storage, q + 2)
+            q += 1                                     # flag byte
+            if sub == 1:                               # LZ4 compressed
+                raw_len = struct.unpack_from("<I", storage, q)[0]
+                raw = _lz4_block(storage[q + 4:q + L], raw_len)
+            else:
+                raw = storage[q:q + L]
+            pool = raw[24:]
+        out = []
+        for v in values:
+            if isinstance(v, tuple):
+                r = v[1]
+                out.append(self._text(pool[r - 1:]) if r >= 1 and pool else "")
+            else:
+                out.append(v)
+        return out
+
+    # ---- windows ------------------------------------------------------------------
+    def _anchor_positions(self, p: int) -> List[int]:
+        """Positions of records with a strong signature (window headers, graph curves,
+        worksheet columns), found up front so that no skip can jump over one."""
+        d = self.d
+        ndat = len(self.prj.datasets)
+        colnames = {(ds.book, ds.column) for ds in self.prj.datasets}
+        books = {ds.book for ds in self.prj.datasets}
+        out = []
+        for m in re.finditer(rb"[\x80\x81]", d[p:]):
+            q = p + m.start()
+            try:
+                pl, _ = self._flag_block(q)
+            except (OriginParseError, IndexError):
+                continue
+            L = len(pl)
+            if self._is_window_header(pl):
+                out.append(q)
+            elif 480 <= L <= 900:
+                y = struct.unpack_from("<H", pl, 0x04)[0]
+                x = struct.unpack_from("<H", pl, 0x23)[0]
+                if 1 <= y <= ndat and x <= ndat and pl[0x4C] in PLOT_TYPES:
+                    out.append(q)
+                else:
+                    name = self._text(_cstr(pl[0x12:0x12 + 25]))
+                    if name and any((bk, name) in colnames for bk in books):
+                        out.append(q)
+        return out
+
+    def _windows(self, p: int):
+        d = self.d
+        ndat = len(self.prj.datasets)
+        kind = obj = ctx = None
+        li = -1
+        N = len(d)
+        import bisect
+        wpos = self._anchor_positions(p)
+
+        def crosses(a: int, b: int) -> bool:
+            i = bisect.bisect_right(wpos, a)
+            return i < len(wpos) and wpos[i] < b
+
+        while p < N - 2:
+            s_end = self._storage_end(p)
+            if s_end is not None and not crosses(p, s_end):
+                p = s_end
+                continue
+            if d[p] not in (0x80, 0x81):
+                p += 1
+                continue
+            try:
+                pl, e = self._flag_block(p)
+            except (OriginParseError, IndexError):
+                p += 1
+                continue
+            L = len(pl)
+            try:
+                if self._is_window_header(pl):
+                    kind, obj = self._window_from_header(pl)
+                    ctx, li = None, -1
+                    p = e
+                    continue
+                if obj is None:
+                    p = e
+                    continue
+                if 100 <= L < 300 and ctx is not None and _ANN_NAME.match(pl, 0x46):
+                    name = self._text(pl[0x46:0x46 + 41])
+                    q = e
+                    _, q = self._any_block(q)          # empty block after the header
+                    d1, q = self._any_block(q)
+                    d2, q = self._any_block(q)
+                    if kind == "workbook":
+                        d1 = self._unpack_small(d1)
+                    self._annotation_props(ctx, name, pl, d1, d2)
+                    p = q
+                    continue
+                if 300 <= L < 480 and pl[0:2] == b"\0\0":   # layer (sheet) header
+                    if kind in ("graph", "layout"):
+                        x0, x1 = struct.unpack_from("<2d", pl, 0x0F)
+                        y0, y1 = struct.unpack_from("<2d", pl, 0x3A)
+                        if not all(math.isfinite(v) and (v == 0 or 1e-200 < abs(v) < 1e200)
+                                   for v in (x0, x1, y0, y1)) or x0 == x1 or y0 == y1:
+                            raise OriginParseError("not a layer")   # skip as unknown block
+                    sheet_name = ""
+                    try:
+                        n, q = _varint(d, e)
+                        if 0 < n <= 64 and re.fullmatch(rb"[ -~]+", d[q:q + n]):
+                            sheet_name = self._text(d[q:q + n])
+                    except OriginParseError:
+                        pass
+                    if kind == "workbook" and not sheet_name and obj.sheet(li + 2) is None:
+                        raise OriginParseError("not a sheet")  # skip as unknown block
+                    li += 1
+                    ctx = self._layer_from_header(kind, obj, li, pl, sheet_name)
+                    p = e
+                    continue
+                if 480 <= L <= 900 and ctx is not None:   # curve / worksheet column
+                    if kind == "workbook" and self._opju_column(ctx, pl, e):
+                        p = self._skip_trailer(e)
+                        continue
+                    if kind in ("graph", "layout"):
+                        y = struct.unpack_from("<H", pl, 0x04)[0]
+                        x = struct.unpack_from("<H", pl, 0x23)[0]
+                        if 1 <= y <= ndat and x <= ndat and pl[0x4C] in PLOT_TYPES:
+                            self._curve_props(ctx["layer"], pl)
+                            p = self._skip_trailer(e)
+                            continue
+            except (OriginParseError, IndexError, struct.error):
+                pass                                   # not a usable record: keep scanning
+            # unrecognised block: skip it only if it is small and does not hide a window
+            p = e if (e - p <= 1200 and not crosses(p, e)) else p + 1
+
+    def _skip_trailer(self, e: int) -> int:
+        """Skip the storage section and data block that follow a curve/column header."""
+        d = self.d
+        try:
+            n, q = _varint(d, e)
+            q += n
+            if n and d[q] == 0x0A:
+                q += 1
+            n2, q2 = _varint(d, q)
+            if q2 + n2 <= len(d):
+                return q2 + n2
+        except (OriginParseError, IndexError):
+            pass
+        return e
+
+    def _opju_column(self, ctx, pl: bytes, e: int) -> bool:
+        wb: Workbook = ctx["obj"]
+        sh: Sheet = ctx["sheet"]
+        name = _cstr(pl[0x12:0x12 + 25])
+        if not re.fullmatch(rb"[A-Za-z0-9_]{1,24}", name):
+            return False
+        name_s = self._text(name)
+        ds_name = f"{wb.name}_{name_s}" + (f"@{sh.index}" if sh.index > 1 else "")
+        if self.prj.dataset(ds_name) is None and sh.column(name_s) is None:
+            return False
+        label = b""
+        d = self.d
+        try:
+            n, q = _varint(d, e)
+            q += n
+            if n and d[q] == 0x0A:
+                q += 1
+            n2, q2 = _varint(d, q)
+            label = self._unpack_small(d[q2:q2 + n2])
+        except (OriginParseError, IndexError):
+            pass
+        self._column_props(wb, sh, pl, label)
+        return True
+
+
+def read_opj(path: str, encoding: str = "auto") -> Project:
+    """Parse an Origin project file (.opj or .opju) and return a Project object."""
+    with open(path, "rb") as f:
+        data = f.read()
+    if data[:5] == b"CPYUA":
+        return _OpjuParser(data, path, encoding).parse()
+    return _Parser(data, path, encoding).parse()
+
+
+# --------------------------------------------------------------------------- export
+def _safe(name: str) -> str:
+    return re.sub(r"[^\w.\-]+", "_", name).strip("_") or "unnamed"
+
+
+def export_csv(prj: Project, outdir: str, convert_dates: bool = True) -> List[str]:
+    os.makedirs(outdir, exist_ok=True)
+    files = []
+    for wb in prj.workbooks.values():
+        for sh in wb.sheets:
+            if not sh.columns:
+                continue
+            cols = sh.columns
+            nrows = max(len(_trim_missing(c.values)) for c in cols)
+            fn = os.path.join(outdir, f"{_safe(wb.name)}__{_safe(sh.name)}.csv")
+            with open(fn, "w", newline="", encoding="utf-8-sig") as f:
+                w = csv.writer(f)
+                w.writerow([c.name for c in cols])
+                if any(c.long_name for c in cols):
+                    w.writerow([c.long_name for c in cols])
+                if any(c.units for c in cols):
+                    w.writerow([c.units for c in cols])
+                for r in range(nrows):
+                    row = []
+                    for c in cols:
+                        v = c.values[r] if r < len(c.values) else None
+                        if v is None:
+                            row.append("")
+                        elif convert_dates and c.value_type == "Date" and isinstance(v, (int, float)):
+                            d = origin_day_to_datetime(v)
+                            row.append(d.isoformat(sep=" ") if d else v)
+                        else:
+                            row.append(repr(v) if isinstance(v, float) else v)
+                    w.writerow(row)
+            files.append(fn)
+    for m in prj.matrices.values():
+        for s in m.sheets:
+            fn = os.path.join(outdir, f"{_safe(m.name)}__{_safe(s.name)}.csv")
+            with open(fn, "w", newline="", encoding="utf-8") as f:
+                w = csv.writer(f)
+                rows = s.values if s.values and isinstance(s.values[0], list) else [s.values]
+                for r in rows:
+                    w.writerow(["" if v is None else v for v in r])
+            files.append(fn)
+    return files
+
+
+def export_json(prj: Project, path: str, include_values: bool = True) -> str:
+    def default(o):
+        if isinstance(o, float) and (math.isnan(o) or math.isinf(o)):
+            return None
+        return str(o)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(prj.to_dict(include_values), f, indent=1, ensure_ascii=False, default=default)
+    return path
+
+
+def plot_graphs(prj: Project, outdir: str) -> List[str]:
+    """Re-draw each Origin graph with matplotlib (approximation of the original)."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    import matplotlib.dates as mdates
+
+    os.makedirs(outdir, exist_ok=True)
+    files = []
+    for g in prj.graphs.values():
+        layers = [L for L in g.layers if L.curves]
+        if not layers:
+            continue
+        fig, axes = plt.subplots(len(layers), 1, figsize=(8, 5 * len(layers)), squeeze=False)
+        for ax, L in zip(axes[:, 0], layers):
+            x_is_date = False
+            for cv in L.curves:
+                if cv.hidden:
+                    continue
+                yds, xds = prj.dataset(cv.y_dataset), prj.dataset(cv.x_dataset)
+                if yds is None:
+                    continue
+                ycol = _column_for(prj, yds)
+                xcol = _column_for(prj, xds) if xds else None
+                ys = yds.values
+                xs = xds.values if xds else list(range(1, len(ys) + 1))
+                numeric_x = not any(isinstance(v, str) and v.strip() for v in xs)
+                if not numeric_x:
+                    xs = list(range(1, len(ys) + 1))
+                pts = [(x, y) for x, y in zip(xs, ys)
+                       if isinstance(x, (int, float)) and isinstance(y, (int, float))]
+                if not pts:
+                    continue
+                px, py = zip(*pts)
+                if xcol is not None and xcol.value_type == "Date" and numeric_x:
+                    x_is_date = True
+                    px = [origin_day_to_datetime(v) for v in px]
+                col = _mpl_color(cv.symbol_color if cv.plot_type_code == 201 else cv.line_color)
+                lab = cv.y_label
+                if cv.plot_type_code == 201:
+                    ax.plot(px, py, "s", ms=max(cv.symbol_size, 3), color=col, label=lab)
+                elif cv.plot_type_code == 202:
+                    ax.plot(px, py, "-s", ms=max(cv.symbol_size, 3), color=col, label=lab,
+                            lw=max(cv.line_width, 0.8))
+                elif cv.plot_type_code in (203, 215):
+                    ax.bar(px, py, color=col, label=lab)
+                else:
+                    ax.plot(px, py, "-", color=col, label=lab, lw=max(cv.line_width, 0.8))
+            for axis, setter, scale in ((L.x_axis, ax.set_xlim, ax.set_xscale),
+                                        (L.y_axis, ax.set_ylim, ax.set_yscale)):
+                if axis.scale in ("log10", "ln", "log2"):
+                    scale("log")
+                if axis.max > axis.min:
+                    lo, hi = axis.min, axis.max
+                    if x_is_date and axis is L.x_axis:
+                        lo, hi = origin_day_to_datetime(lo), origin_day_to_datetime(hi)
+                    try:
+                        setter(lo, hi)
+                    except Exception:
+                        pass
+            if x_is_date:
+                ax.xaxis.set_major_formatter(mdates.DateFormatter("%Y-%m"))
+            ax.set_xlabel(L.x_axis.title_resolved)
+            ax.set_ylabel(L.y_axis.title_resolved)
+            ax.legend(fontsize=8)
+        fig.suptitle(g.label or g.name)
+        fig.tight_layout()
+        fn = os.path.join(outdir, f"{_safe(g.name)}.png")
+        fig.savefig(fn, dpi=120)
+        plt.close(fig)
+        files.append(fn)
+    return files
+
+
+def _column_for(prj: Project, ds: Optional[Dataset]) -> Optional[Column]:
+    if ds is None or ds.kind != "column":
+        return None
+    wb = prj.workbooks.get(ds.book)
+    sh = wb.sheet(ds.sheet) if wb else None
+    if sh:
+        for c in sh.columns:
+            if c.dataset == ds.name:
+                return c
+    return None
+
+
+def _mpl_color(c: Optional[Dict[str, Any]]):
+    if c and c.get("hex"):
+        return c["hex"]
+    return None
+
+
+# --------------------------------------------------------------------------- CLI
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="Extract data and graph info from Origin .opj files")
+    ap.add_argument("files", nargs="+", help=".opj file(s)")
+    ap.add_argument("-o", "--outdir", help="write CSV files and project.json here "
+                    "(a sub-folder per project when several files are given)")
+    ap.add_argument("--plot", action="store_true", help="also re-draw graphs as PNG (matplotlib)")
+    ap.add_argument("--no-values-json", action="store_true",
+                    help="leave column values out of project.json (structure only)")
+    ap.add_argument("--raw-dates", action="store_true",
+                    help="keep Origin day numbers in CSV instead of ISO dates")
+    ap.add_argument("--encoding", default="auto",
+                    help="text encoding for names/labels (default: auto = utf-8, else cp1252; "
+                         "e.g. cp1250 for Central-European Windows)")
+    ap.add_argument("-q", "--quiet", action="store_true", help="do not print the summary")
+    a = ap.parse_args(argv)
+
+    rc = 0
+    for path in a.files:
+        try:
+            prj = read_opj(path, a.encoding)
+        except (OriginParseError, OSError) as e:
+            print(f"{path}: ERROR: {e}", file=sys.stderr)
+            rc = 1
+            continue
+        if not a.quiet:
+            print(prj.summary())
+            print()
+        if a.outdir:
+            out = a.outdir
+            if len(a.files) > 1:
+                out = os.path.join(out, _safe(os.path.splitext(os.path.basename(path))[0]))
+            files = export_csv(prj, out, convert_dates=not a.raw_dates)
+            files.append(export_json(prj, os.path.join(out, "project.json"),
+                                     include_values=not a.no_values_json))
+            if a.plot:
+                try:
+                    files += plot_graphs(prj, out)
+                except ImportError:
+                    print("matplotlib not installed: --plot skipped", file=sys.stderr)
+            print(f"Wrote {len(files)} files to {out}")
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+''',
+    "prism_read": r'''#!/usr/bin/env python3
+"""
+prism_reader.py - read GraphPad Prism project files (.pzfx and .prism).
+
+Both formats were reverse engineered from real files; neither is publicly
+documented by GraphPad.
+
+File formats
+------------
+.pzfx  (Prism 5-9, also written by 10/11)
+    XML document.
+    * <Info>   project info sheets (constants, notes)
+    * <Table>  / <HugeTable> data tables: X column, Y columns with
+               sub-columns (replicates, Mean/SD/N, ...), row titles,
+               excluded values.  Plain text, fully readable.
+    * <Template> base64 + zlib compressed "PCFFGRA4" binary blob that holds
+               *everything else*: sheet list, analyses, graphs, layouts.
+               Analysis results are NOT stored (Prism recomputes them).
+
+.prism (Prism 10+)
+    ZIP archive.
+    * document.json                 project metadata, sheet order
+    * info/<uid>/sheet.json         info sheets
+    * data/sheets/<uid>/sheet.json  data sheets (incl. analysis result views)
+    * data/sets/<uid>.json          data sets (= Prism columns), with fenID
+    * data/tables/<uid>/data.csv    the numbers (rowTitles, X, Y... columns)
+    * analyses/<uid>/*.json         analysis type, parameters, results
+    * graphs/<uid>/sheet.json       graph sheet info
+    * graphs/<uid>/data.bin         "PCFFGRA4" binary blob (same format as
+                                    the pzfx <Template>, one graph per file)
+    * misc/used_fonts.bin           font table used by graph text
+
+PCFFGRA4 binary (shared by both formats)
+    After the 8-byte magic: a stream of records
+        u16 tag
+        if tag & 0x4000 : end of the open container (no length, no body)
+        else            : u32 length + body; if tag & 0x8000 the record is
+                          a container and the following records are its
+                          children until the matching end tag.
+    Important records (decoded here):
+        0x8012 graph          0x0009 name
+        0x0017 axis range     (X, left Y, right Y): data min/max,
+                              axis min/max, scale (0 linear, 1 log10;
+                              log axes store exponents)
+        0x8018 layer -> 0x8020 drawing objects (u16 type + rectangle)
+            type 2/15 text, 8 axis, 9 data series (0x8028 -> u16 data set
+            id at offset 4), 10 plot frame, 12 legend text, 14 legend
+            symbol, 1 line/arrow, 3/6 shapes, 4 picture
+        0x802b text -> 0x002c bytes, 0x002d style runs (font index,
+                       code page, size, sub/superscript)
+               text objects: header flags (u16 @28) bit 0x0100 = attached
+               graph/axis title, bit 0x0002 = hidden; record 0x0084 bit
+               0x0004 = hidden placeholder ('XTitle', 'Y1Title', ...)
+        0x0852 "Zval" zlib compressed property dictionary (RGBA colours of
+               every object, per-series symbol/line/error colours)
+        0x8008 (pzfx) data-table descriptors -> 0x800f columns (column id)
+        0x8039 (pzfx) analyses, 0x8002 globals (0x8006 font table)
+
+What is extracted
+    * all data tables (numbers, sub-columns, row titles, exclusions)
+    * analyses (.prism: full parameters and results JSON; .pzfx: names)
+    * graphs: title, axis titles, axis ranges + log/linear scale, all text
+      labels, legend entries, plotted series -> source table/column and the
+      actual X/Y numbers, series colours, floating notes, preview image
+What is not (yet) decoded
+    symbol size, connecting-line on/off, thickness and pattern, tick
+    spacing, bar/column graph specifics.  Symbol shape is decoded only for
+    the codes verified against images (circle, square, diamond, none).  The
+    raw bytes are kept (Series.raw_style) for anyone who wants to go further.
+
+Usage
+-----
+    python prism_reader.py FILE [FILE ...]          print a summary
+    python prism_reader.py FILE --json out.json     dump everything as JSON
+    python prism_reader.py FILE --csv DIR           write every table as CSV
+    python prism_reader.py FILE --plot DIR          re-draw graphs (matplotlib)
+
+    from prism_reader import read_prism
+    p = read_prism("Raman_time.prism")
+    for g in p.graphs:
+        print(g.title, g.axes["x"].title, g.axes["y"].scale)
+        for s in g.series:
+            print(s.label, s.table_title, len(s.x or []))
+    df = p.tables[0].to_dataframe()            # needs pandas
+
+Only the Python standard library is required; pandas (to_dataframe) and
+matplotlib (plot) are optional.
+"""
+from __future__ import annotations
+
+import base64
+import csv
+import io
+import json
+import math
+import os
+import re
+import struct
+import sys
+import zipfile
+import zlib
+import xml.etree.ElementTree as ET
+from dataclasses import dataclass, field
+from typing import Any, Dict, Iterable, List, Optional, Tuple
+
+__all__ = [
+    "read_prism", "PrismProject", "DataTable", "Column", "Graph", "Axis",
+    "Series", "TextItem", "Analysis", "parse_pcff", "PCFFRecord",
+]
+
+PCFF_MAGIC = b"PCFFGRA4"
+
+# --------------------------------------------------------------------------
+# PCFF record tags
+# --------------------------------------------------------------------------
+T_GLOBALS = 0x8002
+T_FONTS = 0x8006
+T_FONT = 0x0007
+T_TABLE = 0x8008
+T_COLUMN = 0x800F
+T_COLTYPE = 0x00F3
+T_NAME = 0x0009
+T_GRAPH = 0x8012
+T_AXIS_RANGE = 0x0017
+T_AXIS_SEGMENT = 0x8025
+T_LAYER = 0x8018
+T_OBJECT = 0x8020
+T_OBJ_FLAGS = 0x0084
+T_OBJ_DSREF = 0x0030
+T_OBJ_ROTATION = 0x0031
+T_TEXT = 0x802B
+T_TEXT_STRING = 0x002C
+T_TEXT_RUNS = 0x002D
+T_PLOT = 0x8028
+T_PLOT_STYLE = 0x009C
+T_LEGEND_SYMBOL = 0x009D
+T_EXT_PROPS = 0x0852
+T_ANALYSIS = 0x8039
+T_INFO = 0x8038
+
+OBJECT_TYPES = {
+    1: "line", 2: "text", 3: "shape", 4: "picture", 6: "shape", 8: "axis",
+    9: "series", 10: "frame", 12: "legend_text", 13: "object",
+    14: "legend_symbol", 15: "text",
+}
+
+AXIS_NAMES = ("x", "y", "y2")
+# symbol shape code = byte 34 of the series style record (0x009c).
+# Verified against exported images: 1 square, 4 diamond, 5 circle;
+# 0 is used by line-only series and fitted curves. Others: unverified.
+SYMBOL_SHAPES = {0: "none", 1: "square", 4: "diamond", 5: "circle"}
+AXIS_SCALES = {0: "linear", 1: "log10"}
+
+# Windows LOGFONT charset -> python codec
+CHARSET_CODEC = {
+    0: "cp1252", 1: "cp1252", 2: "symbol", 77: "mac_roman", 128: "cp932",
+    129: "cp949", 134: "gbk", 136: "big5", 161: "cp1253", 162: "cp1254",
+    177: "cp1255", 178: "cp1256", 186: "cp1257", 204: "cp1251",
+    222: "cp874", 238: "cp1250",
+}
+
+# Adobe "Symbol" font encoding -> Unicode (only differing code points)
+_SYMBOL_UPPER = "ΑΒΧΔΕΦΓΗΙϑΚΛΜΝΟΠΘΡΣΤΥςΩΞΨΖ"
+_SYMBOL_LOWER = "αβχδεφγηιϕκλμνοπθρστυϖωξψζ"
+SYMBOL_MAP: Dict[int, str] = {0x41 + i: c for i, c in enumerate(_SYMBOL_UPPER)}
+SYMBOL_MAP.update({0x61 + i: c for i, c in enumerate(_SYMBOL_LOWER)})
+SYMBOL_MAP.update({
+    0x22: "∀", 0x24: "∃", 0x27: "∋", 0x2A: "∗", 0x2D: "−", 0x40: "≅",
+    0x5C: "∴", 0x5E: "⊥", 0x60: "‾", 0x7E: "∼", 0xA0: "€", 0xA1: "ϒ",
+    0xA2: "′", 0xA3: "≤", 0xA4: "⁄", 0xA5: "∞", 0xA6: "ƒ", 0xA7: "♣",
+    0xA8: "♦", 0xA9: "♥", 0xAA: "♠", 0xAB: "↔", 0xAC: "←", 0xAD: "↑",
+    0xAE: "→", 0xAF: "↓", 0xB0: "°", 0xB1: "±", 0xB2: "″", 0xB3: "≥",
+    0xB4: "×", 0xB5: "∝", 0xB6: "∂", 0xB7: "•", 0xB8: "÷", 0xB9: "≠",
+    0xBA: "≡", 0xBB: "≈", 0xBC: "…", 0xBD: "|", 0xBE: "—", 0xBF: "↵",
+    0xC0: "ℵ", 0xC1: "ℑ", 0xC2: "ℜ", 0xC3: "℘", 0xC4: "⊗", 0xC5: "⊕",
+    0xC6: "∅", 0xC7: "∩", 0xC8: "∪", 0xC9: "⊃", 0xCA: "⊇", 0xCB: "⊄",
+    0xCC: "⊂", 0xCD: "⊆", 0xCE: "∈", 0xCF: "∉", 0xD0: "∠", 0xD1: "∇",
+    0xD2: "®", 0xD3: "©", 0xD4: "™", 0xD5: "∏", 0xD6: "√", 0xD7: "⋅",
+    0xD8: "¬", 0xD9: "∧", 0xDA: "∨", 0xDB: "⇔", 0xDC: "⇐", 0xDD: "⇑",
+    0xDE: "⇒", 0xDF: "⇓", 0xE0: "◊", 0xE1: "〈", 0xE2: "®", 0xE3: "©",
+    0xE4: "™", 0xE5: "∑", 0xF1: "〉", 0xF2: "∫",
+})
+
+
+# ==========================================================================
+# Low level: PCFF binary record tree
+# ==========================================================================
+class PCFFRecord:
+    """One record of a PCFFGRA4 stream. Containers have children."""
+    __slots__ = ("tag", "data", "children", "offset")
+
+    def __init__(self, tag: int, data: bytes = b"", offset: int = 0):
+        self.tag = tag
+        self.data = data
+        self.children: List["PCFFRecord"] = []
+        self.offset = offset
+
+    def find(self, tag: int) -> List["PCFFRecord"]:
+        return [c for c in self.children if c.tag == tag]
+
+    def first(self, tag: int) -> Optional["PCFFRecord"]:
+        for c in self.children:
+            if c.tag == tag:
+                return c
+        return None
+
+    def walk(self) -> Iterable["PCFFRecord"]:
+        for c in self.children:
+            yield c
+            yield from c.walk()
+
+    def __repr__(self) -> str:
+        return (f"<PCFFRecord 0x{self.tag:04x} len={len(self.data)} "
+                f"children={len(self.children)}>")
+
+
+def parse_pcff(blob: bytes) -> PCFFRecord:
+    """Parse a PCFFGRA4 blob into a record tree (root has tag 0)."""
+    start = blob.find(PCFF_MAGIC)
+    if start < 0:
+        raise ValueError("not a PCFFGRA4 graph blob")
+    p = start + len(PCFF_MAGIC)
+    n = len(blob)
+    root = PCFFRecord(0)
+    stack = [root]
+    while p + 2 <= n:
+        (tag,) = struct.unpack_from("<H", blob, p)
+        if tag & 0x4000:                       # end of container
+            if len(stack) > 1:
+                stack.pop()
+            p += 2
+            continue
+        if p + 6 > n:
+            break
+        (ln,) = struct.unpack_from("<I", blob, p + 2)
+        if p + 6 + ln > n:                     # truncated / unknown: stop
+            break
+        rec = PCFFRecord(tag, blob[p + 6:p + 6 + ln], p)
+        stack[-1].children.append(rec)
+        if tag & 0x8000:
+            stack.append(rec)
+        p += 6 + ln
+    return root
+
+
+def _cstr(b: Optional[bytes], codec: str = "cp1252") -> str:
+    if not b:
+        return ""
+    return b.split(b"\0", 1)[0].decode(codec, "replace")
+
+
+def _name(rec: Optional[PCFFRecord]) -> str:
+    return _cstr(rec.first(T_NAME).data) if rec and rec.first(T_NAME) else ""
+
+
+def _u16(b: bytes, off: int = 0) -> int:
+    return struct.unpack_from("<H", b, off)[0] if len(b) >= off + 2 else 0
+
+
+def _i32(b: bytes, off: int = 0) -> int:
+    return struct.unpack_from("<i", b, off)[0] if len(b) >= off + 4 else 0
+
+
+def _u32(b: bytes, off: int = 0) -> int:
+    return struct.unpack_from("<I", b, off)[0] if len(b) >= off + 4 else 0
+
+
+# --- "Zval" property dictionary (record 0x0852) ---------------------------
+def parse_zval(data: bytes) -> Any:
+    """Decode a 'Zval' blob: nested dict/array of typed values.
+    Leaves are (type, bytes); type 1 with 4 bytes is an RGBA colour."""
+    if data[:4] != b"Zval":
+        raise ValueError("not a Zval block")
+    raw = zlib.decompress(data[12:])
+    return _zval_value(raw, 0)[0]
+
+
+def _zval_value(b: bytes, p: int) -> Tuple[Any, int]:
+    if b[p:p + 4] != b"Mval":
+        raise ValueError(f"Mval expected at {p}")
+    typ, ln = struct.unpack_from("<II", b, p + 4)
+    body = b[p + 12:p + 12 + ln]
+    end = p + 12 + ln
+    if b[end:end + 4] == b"Mend":
+        end += 4
+    if typ == 5:                               # dictionary
+        out: Dict[str, Any] = {}
+        q = 0
+        while q < len(body):
+            t = body[q:q + 4]
+            if t == b"Dkey":
+                (kl,) = struct.unpack_from("<I", body, q + 4)
+                key = body[q + 8:q + 8 + kl].decode("latin1")
+                q += 8 + kl
+                if body[q:q + 4] != b"Dval":
+                    raise ValueError("Dval expected")
+                val, q = _zval_value(body, q + 4)
+                out[key] = val
+            elif t in (b"Dfin", b"Mend"):
+                q += 4
+            else:
+                raise ValueError(f"bad dict token {t!r}")
+        return out, end
+    if typ == 6:                               # array
+        arr: List[Any] = []
+        q = 8                                  # skip 'Asiz' + count
+        while q < len(body):
+            t = body[q:q + 4]
+            if t == b"Aval":
+                val, q = _zval_value(body, q + 4)
+                arr.append(val)
+            elif t in (b"Afin", b"Mend"):
+                q += 4
+            else:
+                raise ValueError(f"bad array token {t!r}")
+        return arr, end
+    return (typ, body), end
+
+
+def _rgba(v: Any) -> Optional[str]:
+    """(1, b'RGBA') -> '#rrggbbaa'."""
+    if isinstance(v, tuple) and v[0] == 1 and len(v[1]) == 4:
+        return "#" + v[1].hex()
+    return None
+
+
+def _colors(d: Any) -> Dict[str, str]:
+    out = {}
+    if isinstance(d, dict):
+        for k, v in d.items():
+            c = _rgba(v)
+            if c:
+                out[k.split("::")[-1]] = c
+    return out
+
+
+# --- rich text --------------------------------------------------------------
+@dataclass
+class FontInfo:
+    index: int
+    name: str
+    charset: int = 0
+
+
+def _decode_bytes(b: bytes, codec: str) -> str:
+    if codec == "symbol":
+        return "".join(SYMBOL_MAP.get(c, chr(c)) for c in b)
+    try:
+        return b.decode(codec, "replace")
+    except LookupError:
+        return b.decode("cp1252", "replace")
+
+
+def decode_text(rec: PCFFRecord, fonts: Dict[int, FontInfo]) -> Tuple[str, str]:
+    """Decode a 0x802b text record -> (plain_text, markup_text).
+    markup uses ^{...} for superscript and _{...} for subscript."""
+    s = rec.first(T_TEXT_STRING)
+    raw = s.data if s else b""
+    if raw.endswith(b"\0"):
+        raw = raw.rstrip(b"\0")
+    runs: List[Tuple[int, Dict[int, int]]] = []
+    r = rec.first(T_TEXT_RUNS)
+    if r and len(r.data) >= 2:
+        try:
+            d = r.data
+            (nr,) = struct.unpack_from("<H", d, 0)
+            p = 2
+            for _ in range(nr):
+                na, start = struct.unpack_from("<HI", d, p)
+                p += 6
+                attrs = {}
+                for _ in range(na):
+                    k, v = struct.unpack_from("<Hi", d, p)
+                    p += 6
+                    attrs[k] = v
+                runs.append((start, attrs))
+        except struct.error:
+            runs = []
+    if not runs:
+        runs = [(0, {})]
+    runs.sort(key=lambda x: x[0])
+    state: Dict[int, int] = {}
+    plain, markup = [], []
+    for i, (start, attrs) in enumerate(runs):
+        state.update(attrs)
+        end = runs[i + 1][0] if i + 1 < len(runs) else len(raw)
+        chunk = raw[start:end]
+        if not chunk:
+            continue
+        font = fonts.get(state.get(0, 0))
+        cp = state.get(10)
+        # attr 3 == 8 marks a symbol-charset font (used when no font table)
+        if ((font and font.name.lower() == "symbol") or cp == 42
+                or (state.get(3) == 8 and cp in (None, 0, 42))):
+            codec = "symbol"
+        elif cp and cp not in (0, 1):
+            codec = "mac_roman" if cp == 10000 else f"cp{cp}"
+        elif font:
+            codec = CHARSET_CODEC.get(font.charset, "cp1252")
+        else:
+            codec = "cp1252"
+        txt = _decode_bytes(chunk, codec).replace("\r", "\n")
+        plain.append(txt)
+        pos = state.get(7, 0)
+        markup.append(f"^{{{txt}}}" if pos > 0 else f"_{{{txt}}}" if pos < 0 else txt)
+    return "".join(plain), "".join(markup)
+
+
+# ==========================================================================
+# Public data model
+# ==========================================================================
+@dataclass
+class Column:
+    """A Prism column (data set): one or more sub-columns of values."""
+    id: Optional[int]                 # pzfx column id / prism fenID
+    title: str
+    role: str                         # 'x', 'y', 'row_titles'
+    subcolumn_names: List[str]
+    values: List[List[Any]]           # values[sub][row]; None = empty
+    excluded: List[List[bool]] = field(default_factory=list)
+    format: str = ""
+    uid: Optional[str] = None         # prism data-set uid
+    attributes: List[str] = field(default_factory=list)
+
+    @property
+    def n_rows(self) -> int:
+        return max((len(v) for v in self.values), default=0)
+
+    @property
+    def first(self) -> List[Any]:
+        """First sub-column (Y, Mean, or replicate 1)."""
+        return self.values[0] if self.values else []
+
+    def mean(self) -> List[Optional[float]]:
+        """Row means over numeric sub-columns (for replicate data)."""
+        if self.format in ("replicates", "y_replicates") and len(self.values) > 1:
+            out = []
+            for i in range(self.n_rows):
+                vals = [sub[i] for sub in self.values
+                        if i < len(sub) and isinstance(sub[i], (int, float))]
+                out.append(sum(vals) / len(vals) if vals else None)
+            return out
+        return list(self.first)
+
+
+@dataclass
+class DataTable:
+    index: Any                        # pzfx table number / prism sheet uid
+    title: str
+    kind: str                         # 'data' or 'analysis_result'
+    table_type: str                   # XY, OneWay, PartsOfWhole, xy, ...
+    x_format: str
+    y_format: str
+    replicates: int
+    row_titles: Optional[Column]
+    x: Optional[Column]
+    y_columns: List[Column]
+    notes: List[str] = field(default_factory=list)
+    has_data: bool = True
+
+    @property
+    def columns(self) -> List[Column]:
+        cols = [self.row_titles, self.x] + list(self.y_columns)
+        return [c for c in cols if c is not None]
+
+    def to_rows(self) -> Tuple[List[str], List[List[Any]]]:
+        header, data = [], []
+        for c in self.columns:
+            for k, sub in enumerate(c.values):
+                name = c.title or c.role.upper()
+                if len(c.values) > 1:
+                    name += f" [{c.subcolumn_names[k] if k < len(c.subcolumn_names) else k + 1}]"
+                header.append(name)
+                data.append(sub)
+        n = max((len(d) for d in data), default=0)
+        rows = [[d[i] if i < len(d) else None for d in data] for i in range(n)]
+        return header, rows
+
+    def to_csv(self, path: str) -> None:
+        header, rows = self.to_rows()
+        with open(path, "w", newline="", encoding="utf-8") as f:
+            w = csv.writer(f)
+            w.writerow(header)
+            for r in rows:
+                w.writerow(["" if v is None else v for v in r])
+
+    def to_dataframe(self):
+        import pandas as pd                    # optional dependency
+        header, rows = self.to_rows()
+        # make duplicate headers unique
+        seen: Dict[str, int] = {}
+        uniq = []
+        for h in header:
+            if h in seen:
+                seen[h] += 1
+                h = f"{h}.{seen[h]}"
+            else:
+                seen[h] = 0
+            uniq.append(h)
+        return pd.DataFrame(rows, columns=uniq)
+
+
+@dataclass
+class Analysis:
+    id: Any
+    title: str
+    analysis_class: str = ""
+    input_sheets: List[str] = field(default_factory=list)
+    input_datasets: List[str] = field(default_factory=list)
+    parameters: Optional[dict] = None   # prism only
+    results: Optional[dict] = None      # prism only
+    result_sheets: List[str] = field(default_factory=list)
+
+
+@dataclass
+class Axis:
+    name: str                          # 'x', 'y', 'y2'
+    title: str = ""
+    title_markup: str = ""
+    scale: str = "linear"              # 'linear', 'log10', 'other(n)'
+    min: Optional[float] = None        # axis range in data units
+    max: Optional[float] = None
+    data_min: Optional[float] = None   # range of the plotted data
+    data_max: Optional[float] = None
+    raw: Dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class TextItem:
+    text: str
+    markup: str
+    role: str                          # title, x_title, y_title, y2_title,
+                                       # legend, label
+    hidden: bool = False
+    rotation: float = 0.0              # degrees
+    rect: Tuple[int, int, int, int] = (0, 0, 0, 0)   # l, t, r, b (page units)
+    dataset_id: Optional[int] = None   # legend entries: series data set
+
+
+@dataclass
+class Series:
+    index: int
+    dataset_id: Optional[int]          # pzfx column id / prism fenID
+    label: str = ""
+    label_markup: str = ""             # with ^{sup} / _{sub}
+    table_title: str = ""
+    column_title: str = ""
+    resolved: bool = False             # source column found?
+    has_stored_data: bool = False      # numbers available in the file?
+    x: Optional[List[Any]] = None
+    y: Optional[List[Any]] = None      # first sub-column / mean
+    y_subcolumns: Optional[List[List[Any]]] = None
+    y_subcolumn_names: Optional[List[str]] = None
+    y_format: str = ""
+    colors: Dict[str, str] = field(default_factory=dict)
+    is_curve: bool = False             # fitted/interpolated curve (no symbols)
+    raw_plot: bytes = b""
+    raw_style: bytes = b""
+
+    @property
+    def symbol_code(self) -> Optional[int]:
+        return self.raw_style[34] if len(self.raw_style) > 34 else None
+
+    @property
+    def symbol(self) -> Optional[str]:
+        """'circle', 'square', 'diamond', 'none' or 'code N' (unverified)."""
+        c = self.symbol_code
+        return None if c is None else SYMBOL_SHAPES.get(c, f"code {c}")
+
+    @property
+    def color(self) -> Optional[str]:
+        """Main colour: symbol colour, or line colour for line-only series."""
+        if self.symbol == "none" or self.is_curve:
+            return self.colors.get("connectlinecolor") or self.colors.get("symbolcolor")
+        return (self.colors.get("symbolcolor") or self.colors.get("connectlinecolor")
+                or self.colors.get("fillcolor"))
+
+
+@dataclass
+class Graph:
+    index: Any
+    title: str                         # sheet name
+    axes: Dict[str, Axis] = field(default_factory=dict)
+    series: List[Series] = field(default_factory=list)
+    texts: List[TextItem] = field(default_factory=list)
+    objects: List[Tuple[str, Tuple[int, int, int, int]]] = field(default_factory=list)
+    frame: Optional[Tuple[int, int, int, int]] = None
+    background: Optional[str] = None
+    notes: List[str] = field(default_factory=list)
+    preview_png: Optional[bytes] = None
+    input_datasets: List[str] = field(default_factory=list)
+    record: Optional[PCFFRecord] = None  # raw tree, for further digging
+
+    @property
+    def graph_title(self) -> str:
+        t = [x for x in self.texts if x.role == "title" and not x.hidden]
+        return t[0].text if t else ""
+
+    @property
+    def legend(self) -> List[str]:
+        return [t.text for t in self.texts if t.role == "legend" and not t.hidden]
+
+
+@dataclass
+class PrismProject:
+    path: str
+    format: str                        # 'pzfx' or 'prism'
+    metadata: Dict[str, Any] = field(default_factory=dict)
+    info: List[Dict[str, Any]] = field(default_factory=list)
+    tables: List[DataTable] = field(default_factory=list)
+    analyses: List[Analysis] = field(default_factory=list)
+    graphs: List[Graph] = field(default_factory=list)
+    layouts: List[str] = field(default_factory=list)
+    fonts: Dict[int, FontInfo] = field(default_factory=dict)
+
+    # -- convenience ----------------------------------------------------
+    def table(self, title: str) -> Optional[DataTable]:
+        return next((t for t in self.tables if t.title == title), None)
+
+    def graph(self, title: str) -> Optional[Graph]:
+        return next((g for g in self.graphs if g.title == title), None)
+
+    def summary(self) -> str:
+        return format_summary(self)
+
+    def to_dict(self, include_data: bool = True) -> Dict[str, Any]:
+        return project_to_dict(self, include_data)
+
+    def plot(self, graph: "Graph | int | str", ax=None, **kw):
+        if not isinstance(graph, Graph):
+            graph = (self.graphs[graph] if isinstance(graph, int)
+                     else self.graph(graph))
+        return plot_graph(graph, ax=ax, **kw)
+
+
+# ==========================================================================
+# Value helpers
+# ==========================================================================
+def _num(s: Optional[str]) -> Any:
+    if s is None:
+        return None
+    s = s.strip()
+    if s == "":
+        return None
+    try:
+        v = float(s)
+        return int(v) if v.is_integer() and re.fullmatch(r"[-+]?\d+", s) else v
+    except ValueError:
+        return s
+
+
+def _parse_rows(spec: str) -> List[int]:
+    """'0~3,5' -> [0,1,2,3,5]"""
+    out: List[int] = []
+    for part in re.split(r"[,;]", str(spec)):
+        part = part.strip()
+        if not part:
+            continue
+        if "~" in part:
+            a, b = part.split("~", 1)
+            try:
+                out.extend(range(int(a), int(b) + 1))
+            except ValueError:
+                pass
+        else:
+            try:
+                out.append(int(part))
+            except ValueError:
+                pass
+    return out
+
+
+def _sub_names(fmt: str, n: int) -> List[str]:
+    f = (fmt or "").lower()
+    table = {
+        "sd": ["Mean", "SD", "N"], "y_sd": ["Mean", "SD", "N"],
+        "sem": ["Mean", "SEM", "N"], "y_sem": ["Mean", "SEM", "N"],
+        "cv": ["Mean", "%CV", "N"], "y_cv": ["Mean", "%CV", "N"],
+        "low-high": ["Mean", "+Error", "-Error"],
+        "y_plus_minus": ["Y", "+Error", "-Error"],
+        "upper-lower-limits": ["Mean", "Upper", "Lower"],
+        "y_high_low": ["Mean", "Upper", "Lower"],
+    }
+    if f in table:
+        names = table[f]
+        return (names + [str(i + 1) for i in range(len(names), n)])[:n]
+    if n == 1:
+        return ["Y"]
+    return [f"Y{i + 1}" for i in range(n)]
+
+
+def _xml_text(el: Optional[ET.Element]) -> str:
+    if el is None:
+        return ""
+    return "".join(el.itertext()).strip()
+
+
+# ==========================================================================
+# Graph decoding (shared by both formats)
+# ==========================================================================
+def _rect(obj: PCFFRecord) -> Tuple[int, int, int, int]:
+    if len(obj.data) >= 10:
+        return struct.unpack_from("<4h", obj.data, 2)
+    return (0, 0, 0, 0)
+
+
+def _classify_text(rect, rotation, frame) -> str:
+    if not frame:
+        return "label"
+    l, t, r, b = rect
+    fl, ft, fr, fb = frame
+    cx, cy = (l + r) / 2, (t + b) / 2
+    rot = round(rotation) % 360
+    if rot in (90, 270):
+        if cx < fl:
+            return "y_title"
+        if cx > fr:
+            return "y2_title"
+        return "label"
+    if cy > fb:
+        return "x_title"
+    if cy < ft:
+        return "title"
+    return "label"
+
+
+def decode_graph(rec: PCFFRecord, fonts: Dict[int, FontInfo],
+                 resolve) -> Graph:
+    """Decode one 0x8012 graph record.
+    resolve(dataset_id) -> dict(table, column, x, kind) or None."""
+    g = Graph(index=_u16(rec.data), title=_name(rec), record=rec)
+
+    # ---- axis ranges --------------------------------------------------
+    for i, a in enumerate(rec.find(T_AXIS_RANGE)[:3]):
+        d = a.data
+        ax = Axis(AXIS_NAMES[i])
+        if len(d) >= 48:
+            dmin, dmax, amin, amax, aux = struct.unpack_from("<5d", d, 0)
+            flags = struct.unpack_from("<4H", d, 40)
+            scode = flags[3]
+            ax.scale = AXIS_SCALES.get(scode, f"other({scode})")
+            ax.data_min, ax.data_max = dmin, dmax
+            if ax.scale == "log10":
+                ax.min, ax.max = 10.0 ** amin, 10.0 ** amax
+            else:
+                ax.min, ax.max = amin, amax
+            ax.raw = {"axis_min_stored": amin, "axis_max_stored": amax,
+                      "aux": aux, "flags": list(flags),
+                      "ids": list(struct.unpack_from(f"<{(len(d) - 48) // 2}H", d, 48))}
+        g.axes[ax.name] = ax
+
+    # ---- extended properties (colours), aligned with drawing objects --
+    sed: List[Any] = []
+    zv = rec.first(T_EXT_PROPS)
+    if zv is not None:
+        try:
+            props = parse_zval(zv.data)
+            sed = props.get("SEDObject_Array", []) or []
+            g.background = _rgba(props.get("PCFF_Graph::bkgndcolor"))
+        except Exception:
+            sed = []
+
+    # ---- drawing objects ---------------------------------------------
+    objs = [o for layer in rec.find(T_LAYER) for o in layer.find(T_OBJECT)]
+    frames = [_rect(o) for o in objs if _u16(o.data) == 10]
+    g.frame = frames[0] if frames else None
+    legend_by_ds: Dict[int, str] = {}
+
+    for k, o in enumerate(objs):
+        otype = _u16(o.data)
+        tname = OBJECT_TYPES.get(otype, f"type{otype}")
+        rect = _rect(o)
+        g.objects.append((tname, rect))
+        ext = sed[k] if k < len(sed) and isinstance(sed[k], dict) else {}
+
+        if otype in (2, 12, 15):
+            trec = o.first(T_TEXT)
+            if trec is None:
+                continue
+            plain, markup = decode_text(trec, fonts)
+            fl = o.first(T_OBJ_FLAGS)
+            flags = _u16(fl.data) if fl else 0
+            rr = o.first(T_OBJ_ROTATION)
+            rot = _i32(rr.data) / 10.0 if rr else 0.0
+            dsr = o.first(T_OBJ_DSREF)
+            if otype == 12:
+                ds = _i32(dsr.data) if dsr else None
+                role = "legend"
+                if ds is not None:
+                    legend_by_ds[ds] = (plain, markup)
+            else:
+                ds = None
+                # bit 0x0100 of the header flags: text attached to the graph
+                # (graph/axis title); free-floating labels do not have it
+                if _u16(o.data, 28) & 0x0100:
+                    role = _classify_text(rect, rot, g.frame)
+                else:
+                    role = "label"
+            # Hidden text (checked against exported PNG/PDF/preview images):
+            #   bit 0x0002 of the object-header flags (u16 at offset 28)
+            #   for titles/labels, or bit 0x0004 of record 0x0084 (used
+            #   for the default 'Title'/'XTitle'/... placeholders).
+            ohdr = _u16(o.data, 28)
+            hidden = bool(flags & 0x0004) or (otype != 12 and bool(ohdr & 0x0002))
+            g.texts.append(TextItem(plain, markup, role, hidden, rot, rect, ds))
+
+        elif otype == 9:
+            prec = o.first(T_PLOT)
+            if prec is None:
+                continue
+            pd_ = prec.data
+            ds_id = _u16(pd_, 4)
+            s = Series(index=_u16(pd_, 0),
+                       dataset_id=None if ds_id >= 0xFFF0 else ds_id,
+                       raw_plot=pd_)
+            st = prec.first(T_PLOT_STYLE)
+            s.raw_style = st.data if st else b""
+            s.colors = _colors(ext.get("XYPlot_Map", {}))
+            info = resolve(s.dataset_id) if s.dataset_id is not None else None
+            if info:
+                s.resolved = True
+                s.table_title = info.get("table", "")
+                col: Optional[Column] = info.get("column")
+                s.column_title = info.get("column_title", "") or (col.title if col else "")
+                s.is_curve = info.get("is_curve", False)
+                if col is not None and col.values:
+                    s.has_stored_data = True
+                    s.y_subcolumns = col.values
+                    s.y_subcolumn_names = col.subcolumn_names
+                    s.y_format = col.format
+                    s.y = col.mean()
+                    xc: Optional[Column] = info.get("x")
+                    if xc is not None and xc.values:
+                        s.x = xc.first
+                    else:
+                        s.x = list(range(1, col.n_rows + 1))
+            else:
+                s.is_curve = s.dataset_id is None
+            g.series.append(s)
+
+    # ---- legend labels & axis titles ----------------------------------
+    for s in g.series:
+        if s.dataset_id is not None and s.dataset_id in legend_by_ds:
+            s.label, s.label_markup = legend_by_ds[s.dataset_id]
+        else:
+            s.label = s.label_markup = s.column_title or s.table_title
+    for role, name in (("x_title", "x"), ("y_title", "y"), ("y2_title", "y2")):
+        cands = [t for t in g.texts if t.role == role]
+        cands.sort(key=lambda t: t.hidden)         # visible first
+        if cands and name in g.axes:
+            g.axes[name].title = cands[0].text if not cands[0].hidden else ""
+            g.axes[name].title_markup = cands[0].markup if not cands[0].hidden else ""
+    return g
+
+
+# ==========================================================================
+# .pzfx reader
+# ==========================================================================
+def _read_pzfx(path: str) -> PrismProject:
+    proj = PrismProject(path=path, format="pzfx")
+    tree = ET.parse(path)
+    root = tree.getroot()
+    proj.metadata["PrismXMLVersion"] = root.get("PrismXMLVersion")
+    for tag in ("OriginalVersion", "MostRecentVersion"):
+        el = root.find(f"Created/{tag}")
+        if el is not None:
+            proj.metadata[tag] = dict(el.attrib)
+
+    # ---- info sheets --------------------------------------------------
+    for info in root.findall("Info"):
+        proj.info.append({
+            "id": info.get("ID"),
+            "title": _xml_text(info.find("Title")),
+            "notes": _xml_text(info.find("Notes")),
+            "constants": {_xml_text(c.find("Name")): _xml_text(c.find("Value"))
+                          for c in info.findall("Constant")},
+        })
+
+    # ---- XML data tables ---------------------------------------------
+    xml_tables: Dict[int, DataTable] = {}
+    for t in root:
+        if t.tag not in ("Table", "HugeTable"):
+            continue
+        tid = t.get("ID", "")
+        try:
+            num = int(re.sub(r"\D", "", tid))
+        except ValueError:
+            num = len(xml_tables)
+        yfmt = t.get("YFormat", "") or ""
+        tab = DataTable(index=num, title=_xml_text(t.find("Title")), kind="data",
+                        table_type=t.get("TableType", ""),
+                        x_format=t.get("XFormat", ""), y_format=yfmt,
+                        replicates=int(t.get("Replicates", "1") or 1),
+                        row_titles=None, x=None, y_columns=[])
+
+        def read_col(el: ET.Element, role: str, fmt: str) -> Column:
+            subs, excl = [], []
+            for sc in el.findall("Subcolumn"):
+                vals, ex = [], []
+                for dd in sc.findall("d"):
+                    txt = "".join(dd.itertext())
+                    vals.append(txt.strip() if role == "row_titles" else _num(txt))
+                    ex.append(dd.get("Excluded") == "1")
+                subs.append(vals)
+                excl.append(ex)
+            names = (["Row title"] if role == "row_titles" else
+                     ["X"] * len(subs) if role == "x" else _sub_names(fmt, len(subs)))
+            return Column(None, _xml_text(el.find("Title")), role, names, subs, excl, fmt)
+
+        rt = t.find("RowTitlesColumn")
+        if rt is not None:
+            c = read_col(rt, "row_titles", "")
+            tab.row_titles = c if any(any(v for v in s) for s in c.values) else None
+        xc = t.find("XColumn")
+        if xc is None:
+            xc = t.find("XAdvancedColumn")
+        if xc is not None:
+            tab.x = read_col(xc, "x", "")
+        for yc in t.findall("YColumn"):
+            tab.y_columns.append(read_col(yc, "y", yfmt))
+        for fn in t.iter("FloatingNote"):
+            tab.notes.append(_xml_text(fn))
+        xml_tables[num] = tab
+
+    # ---- binary template ---------------------------------------------
+    tmpl = root.find("Template")
+    broot = None
+    if tmpl is not None and tmpl.text:
+        try:
+            blob = zlib.decompress(base64.b64decode(tmpl.text))
+            broot = parse_pcff(blob)
+        except Exception as e:                  # keep the data even if this fails
+            proj.metadata["template_error"] = str(e)
+
+    colmap: Dict[int, Dict[str, Any]] = {}
+    if broot is not None and broot.children:
+        top = broot.children[0]
+        glob_ = top.first(T_GLOBALS)
+        if glob_ is not None and glob_.first(T_FONTS) is not None:
+            for f in glob_.first(T_FONTS).find(T_FONT):
+                idx = _u32(f.data)
+                proj.fonts[idx] = FontInfo(idx, _cstr(f.data[6:38]), _u16(f.data, 4))
+
+        for brec in top.find(T_TABLE):
+            num = _u16(brec.data)
+            title = _name(brec)
+            bcols = brec.find(T_COLUMN)
+            tab = xml_tables.get(num)
+            if tab is None:                      # analysis output: no stored data
+                tab = DataTable(index=num, title=title, kind="analysis_result",
+                                table_type="", x_format="", y_format="",
+                                replicates=1, row_titles=None, x=None,
+                                y_columns=[], has_data=False)
+                xml_tables[num] = tab
+            # column order in the binary: [row titles], [X], Y1..Yn
+            k = 0
+            roles: List[Tuple[str, int]] = []
+            if bcols and _u32(bcols[0].first(T_COLTYPE).data if bcols[0].first(T_COLTYPE) else b"") == 3:
+                roles.append(("row_titles", -1))
+                k = 1
+            has_x = tab.kind != "data" or tab.x is not None
+            yi = 0
+            for j in range(k, len(bcols)):
+                if has_x and j == k:
+                    roles.append(("x", -1))
+                else:
+                    roles.append(("y", yi))
+                    yi += 1
+            curve = bool(re.match(r"(nonlin|interpolat|smooth|spline|lowess|"
+                                  r"simple linear|linear regression)", title, re.I))
+            for bc, (role, y_idx) in zip(bcols, roles):
+                cid = _u32(bc.data)
+                btitle = _name(bc)
+                col = None
+                if role == "y" and y_idx < len(tab.y_columns):
+                    col = tab.y_columns[y_idx]
+                elif role == "x":
+                    col = tab.x
+                elif role == "row_titles":
+                    col = tab.row_titles
+                if col is not None:
+                    col.id = cid
+                    if not col.title:
+                        col.title = btitle
+                elif tab.kind != "data" and role != "row_titles":
+                    # remember the column (no values) for analysis outputs
+                    c = Column(cid, btitle, role, [], [])
+                    if role == "x":
+                        tab.x = c
+                    else:
+                        tab.y_columns.append(c)
+                colmap[cid] = {"table": tab.title, "column": col, "x": tab.x,
+                               "column_title": (col.title if col else btitle),
+                               "is_curve": curve, "role": role}
+
+        for a in top.find(T_ANALYSIS):
+            proj.analyses.append(Analysis(id=_u16(a.data), title=_name(a)))
+        for r in top.children:
+            if r.tag in (0x80E1, 0x80E4):        # layouts and other sheets
+                n = _name(r)
+                if n:
+                    proj.layouts.append(n)
+
+        for grec in top.find(T_GRAPH):
+            proj.graphs.append(decode_graph(grec, proj.fonts, colmap.get))
+
+    proj.tables = [xml_tables[k] for k in sorted(xml_tables)]
+    # keep data tables first, analysis outputs after
+    proj.tables.sort(key=lambda t: (t.kind != "data", t.index))
+    return proj
+
+
+# ==========================================================================
+# .prism reader
+# ==========================================================================
+def _jtitle(t: Any) -> str:
+    """Titles in .prism JSON are either plain strings or rich-text objects
+    {"string": ..., "formatting": [...]}."""
+    if isinstance(t, dict):
+        return str(t.get("string", "")).replace("\r", "\n")
+    return "" if t is None else str(t)
+
+
+def _jload(z: zipfile.ZipFile, name: str) -> Optional[dict]:
+    try:
+        return json.loads(z.read(name))
+    except (KeyError, ValueError):
+        return None
+
+
+def _prism_fonts(z: zipfile.ZipFile) -> Dict[int, FontInfo]:
+    try:
+        b = z.read("misc/used_fonts.bin")
+    except KeyError:
+        return {}
+    if b[:4] != b"PCFF":
+        return {}
+    try:
+        _hdr, cnt, rsz, noff, nlen, roff, _rlen = struct.unpack_from("<7I", b, 4)
+        names = b[noff:noff + nlen]
+        out = {}
+        for i in range(cnt):
+            idx, cs, o, ln = struct.unpack_from("<4I", b, roff + i * rsz)
+            out[idx] = FontInfo(idx, names[o:o + ln].decode("latin1"), cs)
+        return out
+    except struct.error:
+        return {}
+
+
+def _ds_subcount(ds: dict) -> int:
+    if ds.get("format") == "series":
+        return 0                               # generated X, not stored in CSV
+    if "replicates" in ds:
+        return len(ds["replicates"])
+    n = 0
+    for rr in ds.get("replicate ranges", []):
+        rows = _parse_rows(rr.get("range", "0"))
+        n += len(rows) if rows else 1
+    return n or 1
+
+
+def _ds_excluded(ds: dict, nsub: int, nrows: int) -> List[List[bool]]:
+    ex = [[False] * nrows for _ in range(nsub)]
+    reps: List[Tuple[List[int], dict]] = []
+    if "replicates" in ds:
+        reps = [([i], r) for i, r in enumerate(ds["replicates"])]
+    else:
+        start = 0
+        for rr in ds.get("replicate ranges", []):
+            idx = _parse_rows(rr.get("range", "0")) or [start]
+            reps.append((idx, rr.get("replicate", {})))
+            start = idx[-1] + 1
+    for subs, rep in reps:
+        for ca in rep.get("cellAttributes", []):
+            if "EXCLUDED" in ca.get("attributes", []):
+                for row in _parse_rows(ca.get("rows", "")):
+                    for s in subs:
+                        if s < nsub and row < nrows:
+                            ex[s][row] = True
+    return ex
+
+
+def _read_prism(path: str) -> PrismProject:
+    proj = PrismProject(path=path, format="prism")
+    z = zipfile.ZipFile(path)
+    names = set(z.namelist())
+    doc = _jload(z, "document.json") or {}
+    proj.metadata = {k: doc.get(k) for k in (
+        "creationDate", "modificationDate", "createdBy", "modifiedBy",
+        "formatVersion", "minPrismVersion") if k in doc}
+    sheets = doc.get("sheets", {})
+    proj.fonts = _prism_fonts(z)
+
+    def notes_of(prefix: str, sheet: dict) -> List[str]:
+        out = []
+        for nid in sheet.get("floatingNotes", []) or []:
+            n = _jload(z, f"{prefix}/floating_notes/{nid}.json")
+            if n:
+                out.append((n.get("text") or {}).get("string", "").replace("\r", "\n"))
+        if not out:                               # some versions omit the list
+            for nm in sorted(names):
+                if nm.startswith(prefix + "/floating_notes/") and nm.endswith(".json"):
+                    n = _jload(z, nm)
+                    if n:
+                        out.append((n.get("text") or {}).get("string", "").replace("\r", "\n"))
+        return out
+
+    # ---- info sheets --------------------------------------------------
+    for uid in sheets.get("info", []):
+        s = _jload(z, f"info/{uid}/sheet.json") or {}
+        proj.info.append({"id": uid, "title": _jtitle(s.get("title")),
+                          "notes": s.get("notesText", ""),
+                          "constants": {c.get("name", ""): c.get("value", "")
+                                        for c in s.get("constants", []) if c.get("name")}})
+
+    # ---- data sets ----------------------------------------------------
+    datasets: Dict[str, dict] = {}
+    for nm in names:
+        if nm.startswith("data/sets/") and nm.endswith(".json"):
+            ds = _jload(z, nm)
+            if ds:
+                datasets[ds["uid"]] = ds
+    fen: Dict[int, Dict[str, Any]] = {}
+
+    # ---- data sheets (incl. analysis result views) --------------------
+    sheet_uids = [nm.split("/")[2] for nm in names
+                  if nm.startswith("data/sheets/") and nm.endswith("/sheet.json")]
+    order = {u: i for i, u in enumerate(sheets.get("data", []))}
+    sheet_uids.sort(key=lambda u: (u not in order, order.get(u, 0)))
+    for suid in sheet_uids:
+        sh = _jload(z, f"data/sheets/{suid}/sheet.json") or {}
+        t = sh.get("table", {})
+        is_result = "ANALYSIS_VIEW" in (sh.get("flags") or []) or t.get("format") == "view"
+        tab = DataTable(index=suid, title=_jtitle(sh.get("title")),
+                        kind="analysis_result" if is_result else "data",
+                        table_type=t.get("format", ""),
+                        x_format=t.get("xDataSetFormat", ""),
+                        y_format=t.get("dataFormat", ""),
+                        replicates=int(t.get("replicatesCount", 1) or 1),
+                        row_titles=None, x=None, y_columns=[])
+        tab.notes = notes_of(f"data/sheets/{suid}", sh)
+
+        # read CSV
+        rows: List[List[str]] = []
+        tuid = t.get("uid")
+        if tuid and f"data/tables/{tuid}/data.csv" in names:
+            txt = z.read(f"data/tables/{tuid}/data.csv").decode("utf-8", "replace")
+            rows = list(csv.reader(io.StringIO(txt)))
+        else:
+            tab.has_data = False
+        nrows = len(rows)
+
+        order_ds: List[Tuple[str, str]] = []
+        if t.get("rowTitlesDataSet"):
+            order_ds.append(("row_titles", t["rowTitlesDataSet"]))
+        if t.get("xDataSet"):
+            order_ds.append(("x", t["xDataSet"]))
+        order_ds += [("y", u) for u in t.get("dataSets", [])]
+
+        pos = 0
+        for role, duid in order_ds:
+            ds = datasets.get(duid, {"uid": duid, "format": ""})
+            fmt = ds.get("format", "")
+            nsub = _ds_subcount(ds)
+            if fmt == "series":                  # X = start + i*interval
+                rep = (ds.get("replicates") or [{}])[0]
+                st, iv = rep.get("startValue", 0.0), rep.get("interval", 1.0)
+                vals = [[st + i * iv for i in range(nrows)]]
+            else:
+                vals = []
+                for k in range(nsub):
+                    col = [(r[pos + k] if pos + k < len(r) else "") for r in rows]
+                    if fmt == "text" or role == "row_titles":
+                        vals.append([c if c != "" else None for c in col])
+                    else:
+                        vals.append([_num(c) for c in col])
+                pos += nsub
+            subnames = (["Row title"] if role == "row_titles" else
+                        ["X"] * len(vals) if role == "x" else _sub_names(fmt, len(vals)))
+            col = Column(ds.get("fenID"), _jtitle(ds.get("title")), role, subnames, vals,
+                         _ds_excluded(ds, len(vals), nrows), fmt, duid,
+                         ds.get("attributes", []))
+            if role == "row_titles":
+                tab.row_titles = col
+            elif role == "x":
+                tab.x = col
+            else:
+                tab.y_columns.append(col)
+        for col in tab.columns:
+            if col.id is not None:
+                fen[col.id] = {
+                    "table": tab.title, "column": col, "x": tab.x,
+                    "column_title": col.title, "role": col.role,
+                    "is_curve": "DS_ATTR_NO_SYM" in col.attributes,
+                }
+        proj.tables.append(tab)
+    proj.tables.sort(key=lambda t: t.kind != "data")
+
+    # ---- analyses -----------------------------------------------------
+    for auid in sheets.get("analyses", []) or sorted(
+            {nm.split("/")[1] for nm in names if nm.startswith("analyses/") and nm.count("/") >= 2}):
+        a = _jload(z, f"analyses/{auid}/sheet.json") or {}
+        proj.analyses.append(Analysis(
+            id=auid, title=_jtitle(a.get("title")),
+            analysis_class=a.get("analysisClass", ""),
+            input_sheets=[_jtitle(s.get("title")) for s in a.get("inputSheets", [])],
+            input_datasets=[_jtitle(s.get("title")) or s.get("idx", "") for s in a.get("inputDataSets", [])],
+            parameters=(_jload(z, f"analyses/{auid}/parameters.json") or {}).get("content"),
+            results=(_jload(z, f"analyses/{auid}/results.json") or {}).get("content"),
+            result_sheets=[_jtitle(s.get("title")) for s in a.get("resultSheets", [])],
+        ))
+
+    # ---- layouts ------------------------------------------------------
+    for luid in sheets.get("layouts", []) or []:
+        l = _jload(z, f"layouts/{luid}/sheet.json") or {}
+        proj.layouts.append(_jtitle(l.get("title")) or luid)
+
+    # ---- graphs -------------------------------------------------------
+    for guid in sheets.get("graphs", []):
+        sj = _jload(z, f"graphs/{guid}/sheet.json") or {}
+        try:
+            broot = parse_pcff(z.read(f"graphs/{guid}/data.bin"))
+        except (KeyError, ValueError):
+            continue
+        grecs = broot.children[0].find(T_GRAPH) if broot.children else []
+        for grec in grecs:
+            g = decode_graph(grec, proj.fonts, fen.get)
+            g.index = guid
+            if sj.get("title"):
+                g.title = _jtitle(sj["title"])
+            g.input_datasets = sj.get("inputDataSets", [])
+            g.notes = notes_of(f"graphs/{guid}", sj)
+            if f"graphs/{guid}/preview.png" in names:
+                g.preview_png = z.read(f"graphs/{guid}/preview.png")
+            proj.graphs.append(g)
+    return proj
+
+
+# ==========================================================================
+# Entry point
+# ==========================================================================
+def read_prism(path: str) -> PrismProject:
+    """Read a .pzfx or .prism file (format detected from content)."""
+    with open(path, "rb") as f:
+        head = f.read(8)
+    if head[:2] == b"PK":
+        return _read_prism(path)
+    if head.lstrip()[:1] == b"<" or head[:3] == b"\xef\xbb\xbf":
+        return _read_pzfx(path)
+    raise ValueError(f"{path}: not a Prism .pzfx (XML) or .prism (ZIP) file")
+
+
+# ==========================================================================
+# Output helpers
+# ==========================================================================
+def _jsonable(v: Any) -> Any:
+    if isinstance(v, float) and (math.isnan(v) or math.isinf(v)):
+        return None
+    if isinstance(v, bytes):
+        return v.hex()
+    if isinstance(v, tuple):
+        return list(v)
+    return v
+
+
+def _col_dict(c: Optional[Column], data: bool) -> Optional[dict]:
+    if c is None:
+        return None
+    d = {"id": c.id, "title": c.title, "role": c.role, "format": c.format,
+         "subcolumns": c.subcolumn_names, "n_rows": c.n_rows}
+    if c.attributes:
+        d["attributes"] = c.attributes
+    if data:
+        d["values"] = [[_jsonable(v) for v in s] for s in c.values]
+        if any(any(e) for e in c.excluded):
+            d["excluded"] = c.excluded
+    return d
+
+
+def project_to_dict(p: PrismProject, include_data: bool = True) -> Dict[str, Any]:
+    out: Dict[str, Any] = {
+        "file": os.path.basename(p.path), "format": p.format,
+        "metadata": p.metadata, "info": p.info,
+        "fonts": {i: {"name": f.name, "charset": f.charset} for i, f in p.fonts.items()},
+        "tables": [], "analyses": [], "graphs": [], "layouts": p.layouts,
+    }
+    for t in p.tables:
+        out["tables"].append({
+            "index": t.index, "title": t.title, "kind": t.kind,
+            "table_type": t.table_type, "x_format": t.x_format,
+            "y_format": t.y_format, "replicates": t.replicates,
+            "has_data": t.has_data, "notes": t.notes,
+            "row_titles": _col_dict(t.row_titles, include_data),
+            "x": _col_dict(t.x, include_data),
+            "y_columns": [_col_dict(c, include_data) for c in t.y_columns],
+        })
+    for a in p.analyses:
+        out["analyses"].append({
+            "id": a.id, "title": a.title, "class": a.analysis_class,
+            "input_sheets": a.input_sheets, "input_datasets": a.input_datasets,
+            "result_sheets": a.result_sheets, "parameters": a.parameters,
+            "results": a.results,
+        })
+    for g in p.graphs:
+        out["graphs"].append({
+            "index": g.index, "sheet_title": g.title, "graph_title": g.graph_title,
+            "background": g.background, "frame": g.frame, "notes": g.notes,
+            "has_preview_png": g.preview_png is not None,
+            "axes": {k: {"title": a.title, "title_markup": a.title_markup,
+                         "scale": a.scale, "min": _jsonable(a.min), "max": _jsonable(a.max),
+                         "data_min": _jsonable(a.data_min), "data_max": _jsonable(a.data_max)}
+                     for k, a in g.axes.items()},
+            "texts": [{"text": t.text, "markup": t.markup, "role": t.role,
+                       "hidden": t.hidden, "rotation": t.rotation, "rect": list(t.rect),
+                       "dataset_id": t.dataset_id} for t in g.texts],
+            "objects": [{"type": n, "rect": list(r)} for n, r in g.objects],
+            "series": [{
+                "index": s.index, "dataset_id": s.dataset_id, "label": s.label,
+                "label_markup": s.label_markup,
+                "table": s.table_title, "column": s.column_title,
+                "resolved": s.resolved, "has_stored_data": s.has_stored_data,
+                "is_curve": s.is_curve, "symbol": s.symbol, "symbol_code": s.symbol_code,
+                "colors": s.colors, "y_format": s.y_format,
+                **({"x": [_jsonable(v) for v in (s.x or [])],
+                    "y": [_jsonable(v) for v in (s.y or [])]} if include_data else {}),
+            } for s in g.series],
+        })
+    return out
+
+
+def format_summary(p: PrismProject, max_items: int = 1000) -> str:
+    L: List[str] = []
+    md = p.metadata
+    L.append(f"=== {os.path.basename(p.path)}  [{p.format}]")
+    if p.format == "prism":
+        cb = md.get("createdBy", {}) or {}
+        mb = md.get("modifiedBy", {}) or {}
+        L.append(f"Created {md.get('creationDate', '?')} with Prism {cb.get('version', '?')}, "
+                 f"modified {md.get('modificationDate', '?')} with Prism {mb.get('version', '?')}")
+    else:
+        ov = md.get("OriginalVersion", {}) or {}
+        mv = md.get("MostRecentVersion", {}) or {}
+        L.append(f"Created {ov.get('DateTime', '?')} with Prism {ov.get('CreatedByVersion', '?')}"
+                 + (f", last saved {mv.get('DateTime', '?')} with Prism {mv.get('CreatedByVersion', '?')}"
+                    if mv else ""))
+    data_t = [t for t in p.tables if t.kind == "data"]
+    res_t = [t for t in p.tables if t.kind != "data"]
+    L.append(f"{len(data_t)} data tables, {len(res_t)} analysis-result tables, "
+             f"{len(p.analyses)} analyses, {len(p.graphs)} graphs, {len(p.layouts)} layouts")
+    L.append("")
+    L.append("Data tables:")
+    for t in data_t[:max_items]:
+        nr = max((c.n_rows for c in t.columns), default=0)
+        L.append(f"  {'[%s] ' % t.index if p.format == 'pzfx' else ''}'{t.title}'  "
+                 f"{t.table_type}/{t.y_format}  {len(t.y_columns)} Y cols x {nr} rows")
+        xs = f"X: {t.x.title!r}" if t.x else "no X"
+        ys = ", ".join(repr(c.title) for c in t.y_columns[:8])
+        if len(t.y_columns) > 8:
+            ys += ", ..."
+        L.append(f"       {xs};  Y: {ys}")
+    if res_t:
+        L.append("Analysis result tables:")
+        for t in res_t[:max_items]:
+            L.append(f"  '{t.title}'" + ("" if t.has_data and t.columns and t.columns[0].values
+                                         else "  (results not stored in file)"))
+    if p.analyses:
+        L.append("Analyses:")
+        for a in p.analyses[:max_items]:
+            extra = f" ({a.analysis_class})" if a.analysis_class else ""
+            L.append(f"  '{a.title}'{extra}")
+    L.append("Graphs:")
+    for g in p.graphs[:max_items]:
+        L.append(f"  * '{g.title}'" + (f"  title: '{g.graph_title}'" if g.graph_title else ""))
+        for k in ("x", "y", "y2"):
+            a = g.axes.get(k)
+            if not a:
+                continue
+            if k == "y2" and not a.title:      # right axis unused / untitled
+                continue
+            rng = (f"[{a.min:.4g} .. {a.max:.4g}]" if a.min is not None and a.max is not None else "")
+            L.append(f"      {k + '-axis:':8s} '{a.title_markup or a.title}'  {a.scale} {rng}")
+        for s in g.series:
+            src = (f"{s.table_title} :: {s.column_title}" if s.resolved
+                   else "(fit/analysis curve)" if s.dataset_id is None
+                   else f"(unresolved data set {s.dataset_id})")
+            n = len(s.y) if s.y else 0
+            col = f" {s.color}" if s.color else ""
+            sym = f" {s.symbol}" if s.symbol and not s.symbol.startswith("code") else ""
+            L.append(f"      - series '{s.label_markup or s.label}' <- {src}  [{n} pts{col}{sym}]"
+                     + (" curve" if s.is_curve else ""))
+        labels = [t.markup.replace("\n", " / ") for t in g.texts if t.role == "label" and not t.hidden]
+        if labels:
+            L.append("      labels: " + " | ".join(labels))
+        for n in g.notes:
+            L.append(f"      note: {n[:100]!r}")
+    return "\n".join(L)
+
+
+# ==========================================================================
+# Re-plotting (approximate; needs matplotlib)
+# ==========================================================================
+def _mpl_text(markup: str) -> str:
+    """'P_{0}=10^{9} W' -> matplotlib mathtext 'P$_{0}$=10$^{9}$ W'."""
+    def esc(t: str) -> str:
+        return re.sub(r"([\\$%#&_{}^~])", r"\\\1", t)
+    out = []
+    for m in re.finditer(r"([_^])\{([^{}]*)\}|([^_^]+|[_^])", markup):
+        if m.group(1):
+            out.append(f"${m.group(1)}{{\\mathrm{{{esc(m.group(2)) or ' '}}}}}$")
+        else:
+            out.append(m.group(3).replace("$", r"\$"))
+    return "".join(out)
+
+
+def plot_graph(g: Graph, ax=None, show_legend: bool = True):
+    """Draw an approximation of a Prism graph with matplotlib.
+    Uses the decoded axis ranges/scales/titles, series data and colours.
+    Line styles are not decoded: series whose symbol is 'none' and
+    fitted/analysis curves are drawn as lines, all others as markers."""
+    import matplotlib.pyplot as plt
+    if ax is None:
+        _, ax = plt.subplots(figsize=(6, 4.5))
+    for s in g.series:
+        if not s.y:
+            continue
+        xs, ys = [], []
+        for xv, yv in zip(s.x or [], s.y):
+            if isinstance(xv, (int, float)) and isinstance(yv, (int, float)):
+                xs.append(xv)
+                ys.append(yv)
+        if not xs:
+            continue
+        color = s.color[:7] if s.color else None
+        line = s.is_curve or s.symbol == "none" or (s.symbol is None and len(xs) > 150)
+        kw = dict(color=color, label=_mpl_text(s.label_markup or s.label) or None)
+        if line:
+            ax.plot(xs, ys, "-", lw=1.5, **kw)
+        else:
+            marker = {"square": "s", "diamond": "D", "circle": "o"}.get(s.symbol or "", "o")
+            ax.plot(xs, ys, marker, ms=5, ls="none", **kw)
+            # error bars for SD / SEM / +- formats
+            if s.y_subcolumns and len(s.y_subcolumns) >= 2 and s.y_format.lower() in (
+                    "sd", "y_sd", "sem", "y_sem", "y_plus_minus", "low-high"):
+                err = [e if isinstance(e, (int, float)) else 0 for e in s.y_subcolumns[1]]
+                ax.errorbar(xs, ys, yerr=err[:len(xs)], fmt="none", ecolor=color, capsize=2)
+    for k, setter_scale, setter_lim, setter_label in (
+            ("x", ax.set_xscale, ax.set_xlim, ax.set_xlabel),
+            ("y", ax.set_yscale, ax.set_ylim, ax.set_ylabel)):
+        a = g.axes.get(k)
+        if not a:
+            continue
+        if a.scale == "log10":
+            setter_scale("log")
+        if a.min is not None and a.max is not None and a.max > a.min:
+            setter_lim(a.min, a.max)
+        if a.title:
+            setter_label(_mpl_text(a.title_markup or a.title))
+    if g.graph_title:
+        t = next(x for x in g.texts if x.role == "title" and not x.hidden)
+        ax.set_title(_mpl_text(t.markup))
+    if show_legend and any(s.label for s in g.series if s.y):
+        ax.legend(fontsize=8, frameon=False)
+    return ax
+
+
+# ==========================================================================
+# CLI
+# ==========================================================================
+def _safe(name: str) -> str:
+    return re.sub(r"[^\w.\- ]+", "_", name).strip()[:80] or "unnamed"
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    import argparse
+    ap = argparse.ArgumentParser(description="Read GraphPad Prism .pzfx / .prism files")
+    ap.add_argument("files", nargs="+")
+    ap.add_argument("--json", metavar="PATH",
+                    help="write a JSON dump (one file; with several inputs, a directory)")
+    ap.add_argument("--no-data", action="store_true", help="omit numeric data from JSON")
+    ap.add_argument("--csv", metavar="DIR", help="write each data table as CSV into DIR")
+    ap.add_argument("--plot", metavar="DIR", help="re-draw graphs as PNG into DIR (matplotlib)")
+    ap.add_argument("-q", "--quiet", action="store_true", help="no summary output")
+    args = ap.parse_args(argv)
+
+    rc = 0
+    for fn in args.files:
+        try:
+            p = read_prism(fn)
+        except Exception as e:
+            print(f"ERROR {fn}: {e}", file=sys.stderr)
+            rc = 1
+            continue
+        base = _safe(os.path.splitext(os.path.basename(fn))[0])
+        if not args.quiet:
+            print(p.summary())
+            print()
+        if args.json:
+            target = args.json
+            if len(args.files) > 1 or os.path.isdir(target):
+                os.makedirs(target, exist_ok=True)
+                target = os.path.join(target, base + ".json")
+            with open(target, "w", encoding="utf-8") as f:
+                json.dump(p.to_dict(not args.no_data), f, indent=1, ensure_ascii=False,
+                          default=_jsonable)
+        if args.csv:
+            d = os.path.join(args.csv, base)
+            os.makedirs(d, exist_ok=True)
+            for i, t in enumerate(p.tables):
+                if t.has_data and any(c.values for c in t.columns):
+                    t.to_csv(os.path.join(d, f"{i:02d}_{_safe(t.title)}.csv"))
+        if args.plot:
+            import matplotlib
+            matplotlib.use("Agg")
+            import matplotlib.pyplot as plt
+            d = os.path.join(args.plot, base)
+            os.makedirs(d, exist_ok=True)
+            for i, g in enumerate(p.graphs):
+                fig, ax = plt.subplots(figsize=(6.4, 4.8))
+                try:
+                    plot_graph(g, ax)
+                    fig.tight_layout()
+                    fig.savefig(os.path.join(d, f"{i:02d}_{_safe(g.title)}.png"), dpi=110)
+                except Exception as e:
+                    print(f"plot failed for {fn} / {g.title}: {e}", file=sys.stderr)
+                finally:
+                    plt.close(fig)
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+''',
+}
+
+
 def startup_graphs(argv):
     """The `.aplt` or data files named on the command line (in the order given).
 
     Anything else is left out - the `-psn_...` number an old macOS hands to
     a program it starts, for one.
     """
-    allowed = (PROJECT_SUFFIX,) + DATA_SUFFIXES
+    allowed = (PROJECT_SUFFIX,) + DATA_SUFFIXES + FOREIGN_SUFFIXES
     return [str(one) for one in argv
             if not str(one).startswith("-")
             and str(one).lower().endswith(allowed)]
