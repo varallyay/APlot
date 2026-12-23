@@ -129,7 +129,7 @@ BatchExportDialog        File > Batch export from template...
 
 Version
 -------
-1.13.1 (2026-12-18) - see `APP_VERSION` below and VERSION_HISTORY.md (the
+1.13.2 (2026-12-23) - see `APP_VERSION` below and VERSION_HISTORY.md (the
 same text as VERSION_HISTORY in this file).  Numbers follow Semantic Versioning: MAJOR.MINOR.PATCH.
 
 Developer
@@ -258,8 +258,12 @@ import pandas as pd
 # refused.  A sheet mixes numbers and text cell by cell, as every pandas
 # before 3 allowed, so the plain kind of column is asked for (pandas 2
 # knows the option and has it off already; a pandas without it is left be).
+# pandas 3 still obeys it but warns at every start that pandas 4 will not
+# have it: that notice is for the programmer, not for whoever starts APlot.
 try:
-    pd.set_option("future.infer_string", False)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        pd.set_option("future.infer_string", False)
 except Exception:
     pass
 
@@ -282,6 +286,7 @@ from matplotlib.colors import (LightSource, LogNorm, Normalize, to_hex,
 from matplotlib.figure import Figure
 import matplotlib.image
 from matplotlib.image import BboxImage
+from matplotlib.axis import Axis as MPLAxis
 from matplotlib.legend import Legend
 from matplotlib.legend_handler import HandlerTuple
 from matplotlib.lines import Line2D
@@ -353,8 +358,8 @@ APP_WM_CLASS = "Aplot"
 # Each release also gets a line in VERSION_HISTORY (and VERSION_HISTORY.md), the
 # date below, the same number in the description at the top of this file -
 # and, with git, a tag: `git tag -a v1.0.0 -m "APlot 1.0.0"`.
-APP_VERSION = "1.13.1"
-APP_VERSION_DATE = "2026-12-18"
+APP_VERSION = "1.13.2"
+APP_VERSION_DATE = "2026-12-23"
 __version__ = APP_VERSION
 # The Quick Look extensions of a Mac (the APlotQuickLook folder) have their
 # own number: it is raised only when that folder changes, so an update of
@@ -437,6 +442,73 @@ PLOT_STYLES = [
      "x, y, z: the Z values as a net of lines in space (ax.plot_wireframe)"),
     ("Pie Chart", "pie", "The values of one column as slices (ax.pie)"),
 ]
+
+# What the table has to look like for each plot style: the hint beside the
+# list of the Plot button.  (the columns, what they mean, a small example
+# table - its first row is the column names)
+_XY_EXAMPLE = (("x", "y1", "y2"), ("0", "1.0", "2.0"), ("1", "1.5", "2.4"),
+               ("2", "2.1", "2.9"))
+_XY_RULE = ("One curve for every Y column, drawn against the first column "
+            "(x).  A single filled column is drawn against the row number.")
+_XYZ_EXAMPLE = (("x", "y", "z"), ("0", "0", "0.0"), ("0", "1", "0.5"),
+                ("1", "0", "0.8"), ("1", "1", "1.3"))
+_XYZ_RULE = ("One row per point: z is the value at the point (x, y).  "
+             "Points on a grid (every y for every x) are drawn as a grid; "
+             "scattered points are joined into triangles.  Further y, z "
+             "pairs of columns are further surfaces.")
+PLOT_STYLE_DATA = {
+    "line_symbol": ("x | y1 | y2 | y3 | ...", _XY_RULE, _XY_EXAMPLE),
+    "line": ("x | y1 | y2 | y3 | ...", _XY_RULE, _XY_EXAMPLE),
+    "scatter": ("x | y1 | y2 | y3 | ...", _XY_RULE, _XY_EXAMPLE),
+    "bar": ("x | y1 | y2 | ...",
+            "One bar per row for every Y column, at its x.  A first column "
+            "of names (no numbers) gives one bar per name.",
+            (("name", "y1"), ("Solar", "24"), ("Wind", "19"),
+             ("Hydro", "15"))),
+    "stacked_bar": ("x | y1 | y2 | ...",
+                    "The bars of every Y column are piled on each other at "
+                    "the same x: the first column at the bottom.  The left "
+                    "and the right Y axis make two separate piles.",
+                    _XY_EXAMPLE),
+    "grouped_bar": ("x | y1 | y2 | ...",
+                    "The bars of every Y column stand side by side at each "
+                    "x, in the order of the columns.", _XY_EXAMPLE),
+    "errorbar": ("x | mean1 | sd1 | mean2 | sd2 | ...",
+                 "Read in pairs: every value column is followed by the "
+                 "length of its error bar, the same up and down.",
+                 (("x", "mean1", "sd1"), ("1", "4.2", "0.3"),
+                  ("2", "5.0", "0.4"), ("3", "5.9", "0.2"))),
+    "errorbar_pm": ("x | value1 | +err1 | -err1 | value2 | ...",
+                    "Read in threes: every value column is followed by how "
+                    "far its bar reaches up, then how far down.",
+                    (("x", "value1", "+err1", "-err1"),
+                     ("1", "4.2", "0.3", "0.5"), ("2", "5.0", "0.4", "0.2"),
+                     ("3", "5.9", "0.2", "0.6"))),
+    "histogram": ("sample1 | sample2 | ...",
+                  "Every column is a sample of raw values, the first one "
+                  "too: the diagram counts them into bins (20 to begin "
+                  "with).  One column is enough; no X column is needed.",
+                  (("sample1", "sample2"), ("4.8", "5.1"), ("5.2", "4.9"),
+                   ("4.9", "5.3"))),
+    "stairs": ("x | y1 | y2 | ...",
+               "One staircase for every Y column, against the first column "
+               "(x): one flat step per row.", _XY_EXAMPLE),
+    "hist2d": ("x | y1 | y2 | ...",
+               "Every Y column makes X/Y pairs with the first column, which "
+               "are counted in a grid of cells: one row per pair.",
+               (("x", "y1"), ("0.31", "1.20"), ("0.35", "1.18"),
+                ("0.52", "0.97"))),
+    "pcolor": ("x | y | z | y2 | z2 | ...", _XYZ_RULE, _XYZ_EXAMPLE),
+    "contour": ("x | y | z | y2 | z2 | ...", _XYZ_RULE, _XYZ_EXAMPLE),
+    "contourf": ("x | y | z | y2 | z2 | ...", _XYZ_RULE, _XYZ_EXAMPLE),
+    "surface3d": ("x | y | z | y2 | z2 | ...", _XYZ_RULE, _XYZ_EXAMPLE),
+    "wireframe3d": ("x | y | z | y2 | z2 | ...", _XYZ_RULE, _XYZ_EXAMPLE),
+    "pie": ("names | values",
+            "One row per slice: the first column names the slices, the "
+            "second holds their sizes.  Only one column can be a pie.",
+            (("name", "share"), ("Solar", "24"), ("Wind", "19"),
+             ("Hydro", "15"))),
+}
 
 # the two error bar styles: one column of error beside the values, or two
 # (upwards and downwards).  Everything that is true of an error bar diagram
@@ -7370,6 +7442,381 @@ def popup_icon_menu(master, entries, where):
     return menu
 
 
+# the list of the Plot button is drawn by the program itself, because a
+# menu of the system cannot show a hint beside one of its lines
+ICON_LIST_COLORS = {
+    "light": {"bg": "#ffffff", "fg": "#1f2328", "edge": "#b9bcc2",
+              "hot": "#2f6fd6", "hot_fg": "#ffffff"},
+    "dark": {"bg": "#2b2b2e", "fg": "#e6e6e9", "edge": "#55555b",
+             "hot": "#2f6fd6", "hot_fg": "#ffffff"},
+}
+ICON_LIST_HINT_WIDTH = 330      # pixels: where the text of a hint wraps
+
+
+def plot_style_hint(code):
+    """(name, columns, explanation, example) for the hint of one style."""
+    data = PLOT_STYLE_DATA.get(str(code))
+    if data is None:
+        return None
+    name = dict((one[1], one[0]) for one in PLOT_STYLES).get(str(code), code)
+    return (name,) + tuple(data)
+
+
+class IconListPopup:
+    """A popup list like `popup_icon_menu`, with a hint beside each line.
+
+    `entries` are (label, picture, command, hint): while the pointer rests
+    on a line, `hint` - (title, columns, explanation, example rows) or
+    None - is shown in a little window beside the list.  A click on a line
+    closes the list and runs its command; a click anywhere else, `Esc`, or
+    the program losing the keyboard closes it without one.  `Up`, `Down`
+    and `Return` choose with the keys.
+    """
+
+    current = None                 # the one list that is open
+
+    def __init__(self, master, entries, where, delay=TOOLTIP_DELAY):
+        if IconListPopup.current is not None:
+            IconListPopup.current.close()
+        self.master = master
+        self.entries = [tuple(one) + (None,) * (4 - len(one))
+                        for one in entries]
+        self.delay = int(delay)
+        self.rows = []                 # (frame, picture label, text label)
+        self.active = None             # the line under the pointer
+        self.hint_window = None
+        self.hint_index = None
+        self._hint_job = None
+        self._focus_job = None
+        self._pointer_job = None
+        self._pointer_seen = None
+        self._pressed = False
+        self._closed = False
+        colors = ICON_LIST_COLORS["dark" if dark_appearance(master)
+                                  else "light"]
+        self.colors = colors
+        window = tk.Toplevel(master)
+        window.withdraw()
+        window.overrideredirect(True)
+        self.window = window
+        border = tk.Frame(window, background=colors["edge"], borderwidth=0)
+        border.pack(fill="both", expand=True)
+        body = tk.Frame(border, background=colors["bg"], padx=0, pady=4)
+        body.pack(fill="both", expand=True, padx=1, pady=1)
+        self._pictures = []
+        for label, picture, _command, _hint in self.entries:
+            row = tk.Frame(body, background=colors["bg"], padx=8, pady=2)
+            row.pack(fill="x")
+            icon = tk.Label(row, background=colors["bg"], borderwidth=0)
+            if picture is not None:
+                self._pictures.append(picture)
+                icon.configure(image=picture)
+            icon.pack(side="left")
+            text = tk.Label(row, text=label, anchor="w", font="TkMenuFont",
+                            background=colors["bg"], foreground=colors["fg"],
+                            borderwidth=0, padx=8)
+            text.pack(side="left", fill="x", expand=True)
+            self.rows.append((row, icon, text))
+        for widget in [window, border, body] + [one for row in self.rows
+                                                for one in row]:
+            widget.bind("<Motion>", self._track, add="+")
+            widget.bind("<Enter>", self._track, add="+")
+        window.bind("<Leave>", self._left, add="+")
+        window.bind("<ButtonPress>", self._press, add="+")
+        window.bind("<ButtonRelease-1>", self._release, add="+")
+        for key, action in (("<Escape>", lambda _e: self.close()),
+                            ("<Up>", lambda _e: self.step(-1)),
+                            ("<Down>", lambda _e: self.step(1)),
+                            ("<Return>", lambda _e: self.choose()),
+                            ("<KP_Enter>", lambda _e: self.choose())):
+            window.bind(key, lambda e, a=action: (a(e), "break")[1])
+        window.bind("<Destroy>", self._destroyed, add="+")
+        self.place(where)
+        IconListPopup.current = self
+
+    # -- where it stands ---------------------------------------------------
+    def place(self, where):
+        window = self.window
+        window.update_idletasks()
+        width, height = window.winfo_reqwidth(), window.winfo_reqheight()
+        left, top, right, bottom = usable_screen(self.master)
+        if where is None:
+            x, y = left, top
+        else:
+            x, y = int(where[0]), int(where[1])
+        if y + height > bottom:              # no room below: above the button
+            y = max(top, bottom - height)
+        x = max(left, min(x, right - width))
+        window.geometry(f"+{int(x)}+{int(y)}")
+        if where is None:
+            return                           # built for a test: not shown
+        window.deiconify()
+        window.lift()
+        try:
+            window.attributes("-topmost", True)
+        except tk.TclError:
+            pass
+        try:
+            window.focus_force()
+            # a click elsewhere in the program closes it; on a Mac the
+            # frameless window cannot take the keyboard, so the program
+            # losing it closes the list as well
+            window.grab_set()
+        except tk.TclError:
+            pass
+        self._watch_focus()
+        self._watch_pointer()
+
+    # -- the pointer -------------------------------------------------------
+    def row_at(self, x_root, y_root):
+        """The index of the line at a point of the screen, or None."""
+        for index, (row, _icon, _text) in enumerate(self.rows):
+            try:
+                rx, ry = row.winfo_rootx(), row.winfo_rooty()
+                if (rx <= x_root < rx + row.winfo_width()
+                        and ry <= y_root < ry + row.winfo_height()):
+                    return index
+            except tk.TclError:
+                return None
+        return None
+
+    def _track(self, event):
+        index = self.row_at(event.x_root, event.y_root)
+        if index is not None:
+            self.highlight(index)
+        return None
+
+    def _watch_pointer(self):
+        """Follow the pointer by asking where it is, every few hundredths
+        of a second.  A frameless window of a Mac that holds the grab is
+        not sent the movements of the pointer reliably: the lines did not
+        light up and no hint came out.  Only a pointer that has moved
+        counts, so a line chosen with the keys stays lit."""
+        self._pointer_job = None
+        if self._closed:
+            return
+        try:
+            where = tuple(self.window.winfo_pointerxy())
+        except (tk.TclError, TypeError):
+            where = None
+        if where is not None and where != self._pointer_seen:
+            self._pointer_seen = where
+            self.highlight(self.row_at(*where))
+        try:
+            self._pointer_job = self.window.after(50, self._watch_pointer)
+        except tk.TclError:
+            self._pointer_job = None
+
+    def _left(self, event):
+        if self.row_at(event.x_root, event.y_root) is None:
+            self.highlight(None)
+
+    def highlight(self, index):
+        """Light up one line (None: none) and bring its hint."""
+        if index == self.active:
+            return
+        self.active = index
+        colors = self.colors
+        for number, (row, icon, text) in enumerate(self.rows):
+            hot = number == index
+            back = colors["hot"] if hot else colors["bg"]
+            try:
+                row.configure(background=back)
+                icon.configure(background=back)
+                text.configure(background=back,
+                               foreground=colors["hot_fg"] if hot
+                               else colors["fg"])
+            except tk.TclError:
+                pass
+        self._cancel_hint_job()
+        if index is None:
+            self.hide_hint()
+            return
+        if self.hint_window is not None:      # a hint is out: follow at once
+            self.show_hint(index)
+            return
+        try:
+            self._hint_job = self.window.after(
+                self.delay, lambda i=index: self.show_hint(i))
+        except tk.TclError:
+            self._hint_job = None
+
+    def step(self, direction):
+        count = len(self.rows)
+        if not count:
+            return
+        start = -1 if self.active is None and direction > 0 else \
+            count if self.active is None else self.active
+        self.highlight((start + direction) % count)
+        self.show_hint(self.active)
+
+    # -- the hint ----------------------------------------------------------
+    def _cancel_hint_job(self):
+        if self._hint_job is not None:
+            try:
+                self.window.after_cancel(self._hint_job)
+            except (tk.TclError, ValueError):
+                pass
+            self._hint_job = None
+
+    def hide_hint(self):
+        self._cancel_hint_job()
+        window, self.hint_window, self.hint_index = self.hint_window, None, None
+        if window is not None:
+            try:
+                window.destroy()
+            except tk.TclError:
+                pass
+
+    def show_hint(self, index):
+        """The hint of one line, beside the list; returns its window."""
+        self._hint_job = None
+        if self._closed or index is None or not 0 <= index < len(self.entries):
+            return None
+        if self.hint_index == index and self.hint_window is not None:
+            return self.hint_window
+        self.hide_hint()
+        hint = self.entries[index][3]
+        if not hint:
+            return None
+        title, columns, explanation, example = (tuple(hint) + (None,) * 4)[:4]
+        try:
+            window = tk.Toplevel(self.window)
+            window.withdraw()
+            window.overrideredirect(True)
+            box = tk.Frame(window, background=TOOLTIP_BACKGROUND,
+                           highlightthickness=1, highlightbackground="#808080",
+                           padx=8, pady=6)
+            box.pack(fill="both", expand=True)
+            self.hint_labels = []
+
+            def label(text, **options):
+                one = tk.Label(box, text=text, justify="left", anchor="w",
+                               background=TOOLTIP_BACKGROUND,
+                               foreground="#000000", **options)
+                one.pack(fill="x", anchor="w")
+                self.hint_labels.append(one)
+                return one
+
+            base = tkfont.nametofont("TkDefaultFont").actual()
+            if title:
+                label(title, font=(base["family"], base["size"], "bold"))
+            if columns:
+                label("Columns:  " + str(columns), font="TkFixedFont",
+                      pady=2)
+            if explanation:
+                label(explanation, wraplength=ICON_LIST_HINT_WIDTH)
+            if example:
+                label("For example:", pady=(2))
+                table = tk.Frame(box, background="#c8c8b4", padx=1, pady=1)
+                table.pack(anchor="w", pady=(1, 0))
+                for r, cells in enumerate(example):
+                    for c, cell in enumerate(cells):
+                        tk.Label(table, text=str(cell), font="TkFixedFont",
+                                 background="#f2f2d8" if r == 0
+                                 else TOOLTIP_BACKGROUND,
+                                 foreground="#000000", padx=6, pady=0,
+                                 anchor="e" if r else "center").grid(
+                            row=r, column=c, sticky="nsew", padx=(0, 1),
+                            pady=(0, 1))
+            window.update_idletasks()
+            row = self.rows[index][0]
+            width, height = window.winfo_reqwidth(), window.winfo_reqheight()
+            left, top, right, bottom = usable_screen(self.master)
+            x = self.window.winfo_rootx() + self.window.winfo_width() + 4
+            if x + width > right:            # no room on the right: the left
+                x = self.window.winfo_rootx() - width - 4
+            y = row.winfo_rooty()
+            y = max(top, min(y, bottom - height))
+            window.geometry(f"+{int(max(left, x))}+{int(y)}")
+            if self.window.winfo_viewable():
+                window.deiconify()
+                window.lift()
+                try:
+                    window.attributes("-topmost", True)
+                except tk.TclError:
+                    pass
+        except tk.TclError:
+            return None
+        self.hint_window, self.hint_index = window, index
+        return window
+
+    # -- choosing and closing ----------------------------------------------
+    def _press(self, event):
+        if self.row_at(event.x_root, event.y_root) is None:
+            self.close()                     # a click outside the list
+            return "break"
+        self._pressed = True
+        return None
+
+    def _release(self, event):
+        if not self._pressed:
+            return None                      # the click that opened it
+        self._pressed = False
+        index = self.row_at(event.x_root, event.y_root)
+        if index is not None:
+            self.choose(index)
+        return "break"
+
+    def choose(self, index=None):
+        """Close the list and run the command of a line (the lit one)."""
+        index = self.active if index is None else index
+        if index is None or not 0 <= index < len(self.entries):
+            return False
+        command = self.entries[index][2]
+        self.close()
+        if command is not None:
+            command()
+        return True
+
+    def _watch_focus(self):
+        """Close the list once another program has the keyboard.  (Looked
+        at now and then: a <FocusOut> binding of the main window could not
+        be taken away again without taking its own ones with it.)"""
+        self._focus_job = None
+        if self._closed:
+            return
+        try:
+            if self.master.focus_get() is None:     # another program
+                self.close()
+                return
+        except (tk.TclError, KeyError):
+            pass                     # a window Tk cannot name: no answer
+        try:
+            self._focus_job = self.window.after(200, self._watch_focus)
+        except tk.TclError:
+            self._focus_job = None
+
+    def _destroyed(self, event):
+        if event.widget is self.window:
+            self._closed = True
+            if IconListPopup.current is self:
+                IconListPopup.current = None
+
+    def close(self):
+        if self._closed:
+            return
+        self._closed = True
+        self.hide_hint()
+        for job in (self._focus_job, self._pointer_job):
+            if job is not None:
+                try:
+                    self.window.after_cancel(job)
+                except (tk.TclError, ValueError):
+                    pass
+        self._focus_job = self._pointer_job = None
+        try:
+            self.window.grab_release()
+        except tk.TclError:
+            pass
+        try:
+            self.window.destroy()
+        except tk.TclError:
+            pass
+        if IconListPopup.current is self:
+            IconListPopup.current = None
+
+
 def file_tool_icon(name, size=ICON_SIZE):
     """The icon of the "open data file" / "save data file" buttons."""
     painter = FILE_ICON_PAINTERS.get(str(name))
@@ -8439,6 +8886,25 @@ def _whole_steps(value, step):
     return abs(count - round(count)) <= END_TICK_SLACK
 
 
+def _nonsingular(low, high, expander=0.001, tiny=1e-15):
+    """Two ends that make a range, as `matplotlib.transforms.nonsingular`
+    gave them (deprecated in matplotlib 3.11): equal or nearly equal ends
+    are moved apart a little, ends that are not numbers give a small range
+    round zero.  The ends come back in increasing order."""
+    if not (np.isfinite(low) and np.isfinite(high)):
+        return -expander, expander
+    low, high = sorted((float(low), float(high)))
+    largest = max(abs(low), abs(high))
+    if largest < (1e6 / tiny) * np.finfo(float).tiny:
+        return -expander, expander
+    if high - low <= largest * tiny:
+        if high == 0 and low == 0:
+            return -expander, expander
+        low -= expander * abs(low)
+        high += expander * abs(high)
+    return low, high
+
+
 def _nice_step(step):
     """A tick step without the error matplotlib's arithmetic leaves in it
     (0.0499999999999545 for 0.05 near 1000): a nice step is 1, 2, 2.5 or
@@ -8476,7 +8942,7 @@ class EndTickLocator(AutoLocator):
         low, high = sorted((float(dmin), float(dmax)))
         if not (np.isfinite(low) and np.isfinite(high)):
             return super().view_limits(dmin, dmax)
-        low, high = mtransforms.nonsingular(low, high)
+        low, high = _nonsingular(low, high)
         ticks = MaxNLocator.tick_values(self, low, high)
         if len(ticks) < 2:
             return low, high
@@ -19950,7 +20416,8 @@ class PlotToolbar(NavigationToolbar2Tk):
     the paper.  Its messages (where the pointer is, what was copied...)
     are shown at the bottom left of the window (`message_label`), so the
     toolbar is one row of buttons high.  `on_mode` is told whenever the
-    zoom or the pan is switched on or off.
+    zoom or the pan is switched on or off, and `on_view` whenever they (or
+    the previous, next or original view) have changed the ranges.
     """
 
     toolitems = ()
@@ -19958,8 +20425,9 @@ class PlotToolbar(NavigationToolbar2Tk):
     # of text high
     FILLER_TEXT = "\N{NO-BREAK SPACE}\n\N{NO-BREAK SPACE}"
 
-    def __init__(self, canvas, window, on_mode=None, **kwargs):
+    def __init__(self, canvas, window, on_mode=None, on_view=None, **kwargs):
         self._on_mode = on_mode
+        self._on_view = on_view
         super().__init__(canvas, window, **kwargs)
         for child in self.winfo_children():
             try:
@@ -19975,6 +20443,30 @@ class PlotToolbar(NavigationToolbar2Tk):
             own()
         if self._on_mode is not None:
             self._on_mode()
+
+    # matplotlib only draws the canvas again after these; the axes of a
+    # surface in space take their ranges from the flat axes when the
+    # diagram draws itself, so the diagram is told (else the zoom, the pan
+    # and the original view showed only after the next click)
+    def _view_changed(self):
+        if getattr(self, "_on_view", None) is not None:
+            self._on_view()
+
+    def _update_view(self):
+        super()._update_view()
+        self._view_changed()
+
+    def release_zoom(self, event):
+        super().release_zoom(event)
+        self._view_changed()
+
+    def drag_pan(self, event):
+        super().drag_pan(event)
+        self._view_changed()
+
+    def release_pan(self, event):
+        super().release_pan(event)
+        self._view_changed()
 
     def draw_rubberband(self, event, x0, y0, x1, y1):
         """The rectangle of the zoom tool: one light grey line (matplotlib
@@ -20098,6 +20590,7 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         self._zoom_job = None           # ...and the moment they are drawn
         self._region_zoom = False       # Zoom to the selected region is on
         self._region_zoom_job = None    # ...and the timer that ends it
+        self._region_zoom_pressed = False   # ...and its button went down
         self._zoom_spot = None          # the point they should keep still
         self._zoom_cost = 0.0           # what the last drawing really took
         self._drag_before = None        # the diagram before the drag started
@@ -20385,7 +20878,8 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         self.canvas = FigureCanvasTkAgg(self.fig, master=self.view)
         self._bind_native_focus()
         toolbar = PlotToolbar(self.canvas, self, pack_toolbar=False,
-                              on_mode=self._sync_view_tools)
+                              on_mode=self._sync_view_tools,
+                              on_view=self._toolbar_view_changed)
         toolbar.update()
         self.toolbar = toolbar
         # the buttons in the colours of the system's buttons (dark mode)
@@ -20394,6 +20888,8 @@ class PlotWindow(AfterGuard, tk.Toplevel):
             self._build_tool_row(toolbar)
         # `Zoom to the selected region` ends with the first rectangle: told
         # after the toolbar, which zooms on the same release of the button
+        self.canvas.mpl_connect("button_press_event",
+                                self._region_zoom_press)
         self.canvas.mpl_connect("button_release_event",
                                 self._region_zoom_release)
 
@@ -21248,6 +21744,12 @@ class PlotWindow(AfterGuard, tk.Toplevel):
             return "pan"
         return ""
 
+    def _toolbar_view_changed(self):
+        """The zoom, the pan or a view of the toolbar changed the ranges of
+        the flat axes: a surface in space follows them at once."""
+        if getattr(self, "ax3d", None) is not None:
+            self.draw()
+
     def _sync_view_tools(self):
         """The zoom or the pan went on or off: a zoom to one region that
         was switched off some other way (Escape, another tool) is over."""
@@ -21281,20 +21783,38 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         if self._switch_view_mode("zoom") != "zoom":
             return False
         self._region_zoom = True
+        self._region_zoom_pressed = False
         self._region_zoom_job = self.after(
             int(REGION_ZOOM_SECONDS * 1000),
             lambda: self._end_region_zoom(expired=True))
-        try:                 # it stays until the zoom is over
+        self._cancel_flash()     # it stays until the zoom is over
+        try:
             self.toolbar.set_message("Drag a rectangle over the region to "
                                      "zoom in  \u00b7  Esc cancels")
         except (tk.TclError, AttributeError):
             pass
         return True
 
+    def _region_zoom_press(self, event=None):
+        """The button went down on the paper while the zoom to a region
+        waits: the rectangle begins here."""
+        if getattr(self, "_region_zoom", False) \
+                and getattr(event, "button", None) in (1, 3):
+            self._region_zoom_pressed = True
+
     def _region_zoom_release(self, _event=None):
         """The button let go on the paper: the region was chosen (or the
-        click chose none), and the zoom to a region is over."""
-        if getattr(self, "_region_zoom", False):
+        click chose none), and the zoom to a region is over.
+
+        Only a release whose press came **after** the zoom was switched on
+        counts.  The zoom is chosen from the menu of a right click (or of
+        Ctrl+click on a Mac), and the button of that click is let go after
+        the menu has closed: that release used to end the zoom at once,
+        before any rectangle could be drawn.
+        """
+        if getattr(self, "_region_zoom", False) \
+                and getattr(self, "_region_zoom_pressed", False):
+            self._region_zoom_pressed = False
             self.after_idle(self._end_region_zoom)
 
     def _end_region_zoom(self, expired=False):
@@ -21310,6 +21830,7 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         if not getattr(self, "_region_zoom", False):
             return False
         self._region_zoom = False
+        self._region_zoom_pressed = False
         if self.view_mode() == "zoom":
             self._switch_view_mode("zoom")
         if expired:
@@ -31101,12 +31622,90 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         return all(later > earlier
                    for earlier, later in zip(heights, heights[1:]))
 
-    def move_in_stack(self, kind, key, step=1):
-        """One step forward (step = 1) or backward (step = -1) in the stack.
+    def stack_extent(self, kind, key):
+        """The box (pixels) one member of the stack covers on the page, or
+        None when it cannot be told - a curve or an axis as well as the
+        objects `object_extent` knows."""
+        renderer = self._renderer()
+        if renderer is None:
+            return None
+        if kind in ("text", "note"):
+            artist = (self.text_artist(key) if kind == "text"
+                      and self.text_shown(key)
+                      else self.notes.get(key) if kind == "note" else None)
+            if artist is None or not artist.get_visible():
+                return None
+            return self._extent_of(artist, renderer)
+        if kind == "series":
+            artists = self.series_artists(key)
+        elif kind == "axis":
+            which = self.axis_key(key)
+            artists = [] if which is None else self.axis_artists(which)
+        else:
+            return self.object_extent(kind, key)
+        boxes = []
+        for artist in artists:
+            try:
+                if not artist.get_visible():
+                    continue
+                if isinstance(artist, MPLAxis):
+                    box = artist.get_tightbbox(renderer)
+                else:
+                    box = artist.get_window_extent(renderer)
+                    axes = getattr(artist, "axes", None)
+                    if axes is not None and artist.get_clip_on():
+                        # what reaches out of the plot area is cut away
+                        box = Bbox.intersection(box,
+                                                axes.get_window_extent())
+            except (RuntimeError, ValueError, AttributeError, TypeError,
+                    NotImplementedError):
+                return None              # cannot be told: count it as covering
+            if box is not None and np.all(np.isfinite(box.get_points())):
+                boxes.append(box)
+        return Bbox.union(boxes) if boxes else None
 
-        The object changes places with its neighbour, so one click moves it
-        past exactly one other object - a drawing walks behind the curves
-        one by one, and a curve can be brought out in front of the others.
+    def _stack_overlap(self, one, other):
+        """True when two members of the stack cover a part of the page in
+        common - or when that cannot be told for one of them."""
+        if one is None or other is None:
+            return True
+        box = self.stack_extent(*other)
+        if box is None:
+            return True
+        return (box.x1 >= one.x0 and box.x0 <= one.x1
+                and box.y1 >= one.y0 and box.y0 <= one.y1)
+
+    def stack_step_target(self, order, index, step):
+        """Where `Bring forward` (step 1) or `Send backward` (step -1) puts
+        the member at `index` of `order`.
+
+        It goes past the next member that **overlaps** it on the page, and
+        past every member before that one which does not: moving a title
+        behind a curve or an axis it does not touch changes nothing that
+        can be seen, and the title had to be sent backward a dozen times
+        before it went behind the drawing laid over it.  With nothing
+        overlapping in that direction it goes the whole way.
+        """
+        direction = 1 if step > 0 else -1
+        last = len(order) - 1 if direction > 0 else 0
+        box = self.stack_extent(*order[index])
+        if box is None:
+            return max(0, min(len(order) - 1, index + direction))
+        place = index + direction
+        while 0 <= place < len(order):
+            if self._stack_overlap(box, order[place]):
+                return place
+            place += direction
+        return last
+
+    def move_in_stack(self, kind, key, step=1):
+        """Forward (step = 1) or backward (step = -1) in the stack.
+
+        The object goes past the next object that overlaps it on the page
+        (see `stack_step_target`), so every click shows: a drawing walks
+        behind the curves it covers one by one, and a curve can be brought
+        out in front of the others.  A larger step (Bring to front, Send
+        to back) takes it the whole way.
         """
         if kind == "axis":
             key = self.axis_key(key)     # a side name means its axis page
@@ -31115,7 +31714,11 @@ class PlotWindow(AfterGuard, tk.Toplevel):
             index = order.index((kind, key))
         except ValueError:
             return False
-        target = max(0, min(len(order) - 1, index + int(step)))
+        if abs(int(step)) == 1:
+            target = self.stack_step_target(order, index, int(step))
+        else:
+            target = max(0, min(len(order) - 1, index + int(step)))
+        neighbour = order[target]        # the one it goes past
         if target == index:
             if not self.stack_is_tidy():
                 # it cannot move any further, but the stack has objects
@@ -31138,7 +31741,6 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         elif target == 0:
             self.flash(f"{name} is behind everything now")
         else:
-            neighbour = order[index]     # the one it changed places with
             self.flash(f"{name} moved "
                        + ("in front of " if step > 0 else "behind ")
                        + self.object_name(*neighbour).lower())
@@ -32639,10 +33241,32 @@ class PlotWindow(AfterGuard, tk.Toplevel):
             self.canvas.draw_idle()
 
     def flash(self, message, ms=2500):
-        """A short note in the message area, at the bottom left."""
+        """A short note in the message area, at the bottom left.
+
+        A new note cancels the timer of the one before, which would
+        otherwise wipe the new note out before its own time is up.
+        """
         try:
+            self._cancel_flash()
             self.toolbar.set_message(message)
-            self.after(int(ms), lambda: self.toolbar.set_message(""))
+            self._flash_job = self.after(int(ms), self._end_flash)
+        except (tk.TclError, AttributeError):
+            pass
+
+    def _cancel_flash(self):
+        """The note shown now is not wiped out by the timer of an older one."""
+        job = getattr(self, "_flash_job", None)
+        self._flash_job = None
+        if job is not None:
+            try:
+                self.after_cancel(job)
+            except (ValueError, tk.TclError):
+                pass
+
+    def _end_flash(self):
+        self._flash_job = None
+        try:
+            self.toolbar.set_message("")
         except (tk.TclError, AttributeError):
             pass
 
@@ -34541,6 +35165,11 @@ class PlotWindow(AfterGuard, tk.Toplevel):
                                   getattr(gui, "x_root", None),
                                   getattr(gui, "y_root", None))
             return
+        if self.toolbar_busy():
+            # the zoom to a region or the pan drives the canvas now: a
+            # press on a drawing, a text or a curve must not grab it as
+            # well, or it would be dragged along under the rectangle
+            return
         if event.button == 1 and not event.dblclick \
                 and self._missed_double_click(event):
             event.dblclick = True          # Tk lost it: see the method
@@ -35838,7 +36467,7 @@ It also answers a few questions on the command line:
 
 ## Version
 
-This is **APlot 1.13.1 (2026-12-18)**.  The number is written in one place
+This is **APlot 1.13.2 (2026-12-23)**.  The number is written in one place
 only, `APP_VERSION` near the top of `aplot.py` (with `APP_VERSION_DATE`
 beside it); the About window, `python3 aplot.py --version`, APlot.app on a
 Mac and every saved `.aplt` file (`application_version` in
@@ -36036,9 +36665,9 @@ Installing them:
   (once) - or in Terminal `xattr -dr com.apple.quarantine
   /Applications/APlot.app`.  "Read me first.txt" in the disk image says
   this, and the Quick Look extensions are in it as an optional `.zip`.
-* **.deb**: `sudo apt install ./aplot_1.13.1_amd64.deb` (a double click
+* **.deb**: `sudo apt install ./aplot_1.13.2_amd64.deb` (a double click
   opens it in the software installer too).  **.rpm**: `sudo dnf install
-  ./aplot-1.13.1-1.x86_64.rpm` (openSUSE: `sudo zypper install
+  ./aplot-1.13.2-1.x86_64.rpm` (openSUSE: `sudo zypper install
   --allow-unsigned-rpm ...`).  APlot is then in the applications menu,
   `aplot` starts it in a terminal, and the graph files have their icon and
   picture; it lives in `/usr/lib/aplot`, and even the thumbnailer runs on
@@ -36102,8 +36731,8 @@ updated with the newest `aplot.py` of the `main` branch, as always.
   the `.rpm` on Fedora and the `.msi` on Windows and tests each, and only
   then publishes the release with every package at once:
 
-        git tag -a v1.13.1 -m "APlot 1.13.1"
-        git push origin v1.13.1
+        git tag -a v1.13.2 -m "APlot 1.13.2"
+        git push origin v1.13.2
 
   (`Actions > Packages > Run workflow` builds and tests everything without
   a release; the packages are then downloads of that run.)  The releases
@@ -36889,7 +37518,12 @@ an immediate action with a style menu:
   same settings, switched off, gives all of them the same marker.
 * **Clicking the dropdown arrow** opens the menu of all the plotting styles,
   each line with the little picture of its diagram - the same picture the
-  button shows once that style is chosen:
+  button shows once that style is chosen.  **Resting the pointer on a
+  style** shows beside the list what the table has to look like for it:
+  the columns it reads (`x | y1 | y2 | ...`, `x | mean1 | sd1 | ...`,
+  `x | y | z`, ...), what they mean and a small example table.  The next
+  style's hint follows the pointer at once; `Up`, `Down` and `Return`
+  choose with the keys, and `Esc` or a click elsewhere closes the list:
   * **Line + Symbol**: A smooth or solid line connecting data points, with
     distinct marker symbols (circles, squares, diamonds, etc.).
   * **Line**: Clean continuous lines without markers, ideal for dense time
@@ -37939,9 +38573,12 @@ frame or sent back under it.
   paper of the diagram` when the pointer was on the empty paper.
 * Four commands move it: **Bring to front** and **Send to back** take it
   the whole way in one click, while **Bring forward** and **Send backward**
-  lift it past exactly **one** neighbour - clicking the same line again and
-  again walks it through the stack, and the toolbar says at every step what
-  it has just passed.  All four are in the **Plot** menu as well, for
+  lift it past the next object that **overlaps** it on the page - and past
+  the curves, axes and objects before that one which it does not touch, so
+  every click shows.  With nothing overlapping in that direction it goes
+  the whole way.  Clicking the same line again and again walks it through
+  the objects it covers, and the toolbar says at every step what it has
+  just passed.  All four are in the **Plot** menu as well, for
   whatever is selected, and the first two are buttons of the toolbar
   (after `Picture`).  An axis label moves with its axis.
 * **Copy** and **Cut** put a text box, a drawing, a picture or an arrow
@@ -38191,7 +38828,7 @@ has a **`Zoom`** menu for the ranges the axes show:
 
 | Item | What it does |
 | --- | --- |
-| `Zoom to the selected region` | Drag a rectangle over the part to look at.  It is good for **one** rectangle: the zoom goes off when the button is let go (a click that drew no rectangle ends it too), or after 30 seconds without a rectangle, or with `Esc` - so a later click never zooms by surprise. |
+| `Zoom to the selected region` | Drag a rectangle over the part to look at.  It is good for **one** rectangle: the zoom goes off when the button is let go (a click that drew no rectangle ends it too), or after 30 seconds without a rectangle, or with `Esc` - so a later click never zooms by surprise.  The rectangle may start on a curve or a drawing: while the zoom waits, a press neither grabs nor moves anything. |
 | `Pan (drag the curves)` | Dragging moves the curves inside the axes (on while ticked). |
 | `Previous view`, `Next view` | Back to the ranges before the last zoom or pan, and on again. |
 | `Original view` | The ranges the diagram had before the first zoom or pan. |
@@ -40260,6 +40897,7 @@ The numbers follow Semantic Versioning, `MAJOR.MINOR.PATCH` - see
 
 | Version | Date | What changed |
 | --- | --- | --- |
+| 1.13.2 | 2026-12-23 | **The columns of every plot style**: resting the pointer on a style in the list of the `Plot` button shows beside the list what the table has to look like for it - the columns it reads (`x | y1 | y2 | ...`, `x | mean1 | sd1 | ...`, `x | y | z`, names and values for a pie), what they mean and a small example table.  The list is drawn by the program now (a menu of the system cannot show a hint), with the same pictures and names; `Up`, `Down` and `Return` choose with the keys, `Esc` or a click elsewhere closes it.  **Zoom to the selected region works at once**: chosen from the menu of a right click, it went off again before a rectangle could be drawn, because the button of that right click (the left one, with `Ctrl`+click on a Mac) was let go after the menu had closed and counted as the end of the rectangle.  Only a release after a press made during the zoom ends it now, and while the zoom or the pan is on, a press on a curve, a drawing or a text no longer grabs it.  **Zoom, pan and the views of a surface in space**: the zoom to a region, `Original view`, `Previous view`, `Next view` and the pan show on a 3D surface or wireframe at once - before, they showed only after one more click on the paper, and the pan did not seem to work at all.  **Bring forward and Send backward go past what overlaps**: one click takes the object past the next object that overlaps it on the page, and past the curves, axes and objects before that one which it does not touch; before, it went past one neighbour per click, so a title sent backward needed a dozen clicks before it went behind the drawing laid over it.  With nothing overlapping in that direction it goes the whole way.  **The status line keeps a new message**: a message no longer disappears early when an older message's time runs out.  **No warnings at the start** with pandas 3 (`future.infer_string`) and matplotlib 3.11 (`nonsingular`). |
 | 1.13.1 | 2026-12-18 | **Bring to front and Send to back in the toolbar**: two new buttons of the first toolbar row of a diagram, after `Picture` and between two thin lines, put the selected object in front of all the others or behind them - the same as `Bring to front` and `Send to back` of the menu of a right click.  **The title can be covered**: the title is a member of the stack of objects like the curves, the drawings, the arrows and the text boxes.  It starts behind everything, so a drawing, a picture, an arrow or a text box laid over it covers it - before, it looked in front while it was being dragged and went behind the title the moment it was let go, because matplotlib drew the title above every object.  A right click on the title (or the new buttons, with the title selected) moves it in the stack; its place is saved in the `.aplt` file and written into the exported matplotlib program, and a graph saved before opens with its title at the back.  **Undo and Redo, step by step**: a change made in a property window of a diagram - `Curve properties` (a colour scale, say), the title, an axis label, a legend box, a text box, a drawing, an arrow, the colour bar label - is a step of its own, and so is a title, an axis label or a text box dragged with the pointer.  Before, none of them was a step: Undo after a colour scale was chosen and the title dragged went back to an older step and took the colour scale with it, and Redo did not bring it back.  Changes made one right after the other in the same window (the keys of a number being typed) are one step together, and an open `Curve properties` window shows what Undo or Redo put back, so its next change does not send the old settings again.  **Deleting a sheet deletes its diagrams**: the diagrams drawn from that sheet alone - closed ones too - have nothing left to draw, so the question of `Delete tab` names them and they go with the sheet; before, they stayed in the `Window` menu, now drawing another sheet, and opened empty.  A sheet glued to others with `Plot with previous tab` keeps its diagrams.  **The buttons of a diagram window in dark mode**: the chips of its two toolbar rows take the dark grey of the buttons of the property windows, with light writing and icons, instead of light plates on a dark window.  A thin line also stands between the tools that put something on the diagram (`Picture`) and the layout tools (`Align`, `Lock`). |
 | 1.13.0 | 2026-12-17 | **Grouped bar chart**: a new plot style, `Grouped Bar Chart` (`grouped_bar` in a program), puts the bars of its columns side by side at each X - one equal place for each column, in the order of the legend.  The columns on the left and on the right Y axis make **one group**, because they stand at the same X values; the group closes up when a column leaves it (unticked, deleted or given another style) and takes the step of the X values of all its columns (with a first column of names, one group per name).  A grouped bar chart has **one width**, that of the whole group: `Group width` in `Curve properties` changes it for every grouped column.  The exported matplotlib program puts the bars in the same places.  **Bar colours from a program**: `d.curve(column, color=...)` colours the bars of a bar chart and of a histogram as well - before, only the hidden curve took the colour and the bars kept that of the palette - and the new `bar={...}` sets the bar settings (`width`, `color`, `alpha`, `edgecolor`, `edgewidth`, `hatch`).  **Fix**: the exported matplotlib program gave a bar its width in units of X, while the diagram takes it as a share of the step between the X values; with X values 10 apart the bars of the program were ten times too narrow.  They now have the width of the diagram.  **The diagram window, tidied up**: the first toolbar row is `Export image` (a new icon - a graph and an arrow to a page marked PNG and PDF; `Cmd/Ctrl+E`) | **`Undo` and `Redo`** (an anticlockwise and a clockwise round arrow, `Cmd/Ctrl+Z` and `Shift+Cmd/Ctrl+Z`, grey while there is nothing to take back or to do again) | the text, drawing, arrow and picture tools with `Align` and `Lock`, which came up from the second row - and `?` in the right corner.  The **magnifier is gone**: it stayed on after zooming, so the next click somewhere else zoomed again and spoiled the view.  Its place is `Zoom to the selected region` in the `Zoom` menu of a right click on the paper, which is good for **one** rectangle: the zoom goes off when the button is let go (a click that drew none ends it too), after 30 seconds without a rectangle, or with `Esc`.  **The status line** has the messages on the left - where the pointer is, what was copied, what a tool waits for; they were in the top right corner - and the zoom slider in the right corner; the hints it showed are gone. |
 | 1.12.4 | 2026-12-17 | **Closed diagrams stay in the graph**: closing a diagram window only puts the diagram away - it is still part of the graph, is saved with it (marked closed in the file) and keeps following the sheets.  Before, closing a diagram took it out of the graph, and the next `Save` wrote the file without it, even after `Save` had been chosen when it was closed.  **The `Window` menu lists every diagram**: the ones on the screen, then the closed ones under `Closed diagrams` - choosing one opens it again where and as it was, `Open All Closed Diagrams` brings back all of them, and a diagram keeps its number while it is closed.  A graph opens with the diagrams that were on the screen when it was saved.  **`Plot > Delete this diagram...`** takes a diagram out of the graph, after asking.  Closing a diagram no longer asks about saving, so the question of 1.12.2 and its line in `Settings > Questions` are gone.  **The first toolbar row of a diagram window** is `Save` | `Zoom` | the text, drawing, arrow and picture tools, as the same chips as the second row (16-pixel icons, pressed in while on); matplotlib's `Home`, `Back`, `Forward`, `Pan` and `Subplots` buttons are gone - the views and `Pan` are in the new **`Zoom` menu of a right click on the paper** (`Zoom to rectangle`, `Pan`, `Previous view`, `Next view`, `Original view`), and `Esc` switches the zoom and the pan off.  **The zoom rectangle is light grey**: it was a white dashed line, which a white page hid.  **The tests never wait**: the zoom slider test no longer opens a real menu (on a Mac it stood open until a zoom was chosen), and `tests/runall.sh` names each test before running it and stops one that runs longer than ten minutes (`TIMED OUT`, `TEST_TIMEOUT` sets the limit). |
@@ -41749,14 +42387,17 @@ class App:
             self.open_plot(style)
 
         entries = [(label, plot_style_icon(code),
-                    lambda style=code: choose(style))
+                    lambda style=code: choose(style),
+                    plot_style_hint(code))
                    for label, code, _desc in PLOT_STYLES]
         where = None
         if popup:
             where = (self.plot_split_btn.winfo_rootx(),
                      self.plot_split_btn.winfo_rooty()
                      + self.plot_split_btn.winfo_height())
-        return popup_icon_menu(self.root, entries, where)
+        # drawn by the program, not a menu of the system: resting the
+        # pointer on a style shows the columns that style reads
+        return IconListPopup(self.root, entries, where)
 
     def set_plot_style(self, style):
         self.current_plot_style = style

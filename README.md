@@ -43,7 +43,7 @@ It also answers a few questions on the command line:
 
 ## Version
 
-This is **APlot 1.13.1 (2026-12-18)**.  The number is written in one place
+This is **APlot 1.13.2 (2026-12-23)**.  The number is written in one place
 only, `APP_VERSION` near the top of `aplot.py` (with `APP_VERSION_DATE`
 beside it); the About window, `python3 aplot.py --version`, APlot.app on a
 Mac and every saved `.aplt` file (`application_version` in
@@ -241,9 +241,9 @@ Installing them:
   (once) - or in Terminal `xattr -dr com.apple.quarantine
   /Applications/APlot.app`.  "Read me first.txt" in the disk image says
   this, and the Quick Look extensions are in it as an optional `.zip`.
-* **.deb**: `sudo apt install ./aplot_1.13.1_amd64.deb` (a double click
+* **.deb**: `sudo apt install ./aplot_1.13.2_amd64.deb` (a double click
   opens it in the software installer too).  **.rpm**: `sudo dnf install
-  ./aplot-1.13.1-1.x86_64.rpm` (openSUSE: `sudo zypper install
+  ./aplot-1.13.2-1.x86_64.rpm` (openSUSE: `sudo zypper install
   --allow-unsigned-rpm ...`).  APlot is then in the applications menu,
   `aplot` starts it in a terminal, and the graph files have their icon and
   picture; it lives in `/usr/lib/aplot`, and even the thumbnailer runs on
@@ -307,8 +307,8 @@ updated with the newest `aplot.py` of the `main` branch, as always.
   the `.rpm` on Fedora and the `.msi` on Windows and tests each, and only
   then publishes the release with every package at once:
 
-        git tag -a v1.13.1 -m "APlot 1.13.1"
-        git push origin v1.13.1
+        git tag -a v1.13.2 -m "APlot 1.13.2"
+        git push origin v1.13.2
 
   (`Actions > Packages > Run workflow` builds and tests everything without
   a release; the packages are then downloads of that run.)  The releases
@@ -1094,7 +1094,12 @@ an immediate action with a style menu:
   same settings, switched off, gives all of them the same marker.
 * **Clicking the dropdown arrow** opens the menu of all the plotting styles,
   each line with the little picture of its diagram - the same picture the
-  button shows once that style is chosen:
+  button shows once that style is chosen.  **Resting the pointer on a
+  style** shows beside the list what the table has to look like for it:
+  the columns it reads (`x | y1 | y2 | ...`, `x | mean1 | sd1 | ...`,
+  `x | y | z`, ...), what they mean and a small example table.  The next
+  style's hint follows the pointer at once; `Up`, `Down` and `Return`
+  choose with the keys, and `Esc` or a click elsewhere closes the list:
   * **Line + Symbol**: A smooth or solid line connecting data points, with
     distinct marker symbols (circles, squares, diamonds, etc.).
   * **Line**: Clean continuous lines without markers, ideal for dense time
@@ -2144,9 +2149,12 @@ frame or sent back under it.
   paper of the diagram` when the pointer was on the empty paper.
 * Four commands move it: **Bring to front** and **Send to back** take it
   the whole way in one click, while **Bring forward** and **Send backward**
-  lift it past exactly **one** neighbour - clicking the same line again and
-  again walks it through the stack, and the toolbar says at every step what
-  it has just passed.  All four are in the **Plot** menu as well, for
+  lift it past the next object that **overlaps** it on the page - and past
+  the curves, axes and objects before that one which it does not touch, so
+  every click shows.  With nothing overlapping in that direction it goes
+  the whole way.  Clicking the same line again and again walks it through
+  the objects it covers, and the toolbar says at every step what it has
+  just passed.  All four are in the **Plot** menu as well, for
   whatever is selected, and the first two are buttons of the toolbar
   (after `Picture`).  An axis label moves with its axis.
 * **Copy** and **Cut** put a text box, a drawing, a picture or an arrow
@@ -2396,7 +2404,7 @@ has a **`Zoom`** menu for the ranges the axes show:
 
 | Item | What it does |
 | --- | --- |
-| `Zoom to the selected region` | Drag a rectangle over the part to look at.  It is good for **one** rectangle: the zoom goes off when the button is let go (a click that drew no rectangle ends it too), or after 30 seconds without a rectangle, or with `Esc` - so a later click never zooms by surprise. |
+| `Zoom to the selected region` | Drag a rectangle over the part to look at.  It is good for **one** rectangle: the zoom goes off when the button is let go (a click that drew no rectangle ends it too), or after 30 seconds without a rectangle, or with `Esc` - so a later click never zooms by surprise.  The rectangle may start on a curve or a drawing: while the zoom waits, a press neither grabs nor moves anything. |
 | `Pan (drag the curves)` | Dragging moves the curves inside the axes (on while ticked). |
 | `Previous view`, `Next view` | Back to the ranges before the last zoom or pan, and on again. |
 | `Original view` | The ranges the diagram had before the first zoom or pan. |

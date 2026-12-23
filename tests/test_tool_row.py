@@ -220,6 +220,41 @@ settle(2)
 assert np.allclose(plot.ax.get_xlim(), zoomed), "no zoom by surprise"
 print("Zoom to the selected region: one rectangle, then off ok")
 
+# the right button that opened the menu is let go after the menu closed
+# (Ctrl+click on a Mac: the left one): that release is not the end of
+# the rectangle - before, it switched the zoom off at once
+plot.view_original()
+settle(2)
+start = plot.ax.get_xlim()
+for button in (3, 1):
+    plot.zoom_to_region()
+    box = plot.ax.bbox
+    MouseEvent("button_release_event", canvas, box.x0 + 0.5 * box.width,
+               box.y0 + 0.5 * box.height, button=button)._process()
+    settle(3)
+    assert plot.view_mode() == "zoom" and plot._region_zoom, button
+    plot.cancel_tools()
+    settle(2)
+# ...and a rectangle started on a drawing zooms: the drawing stays put
+plot.zoom_to_region()
+MouseEvent("button_release_event", canvas, 5, 5, button=3)._process()
+key = plot.add_shape("rect", (0.3, 0.3), (0.2, 0.2))
+settle(2)
+place = dict(plot.shape_state[key])
+mouse("button_press_event", 0.4, 0.4)              # inside the drawing
+mouse("motion_notify_event", 0.6, 0.6)
+mouse("button_release_event", 0.7, 0.7)
+settle(3)
+zoomed = plot.ax.get_xlim()
+assert zoomed[1] - zoomed[0] < 0.5 * (start[1] - start[0]), (start, zoomed)
+assert plot.view_mode() == "" and not plot._region_zoom
+assert (plot.shape_state[key]["x"], plot.shape_state[key]["y"]) \
+    == (place["x"], place["y"]), "the drawing was not dragged"
+plot.remove_shape(key)
+plot.view_original()
+settle(2)
+print("the release of the right click that chose the zoom does not end it ok")
+
 # a click that chose no region ends it as well, and so does Escape
 plot.zoom_to_region()
 mouse("button_press_event", 0.4, 0.4)

@@ -233,6 +233,39 @@ plot.remove_shape(key)
 settle(2)
 print("the title is in the stack, the toolbar moves it ok")
 
+# -- 6c. Bring forward / Send backward go past what overlaps -----------------
+# the title steps past the curves and the axes it does not touch: one
+# Send backward takes it behind a drawing laid over it (before, it went
+# behind one neighbour per click, and nothing showed for a dozen clicks)
+key = plot.add_shape("rect", (0.4, 1.0), (0.2, 0.1))
+far = plot.add_shape("rect", (1.25, 1.3), (0.05, 0.05))   # touches nothing
+settle(2)
+plot.select_object("text", "title")
+long_ago()
+assert plot.front_selection()
+settle(2)
+order = plot.stack_members()
+assert order[-1] == ("text", "title") and len(order) > 4, order
+assert plot.lower_selection()
+settle(2)
+order = plot.stack_members()
+assert order.index(("text", "title")) == order.index(("shape", key)) - 1, order
+assert plot.ax.title.get_zorder() < plot.object_z("shape", key)
+assert plot.raise_selection()          # ...and one click brings it out again
+settle(2)
+order = plot.stack_members()
+assert order.index(("text", "title")) > order.index(("shape", key)), order
+assert plot.ax.title.get_zorder() > plot.object_z("shape", key)
+# nothing overlaps the far drawing: one step takes it the whole way
+plot.select_object("shape", far)
+assert plot.back_selection()
+assert plot.raise_selection()
+assert plot.stack_members()[-1] == ("shape", far), plot.stack_members()
+plot.remove_shape(far)
+plot.remove_shape(key)
+settle(2)
+print("Bring forward and Send backward go past what overlaps ok")
+
 # -- 7. a deleted sheet takes its diagrams with it ---------------------------
 lines = pd.DataFrame({"t": np.arange(5.0), "v": np.arange(5.0) ** 2})
 app.add_tab(f"Sheet {len(app.tables) + 1}")

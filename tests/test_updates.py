@@ -18,6 +18,10 @@ said = []
 aplot.messagebox.showinfo = lambda *a, **k: said.append(("info",) + a)
 aplot.messagebox.showwarning = lambda *a, **k: said.append(("warning",) + a)
 aplot.messagebox.showerror = lambda *a, **k: said.append(("error",) + a)
+# "edited and not saved - save it now?": never a real window that waits
+# for a click (a key pressed into a test window marks the graph edited)
+aplot.messagebox.askyesnocancel = lambda *a, **k: (said.append(("save?",) + a),
+                                                   False)[1]  # Don't save
 aplot.messagebox.askyesno = lambda *a, **k: True
 aplot.UPDATE_FOLDER = aplot.Path(HOME) / "updates"
 aplot.UPDATE_BACKUPS = aplot.Path(HOME) / "backups"
