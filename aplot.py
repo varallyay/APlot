@@ -134,7 +134,7 @@ BatchExportDialog        File > Batch export from template...
 
 Version
 -------
-1.14.0 (2026-12-23) - see `APP_VERSION` below and VERSION_HISTORY.md (the
+1.15.0 (2026-12-25) - see `APP_VERSION` below and VERSION_HISTORY.md (the
 same text as VERSION_HISTORY in this file).  Numbers follow Semantic Versioning: MAJOR.MINOR.PATCH.
 
 Developer
@@ -309,9 +309,10 @@ from matplotlib.ticker import (AutoLocator, AutoMinorLocator, FixedFormatter,
 from matplotlib.path import Path as MPLPath
 from matplotlib.tri import Triangulation
 from matplotlib import transforms as mtransforms
-from matplotlib.transforms import (Affine2D, Bbox, BboxTransformTo,
-                                   IdentityTransform, ScaledTranslation,
-                                   TransformedBbox)
+from matplotlib.spines import Spine
+from matplotlib.transforms import (Affine2D, Affine2DBase, Bbox,
+                                   BboxTransformTo, IdentityTransform,
+                                   ScaledTranslation, TransformedBbox)
 # the axes of a surface in space; named here so that a packaged APlot
 # carries them too
 from mpl_toolkits.mplot3d import Axes3D, proj3d  # noqa: F401
@@ -366,8 +367,8 @@ APP_WM_CLASS = "Aplot"
 # Each release also gets a line in VERSION_HISTORY (and VERSION_HISTORY.md), the
 # date below, the same number in the description at the top of this file -
 # and, with git, a tag: `git tag -a v1.0.0 -m "APlot 1.0.0"`.
-APP_VERSION = "1.14.0"
-APP_VERSION_DATE = "2026-12-23"
+APP_VERSION = "1.15.0"
+APP_VERSION_DATE = "2026-12-25"
 __version__ = APP_VERSION
 # The Quick Look extensions of a Mac (the APlotQuickLook folder) have their
 # own number: it is raised only when that folder changes, so an update of
@@ -661,6 +662,9 @@ FIT_MARGINS = {"left": 3.175, "bottom": 4.699, "right": 0.889, "top": 1.397}
 PAGE_FIT_MARGIN = 0.5
 PAGE_FIT_ROUNDS = 6         # how many times the fit measures itself again
 SIZE_UNITS = ["Fraction of page", "cm", "inch"]
+# where the axes cross: on the edges of the plot area, or at chosen values
+ORIGIN_MODES = [("Automatic", "auto"), ("Custom", "custom")]
+ORIGIN_KEYS = {"x": "origin_x", "y": "origin_y", "z": "origin_z"}
 
 LEGEND_LOCATIONS = ["best", "upper right", "upper left", "lower left",
                     "lower right", "right", "center left", "center right",
@@ -1193,6 +1197,8 @@ SIDE_ALIASES = {"x": "bottom", "y": "left", "y2": "right"}
 SIDE_NAMES = {"bottom": "Bottom X axis", "top": "Top X axis",
               "left": "Left Y axis", "right": "Right Y axis"}
 HORIZONTAL_SIDES = ("bottom", "top")
+# the line of a closed frame on a side whose axis crosses inside the plot area
+EDGE_PREFIX = "edge-"
 TOOLTIP_DELAY = 250        # milliseconds before a hint pops up
 TOOLTIP_BACKGROUND = "#ffffe0"
 AXIS_CHECK_FONT = 10       # the x_B / x_T / y_L / y_R labels
@@ -9225,6 +9231,102 @@ def _clean_tick(value, step):
     return round(value, digits)
 
 
+class CrossingLine(Affine2DBase):
+    """Where one side of the plot area is drawn when its axis crosses the
+    other one at a value: the bottom line at Y = 0, say.
+
+    It is a transform that reads the range of that other axis whenever it
+    is asked, so the line, its ticks and its numbers stay at the value
+    while the diagram is zoomed, panned or given new data.  A value outside
+    the range puts the line on the nearest end of it, and without a value
+    it stands where matplotlib draws it: on the edge.
+    """
+
+    def __init__(self, holder, side):
+        super().__init__()
+        self.holder, self.side = holder, side
+        self.flat = side in HORIZONTAL_SIDES
+        self.edge = 1.0 if side in ("top", "right") else 0.0
+        self.scale_axes = self.value = None
+        self._mtx = None
+
+    def cross(self, scale_axes=None, value=None):
+        """Stand at `value` of the scale of `scale_axes`; None: the edge."""
+        if scale_axes is not None and scale_axes is not self.scale_axes:
+            # told by matplotlib whenever the range or the scale changes
+            self.set_children(scale_axes.transLimits, scale_axes.transScale)
+        self.scale_axes, self.value = scale_axes, value
+        self.invalidate()
+
+    def share(self):
+        """The place of the line across the plot area, from 0 to 1."""
+        if self.scale_axes is None or self.value is None:
+            return self.edge
+        if self.flat:
+            axis, limits = self.scale_axes.yaxis, self.scale_axes.get_ylim()
+        else:
+            axis, limits = self.scale_axes.xaxis, self.scale_axes.get_xlim()
+        with np.errstate(all="ignore"):
+            low, high, place = (float(one) for one in np.ma.filled(
+                np.ma.asarray(axis.get_transform().transform(
+                    np.array([*limits, self.value], dtype=float))), np.nan))
+        if not (math.isfinite(low) and math.isfinite(high)) or low == high:
+            return self.edge
+        if not math.isfinite(place):       # zero on a logarithmic axis
+            place = min(low, high)
+        return min(1.0, max(0.0, (place - low) / (high - low)))
+
+    def get_matrix(self):
+        if self._invalid or self._mtx is None:
+            share = self.share()
+            self._mtx = np.array(
+                [[1.0, 0.0, 0.0], [0.0, 0.0, share], [0.0, 0.0, 1.0]]
+                if self.flat else
+                [[0.0, 0.0, share], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])
+            self._inverted = None
+            self._invalid = 0
+        return self._mtx
+
+
+def cross_axis3d(axis, places):
+    """Let one axis in space run through a point inside the box.
+
+    matplotlib knows the edges of the box only.  `places()` gives the point
+    as three places along X, Y and Z, None for "on the edge"; it is asked
+    at every drawing.  The numbers and the label stay on the side of the
+    line they have on the edge.
+    """
+    plain_edges = getattr(axis, "_get_axis_line_edge_points", None)
+    if plain_edges is None or getattr(axis, "aplot_crosses", False):
+        return False
+    index = axis._axinfo["i"]
+
+    def carried(point):
+        point = np.array(point, dtype=float)
+        for other, place in enumerate(places()):
+            if other != index and place is not None:
+                point[other] = place
+        return point
+
+    def edges(*args, **kwargs):
+        return tuple(carried(end) for end in plain_edges(*args, **kwargs))
+
+    axis._get_axis_line_edge_points = edges
+    plain_centres = getattr(axis, "_calc_centers_deltas", None)
+    if plain_centres is not None:
+        def centres(maxs, mins):
+            centers, deltas = plain_centres(maxs, mins)
+            highs = np.asarray(axis._get_coord_info()[-1], dtype=bool)
+            edge = np.asarray(plain_edges(np.where(highs, maxs, mins),
+                                          np.where(highs, mins, maxs))[0],
+                              dtype=float)
+            return centers + (carried(edge) - edge), deltas
+
+        axis._calc_centers_deltas = centres
+    axis.aplot_crosses = True
+    return True
+
+
 class EndTickLocator(AutoLocator):
     """The usual automatic ticks of a linear axis, with a tick at both ends.
 
@@ -13011,9 +13113,17 @@ class FrameTab(DiagramMirror, ttk.Frame):
         self._fractions = {"left": left, "bottom": bottom,
                            "x_length": width, "y_length": height}
         self.value_vars = {key: tk.StringVar() for key in self._fractions}
+        # where the axes cross: two values, three for a surface in space
+        self.space = getattr(plot, "ax3d", None) is not None
+        self.origin_var = tk.StringVar(
+            value=name_of(ORIGIN_MODES, cfg.get("origin", "auto"), "Automatic"))
+        self.origin_vars = {
+            which: tk.StringVar(value=self._origin_text(which))
+            for which in (("x", "y", "z") if self.space else ("x", "y"))}
 
         self._build_frame_box()
         self._build_background_box(cfg)
+        self._build_origin_box()
         self._build_size_box()
         self._show_values()
         self.mirror(force=True)
@@ -13044,6 +13154,11 @@ class FrameTab(DiagramMirror, ttk.Frame):
                                   None if paper == "none"
                                   else safe_hex(paper, None)),
         }
+        fields["origin"] = (self.origin_var,
+                            name_of(ORIGIN_MODES, cfg.get("origin", "auto"),
+                                    "Automatic"))
+        for which, var in self.origin_vars.items():
+            fields[ORIGIN_KEYS[which]] = (var, self._origin_text(which))
         bounds = dict(zip(self.POSITION_KEYS,
                           self.plot.ax.get_position().bounds))
         for key, var in self.value_vars.items():
@@ -13090,6 +13205,67 @@ class FrameTab(DiagramMirror, ttk.Frame):
         ToolDialog.field(box, 3, "",
                          ttk.Checkbutton(box, text="Transparent around the axes",
                                          variable=self.clear_figure_var))
+
+    def _build_origin_box(self):
+        """Where the axes cross each other, in the units of their scales."""
+        box = ttk.LabelFrame(self, text="Origin", padding=8)
+        box.pack(fill="x", pady=(10, 0))
+        mode = ttk.Combobox(box, textvariable=self.origin_var,
+                            state="readonly", values=names(ORIGIN_MODES),
+                            width=COMBO_WIDTH)
+        ToolDialog.field(box, 0, "Set origin:", mode)
+        mode.bind("<<ComboboxSelected>>", self._origin_chosen)
+        texts = ({"x": "Y and Z intersect with X axis at X =",
+                  "y": "X and Z intersect with Y axis at Y =",
+                  "z": "X and Y intersect with Z axis at Z ="} if self.space
+                 else {"x": "Y intersects with X axis at X =",
+                       "y": "X intersects with Y axis at Y ="})
+        self.origin_entries = {}
+        for row, (which, var) in enumerate(self.origin_vars.items(), start=1):
+            ttk.Label(box, text=texts[which]).grid(row=row, column=0,
+                                                   sticky="w", padx=(0, 4),
+                                                   pady=2)
+            entry = ttk.Entry(box, textvariable=var, width=ENTRY_WIDTH)
+            entry.grid(row=row, column=1, sticky="w", pady=2)
+            Tooltip(entry, f"A value of the {which.upper()} axis.  Outside its "
+                           "range: the nearest end.  Empty: the edge of the "
+                           "plot area")
+            self.origin_entries[which] = entry
+        self.origin_var.trace_add("write", self._toggle_origin)
+        self._toggle_origin()
+
+    def _origin_text(self, which):
+        value = self.plot.frame_cfg.get(ORIGIN_KEYS[which])
+        return "" if value is None else self.plot.axis_value_text(which, value)
+
+    def _toggle_origin(self, *_args):
+        custom = code_of(ORIGIN_MODES, self.origin_var.get(), "auto") == "custom"
+        for entry in self.origin_entries.values():
+            entry.configure(state="normal" if custom else "disabled")
+
+    def _origin_chosen(self, _event=None):
+        """`Custom` was chosen: an empty box starts at zero - or, where zero
+        means nothing (dates, a logarithmic scale), at the low end."""
+        if code_of(ORIGIN_MODES, self.origin_var.get(), "auto") != "custom":
+            return
+        for which, var in self.origin_vars.items():
+            if var.get().strip():
+                continue
+            if self.plot.axis_is_date(which) \
+                    or self.plot.axis_scale(which) != "linear":
+                var.set(self.plot.axis_value_text(
+                    which, min(self.plot.current_limits(which))))
+            else:
+                var.set("0")
+
+    def _origin_values(self):
+        """What the section says; NaN for something that is no value."""
+        found = {"origin": code_of(ORIGIN_MODES, self.origin_var.get(), "auto")}
+        for which, var in self.origin_vars.items():
+            text = var.get().strip()
+            found[ORIGIN_KEYS[which]] = (
+                self.plot.axis_value(which, text, math.nan) if text else None)
+        return found
 
     def _build_size_box(self):
         box = ttk.LabelFrame(self, text="Size and origin of the axes", padding=8)
@@ -13201,6 +13377,7 @@ class FrameTab(DiagramMirror, ttk.Frame):
             "left": self._fractions["left"], "bottom": self._fractions["bottom"],
             "x_length": self._fractions["x_length"],
             "y_length": self._fractions["y_length"],
+            **self._origin_values(),
         }
 
 
@@ -20976,6 +21153,9 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         # a surface in space: its axes, the view of it and the drag that
         # turns it
         self.ax3d = None
+        # the sides of the plot area that can stand at a value of the other
+        # axis: (on the right hand axes?, side) -> CrossingLine
+        self._crossings = {}
         self.view3d = {key: (list(value) if isinstance(value, list) else value)
                        for key, value in VIEW3D_DEFAULT.items()}
         self._view_drag = None
@@ -21072,6 +21252,9 @@ class PlotWindow(AfterGuard, tk.Toplevel):
                                                 "#ffffff")),
             "left": chosen[0], "bottom": chosen[1],
             "x_length": chosen[2], "y_length": chosen[3],
+            # where the axes cross: on the edges, or at these values
+            "origin": "auto",
+            "origin_x": None, "origin_y": None, "origin_z": None,
         }
         if self.plot_style in FLAT_SURFACE_STYLES:
             self.frame_cfg["style"] = FLAT_SURFACE_FRAME
@@ -23242,6 +23425,113 @@ class PlotWindow(AfterGuard, tk.Toplevel):
             return False           # the user asked for no left Y axis
         return self.left_axis_active() or not self.right_axis_active()
 
+    # -- where the axes cross ----------------------------------------------
+    def origin_moves(self):
+        """The sides drawn at a value of the other axis: side -> (the axes
+        whose scale counts, the value).
+
+        The left Y axis is the one that moves and the one that is read
+        while it is drawn, the right one otherwise.  With an X axis below
+        and above the plot area the lower one moves.
+        """
+        cfg = self.frame_cfg
+        if cfg.get("origin") != "custom" or self.only_pies() \
+                or self.ax3d is not None:
+            return {}
+        moves = {}
+        left = self.left_axis_shown()
+        right = self.ax2 is not None and self.right_axis_active()
+        at_x, at_y = cfg.get("origin_x"), cfg.get("origin_y")
+        if at_y is not None and self.axis_direction("x") != "off":
+            moves["top" if self.x_side == "top" else "bottom"] = (
+                self.ax if left or not right else self.ax2, at_y)
+        if at_x is not None and (left or right):
+            moves["left" if left else "right"] = (self.ax, at_x)
+        return moves
+
+    def _apply_origin(self):
+        """Put the axis lines where `Origin` of the Frame page wants them."""
+        moves = self.origin_moves()
+        holders = [(False, self.ax, side) for side in FRAME_ENDS]
+        if self.ax2 is not None:          # its ticks follow its own side
+            holders.append((True, self.ax2, "right"))
+        for second, holder, side in holders:
+            line = self._crossings.get((second, side))
+            if line is None or line.holder is not holder:
+                if side not in moves:
+                    continue
+                line = CrossingLine(holder, side)
+                self._crossings[(second, side)] = line
+                base = (holder.get_xaxis_transform(which="grid") if line.flat
+                        else holder.get_yaxis_transform(which="grid"))
+                spine = holder.spines[side]
+                # the ticks and the numbers ask the spine where it stands
+                spine.get_spine_transform = \
+                    lambda line=line, base=base: line + base
+                spine.set_transform(spine.get_spine_transform())
+                if spine.axis is not None:
+                    spine.axis.reset_ticks()
+            line.cross(*moves.get(side, (None, None)))
+        # a closed frame stays closed: the side its axis has left is drawn
+        # by a line of its own
+        closed = str(self.frame_cfg.get("style", "none")) != "none"
+        for side in FRAME_ENDS:
+            name = EDGE_PREFIX + side
+            there = name in self.ax.spines
+            if closed and side in moves:
+                if not there:
+                    line = Spine.linear_spine(self.ax, side)
+                    line.set_position(("outward", 0.0))    # on the edge
+                    self.ax.spines[name] = line
+                edge = self.ax.spines[name]
+                edge.set_linewidth(float(self.frame_cfg.get("width", 1.0)))
+                edge.set_zorder(self.ax.spines[side].get_zorder())
+            elif there:
+                del self.ax.spines[name]
+        self._geometry3d_stale = True
+        return moves
+
+    def side_share(self, side):
+        """Where one side is drawn across the plot area: 0 or 1 on its
+        edge, anything between when its axis crosses the other one there."""
+        line = self._crossings.get((False, side))
+        if line is None:
+            return 1.0 if side in ("top", "right") else 0.0
+        return line.share()
+
+    def side_moved(self, side):
+        """True while a side is drawn away from its edge."""
+        edge = 1.0 if side in ("top", "right") else 0.0
+        return abs(self.side_share(side) - edge) > 1e-9
+
+    def side_places(self, side):
+        """The pixels at which the line(s) of one side are drawn: the line
+        of the axis, and the closed frame it has left."""
+        box = self.ax.get_window_extent()
+        start, length = ((box.y0, box.height) if side in HORIZONTAL_SIDES
+                         else (box.x0, box.width))
+        shares = [self.side_share(side)]
+        if EDGE_PREFIX + side in self.ax.spines:
+            shares.append(1.0 if side in ("top", "right") else 0.0)
+        return [start + length * share for share in shares]
+
+    def space_origin(self):
+        """The point the three axes in space run through, as places along
+        X, Y and Z (see `to_space`); None: on the edge of the box."""
+        cfg = self.frame_cfg
+        if cfg.get("origin") != "custom":
+            return [None, None, None]
+        point = []
+        for name in ("x", "y", "z"):
+            value = cfg.get(ORIGIN_KEYS[name])
+            if value is None:
+                point.append(None)
+                continue
+            low, high = sorted(self.space_limits(name))
+            value = min(max(float(value), low), high)
+            point.append(float(self.to_space(name, value)))
+        return point
+
     def _apply_axis_sides(self):
         """Draw the X axis at the bottom or at the top, and the right Y axis.
 
@@ -23249,6 +23539,9 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         curve on the right hand scale the left one disappears completely,
         numbers, tick marks and label together.
         """
+        if self.axis_direction("y2") != "off" and self.ax2 is None:
+            self.ensure_right_axis()     # asked for, without a curve on it
+        self._apply_origin()
         top = self.x_side == "top"
         # both X boxes ticked: the same scale below and above the plot area
         twin_x = self.x_side == "both"
@@ -23261,8 +23554,6 @@ class PlotWindow(AfterGuard, tk.Toplevel):
             closed = str(self.frame_cfg.get("style", "none")) != "none"
             for name, spine in self.ax.spines.items():
                 spine.set_visible(closed or name in used)
-        if self.axis_direction("y2") != "off" and self.ax2 is None:
-            self.ensure_right_axis()     # asked for, without a curve on it
         right = self.right_axis_active()
         left = self.left_axis_shown()
         # "No X axis" / "No left Y axis" / "No right Y axis" of the pages
@@ -23313,6 +23604,7 @@ class PlotWindow(AfterGuard, tk.Toplevel):
 
     def spine_owner(self, name):
         """Which axis page owns the colour of one side of the plot area."""
+        name = str(name).removeprefix(EDGE_PREFIX)
         if name in HORIZONTAL_SIDES:
             return "x"
         if name == "left":
@@ -25924,6 +26216,7 @@ class PlotWindow(AfterGuard, tk.Toplevel):
             for name in ("x", "y", "z"):
                 self._shift_3d_label(name)
                 self._tame_3d_minor_ticks(name)
+                cross_axis3d(getattr(ax3d, f"{name}axis"), self.space_origin)
             self._measure_3d_labels(ax3d)
             self.ax.set_axis_off()
             kind, _key = self.selection or (None, None)
@@ -28170,6 +28463,7 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         out += self._script_curves()
         if space:
             out += self._script_3d_finish()
+            out += self._script_3d_origin()
         out += self._script_texts()
         out += self._script_objects()
         out += [
@@ -28402,7 +28696,88 @@ class PlotWindow(AfterGuard, tk.Toplevel):
                 else:
                     out.append("%s.grid(False, which=%s, axis=%s)"
                                % (name, lit(kind), lit(axis_name)))
+        return out + self._script_origin()
+
+    def _script_origin(self):
+        """The axes that cross each other inside the plot area."""
+        lit = self._literal
+        cfg = self.frame_cfg
+        moves = {side: move for side, move in self.origin_moves().items()
+                 if self.side_moved(side)}
+        if not moves:
+            return []
+        out = ["", "# ----------------------------------- where the axes cross"]
+        for side, (scale_axes, value) in moves.items():
+            share = self.side_share(side)
+            # a value beyond the range, or one of the right hand scale, is
+            # written as the place across the plot area (0 ... 1)
+            place = (("data", float(value))
+                     if 0.0 < share < 1.0 and scale_axes is self.ax
+                     else ("axes", float(share)))
+            out.append("ax.spines[%s].set_position((%s, %s))"
+                       % (lit(side), lit(place[0]), lit(place[1])))
+            if side == "right" and self.right_axis_active():
+                out.append("ax2.spines['right'].set_position((%s, %s))"
+                           % (lit(place[0]), lit(place[1])))
+            if str(cfg.get("style", "none")) != "none":
+                (x0, y0), (x1, y1) = FRAME_ENDS[side]
+                out.append(
+                    "ax.add_artist(Line2D([%s, %s], [%s, %s], "
+                    "transform=ax.transAxes, color=%s, linewidth=%s, "
+                    "solid_capstyle='projecting', clip_on=False, zorder=%s))"
+                    % (lit(x0), lit(x1), lit(y0), lit(y1),
+                       lit(self.axis_color(self.spine_owner(side))),
+                       lit(cfg["width"]),
+                       lit(float(self.object_z("axis", self.spine_owner(side))
+                                 or Z_DEFAULT["axis"]))))
         return out
+
+    def _script_3d_origin(self):
+        """The same in space (see `cross_axis3d`)."""
+        point = [None if one is None else float(one) for one in (
+            self.space_origin())]
+        if SPACE_LOG_NATIVE:        # the program draws logarithms there
+            point = [None if one is None
+                     else float(self.to_space(name, one, native=False))
+                     for name, one in zip(("x", "y", "z"), point)]
+        if all(one is None for one in point):
+            return []
+        return [
+            "",
+            "",
+            "# ----------------------------------- where the axes cross",
+            "def cross_at(axis, point):",
+            '    """Let one axis in space run through a point (x, y, z)."""',
+            "    index = axis._axinfo['i']",
+            "    plain_edges = axis._get_axis_line_edge_points",
+            "    plain_centres = axis._calc_centers_deltas",
+            "",
+            "    def carried(end):",
+            "        end = np.array(end, dtype=float)",
+            "        for other, place in enumerate(point):",
+            "            if other != index and place is not None:",
+            "                end[other] = place",
+            "        return end",
+            "",
+            "    def edges(*args, **kwargs):",
+            "        return tuple(carried(end) "
+            "for end in plain_edges(*args, **kwargs))",
+            "",
+            "    def centres(maxs, mins):",
+            "        # the numbers stay on the side they have on the edge",
+            "        centers, deltas = plain_centres(maxs, mins)",
+            "        highs = np.asarray(axis._get_coord_info()[-1], bool)",
+            "        edge = plain_edges(np.where(highs, maxs, mins),",
+            "                           np.where(highs, mins, maxs))[0]",
+            "        return centers + (carried(edge) - edge), deltas",
+            "",
+            "    axis._get_axis_line_edge_points = edges",
+            "    axis._calc_centers_deltas = centres",
+            "",
+            "",
+            "for axis3d in (ax3d.xaxis, ax3d.yaxis, ax3d.zaxis):",
+            f"    cross_at(axis3d, {self._literal(point)})",
+        ]
 
     def _script_3d_axes(self):
         """The axes of a surface in space, laid over the plot area."""
@@ -31718,6 +32093,9 @@ class PlotWindow(AfterGuard, tk.Toplevel):
                 found.append(self.ax2.yaxis)
             if self.right_axis_active() and "right" in self.ax.spines:
                 found.append(self.ax.spines["right"])
+        found += [self.ax.spines[EDGE_PREFIX + side] for side in FRAME_ENDS
+                  if EDGE_PREFIX + side in self.ax.spines
+                  and self.spine_owner(side) == which]
         return found
 
     def apply_axis_z(self, which):
@@ -35124,6 +35502,12 @@ class PlotWindow(AfterGuard, tk.Toplevel):
             return "The width and the height of the axes must be positive."
         if cfg["left"] < 0 or cfg["bottom"] < 0:
             return "The distances from the edges cannot be negative."
+        if cfg.get("origin") == "custom":
+            for which, key in ORIGIN_KEYS.items():
+                value = cfg.get(key)
+                if value is not None and not math.isfinite(value):
+                    return (f"The origin on the {which.upper()} axis is not a "
+                            "value of that axis.")
         if cfg["left"] + cfg["x_length"] > 1.001:
             return ("The width plus the distance from the left is larger than "
                     "the page.")
@@ -35189,7 +35573,13 @@ class PlotWindow(AfterGuard, tk.Toplevel):
                           "figure_background": figure_background,
                           "left": float(cfg["left"]), "bottom": float(cfg["bottom"]),
                           "x_length": float(cfg["x_length"]),
-                          "y_length": float(cfg["y_length"])}
+                          "y_length": float(cfg["y_length"]),
+                          "origin": ("custom" if cfg.get("origin") == "custom"
+                                     else "auto")}
+        for key in ORIGIN_KEYS.values():
+            value = to_float(cfg.get(key), None)
+            self.frame_cfg[key] = (value if value is not None
+                                   and math.isfinite(value) else None)
         self._apply_axis_sides()     # bottom or top X, left or right Y
         kind, key = self.selection or (None, None)
         if kind == "axis" and not self.ax.spines[key].get_visible():
@@ -35979,15 +36369,20 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         if not (box.x0 - tolerance <= x <= box.x1 + tolerance
                 and box.y0 - tolerance <= y <= box.y1 + tolerance):
             return None
-        x_edges = {"top": (box.y1,), "both": (box.y0, box.y1)}.get(
-            self.x_side, (box.y0,))
-        if any(abs(y - edge) <= tolerance for edge in x_edges):
+
+        def near(place, side):
+            return any(abs(place - one) <= tolerance
+                       for one in self.side_places(side))
+
+        x_sides = {"top": ("top",), "both": ("bottom", "top")}.get(
+            self.x_side, ("bottom",))
+        if any(near(y, side) for side in x_sides):
             return "x"
-        if abs(x - box.x0) <= tolerance and self.left_axis_shown():
+        if near(x, "left") and self.left_axis_shown():
             return "y"
-        if abs(x - box.x1) <= tolerance and self.right_axis_active():
+        if near(x, "right") and self.right_axis_active():
             return "y2"
-        if abs(x - box.x1) <= tolerance and self.y_mirrored():
+        if near(x, "right") and self.y_mirrored():
             return "y"                     # the left scale, on the right
         return None
 
@@ -35999,12 +36394,13 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         tolerance = max(4.0, self.frame_cfg["width"] + 3.0)
         vertical = box.y0 - tolerance <= y <= box.y1 + tolerance
         horizontal = box.x0 - tolerance <= x <= box.x1 + tolerance
-        sides = {"left": horizontal and vertical and abs(x - box.x0) <= tolerance,
-                 "right": horizontal and vertical and abs(x - box.x1) <= tolerance,
-                 "bottom": horizontal and vertical and abs(y - box.y0) <= tolerance,
-                 "top": horizontal and vertical and abs(y - box.y1) <= tolerance}
-        for name, hit in sides.items():
-            if hit and self.ax.spines[name].get_visible():
+        if not (horizontal and vertical):
+            return None
+        for name in ("left", "right", "bottom", "top"):
+            place = y if name in HORIZONTAL_SIDES else x
+            if self.ax.spines[name].get_visible() \
+                    and any(abs(place - one) <= tolerance
+                            for one in self.side_places(name)):
                 return name
         return None
 
@@ -36301,12 +36697,15 @@ class PlotWindow(AfterGuard, tk.Toplevel):
 
         Each of the four sides has its own pair: the bottom and the top line
         end in the lower and the upper corners, the left and the right line
-        in the corners of their own edge.
+        in the corners of their own edge - unless the axis crosses the
+        other one inside the plot area (`Origin`).
         """
         side = self.axis_side(which)
         if side is None:
             return [(0.0, 0.0), (1.0, 0.0)]
-        return [tuple(point) for point in FRAME_ENDS[side]]
+        share = self.side_share(side)
+        return [(point[0], share) if side in HORIZONTAL_SIDES
+                else (share, point[1]) for point in FRAME_ENDS[side]]
 
     def _figure_point(self, event):
         """The pointer as a fraction of the whole figure."""
@@ -36369,14 +36768,14 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         left, bottom = float(cfg["left"]), float(cfg["bottom"])
         width, height = float(cfg["x_length"]), float(cfg["y_length"])
         if side in HORIZONTAL_SIDES:
-            y = bottom if side == "bottom" else bottom + height
+            y = bottom + height * self.side_share(side)
             # beyond the end, along the axis: clear of its numbers
             if index == 0:
                 point, offset, ha, va = (left, y), (-12, 0), "right", "center"
             else:
                 point, offset, ha, va = (left + width, y), (12, 0), "left", "center"
         else:
-            x = left if side == "left" else left + width
+            x = left + width * self.side_share(side)
             if index == 0:
                 point, offset, ha, va = (x, bottom), (0, -12), "center", "top"
             else:
@@ -36465,6 +36864,12 @@ class PlotWindow(AfterGuard, tk.Toplevel):
             return None
         if self.ax3d is not None:
             return self.numbers3d_at(event.x, event.y)
+        if any(self.side_moved(side) for side in FRAME_ENDS):
+            # an axis inside the plot area: its numbers stand among the
+            # curves, and only they themselves are meant
+            which = self.numbers_at(event.x, event.y)
+            if which is not None:
+                return which
         box = self.ax.get_window_extent()
         if box.x0 <= event.x <= box.x1:
             if self.x_side in ("top", "both") \
@@ -36920,7 +37325,7 @@ It also answers a few questions on the command line:
 
 ## Version
 
-This is **APlot 1.14.0 (2026-12-23)**.  The number is written in one place
+This is **APlot 1.15.0 (2026-12-25)**.  The number is written in one place
 only, `APP_VERSION` near the top of `aplot.py` (with `APP_VERSION_DATE`
 beside it); the About window, `python3 aplot.py --version`, APlot.app on a
 Mac and every saved `.aplt` file (`application_version` in
@@ -37118,9 +37523,9 @@ Installing them:
   (once) - or in Terminal `xattr -dr com.apple.quarantine
   /Applications/APlot.app`.  "Read me first.txt" in the disk image says
   this, and the Quick Look extensions are in it as an optional `.zip`.
-* **.deb**: `sudo apt install ./aplot_1.14.0_amd64.deb` (a double click
+* **.deb**: `sudo apt install ./aplot_1.15.0_amd64.deb` (a double click
   opens it in the software installer too).  **.rpm**: `sudo dnf install
-  ./aplot-1.14.0-1.x86_64.rpm` (openSUSE: `sudo zypper install
+  ./aplot-1.15.0-1.x86_64.rpm` (openSUSE: `sudo zypper install
   --allow-unsigned-rpm ...`).  APlot is then in the applications menu,
   `aplot` starts it in a terminal, and the graph files have their icon and
   picture; it lives in `/usr/lib/aplot`, and even the thumbnailer runs on
@@ -37184,8 +37589,8 @@ updated with the newest `aplot.py` of the `main` branch, as always.
   the `.rpm` on Fedora and the `.msi` on Windows and tests each, and only
   then publishes the release with every package at once:
 
-        git tag -a v1.14.0 -m "APlot 1.14.0"
-        git push origin v1.14.0
+        git tag -a v1.15.0 -m "APlot 1.15.0"
+        git push origin v1.15.0
 
   (`Actions > Packages > Run workflow` builds and tests everything without
   a release; the packages are then downloads of that run.)  The releases
@@ -40821,6 +41226,29 @@ the commands of that diagram after a separator: `Axes properties...`,
 `Frame and origin...`, `Title and fonts...`, `Close this diagram` and
 `Delete this diagram...` (see `Closed diagrams stay in the graph`).
 
+**Origin**
+
+* **Set origin**: `Automatic` draws the axes on the edges of the plot area.
+  `Custom` lets them cross each other at chosen values:
+  * **Y intersects with X axis at X =** - where the Y axis stands,
+  * **X intersects with Y axis at Y =** - where the X axis stands.  With
+    `0` here the X axis runs along zero, and positive and negative bars
+    stand on its two sides.
+
+  A diagram in space (`3D Surface`, `3D Wireframe`) asks for three values,
+  X, Y and Z: the point all three axes run through.  matplotlib paints the
+  axes in space before the surface, so a surface can hide a part of them.
+* The boxes start at `0` (at the low end on an axis of dates or a
+  logarithmic one).  A value outside the range of its axis puts the line on
+  the nearest end of it, and an empty box leaves it on the edge.
+* The tick marks, the numbers and the label move with their axis, and the
+  line stays at its value when the diagram is zoomed or gets new data.
+  Where the numbers cover the bars or the curves, `Number offset` on the
+  page of that axis moves them away from the line.
+* A closed frame keeps all four of its sides; the axes that cross inside it
+  are drawn besides.  With a left and a right Y axis the left one moves, and
+  with an X axis below and above the plot area the lower one.
+
 **Size and origin of the axes**
 
 * **Units**: `Fraction of page`, `cm` or `inch`.  Fractions are what is
@@ -41452,6 +41880,7 @@ The numbers follow Semantic Versioning, `MAJOR.MINOR.PATCH` - see
 
 | Version | Date | What changed |
 | --- | --- | --- |
+| 1.15.0 | 2026-12-25 | **The axes cross where you want them**: `Frame and origin` has a new section, `Origin`.  `Set origin` is `Automatic` (the axes on the edges of the plot area, as before) or `Custom`, which takes the value on the X axis where the Y axis stands and the value on the Y axis where the X axis stands - with `X intersects with Y axis at Y = 0` positive and negative bars stand on the two sides of the X axis.  A surface in space takes three values, the point its X, Y and Z axes run through.  The ticks, the numbers and the label move with their axis, the line stays at its value while the diagram is zoomed or gets new data, a value outside the range stands at the nearest end, and a closed frame keeps its four sides.  Undo, the `.aplt` file, `Copy graph style` and the exported matplotlib program know it too. |
 | 1.14.0 | 2026-12-23 | **Projects of other programs**: `File > Import other projects` is a submenu with `GraphPad Prism files (pzfx, prism)...` and `OriginLab project files (opj, opju)...`.  The project is read without the program: every data table or worksheet becomes a sheet (Origin's long names and units are the column names, Prism's sub-columns columns of their own), every graph a diagram with its curves, their styles, colours and symbols, the legend texts, the axis titles with their sub- and superscripts, the ranges, tick intervals and log scales, and the free labels as text boxes; a second Origin layer laid over the first is the right Y axis, Prism's mean and SD data are error bars.  A graph draws from its own sheets, glued together, when no other graph shares them; otherwise it gets a sheet with copies of its columns.  On an empty window the project is a new graph without a file (`Save` asks for a name, the other program's file is never written), beside work it is added; the first six diagrams are shown, the others wait in the `Window` menu; dropped files, the Finder and the command line import them too.  The readers (`opj_read.py`, `prism_read.py`) are written into `aplot.py`; `packaging/embed_readers.py` writes them in again after a change.  **Dates**: a column of dates (`2024-03-01`, `01.03.2024`, `3/1/2024`, `15-Nov-1998`, with a time of the day or without) is drawn on a time axis with dates at the ticks; `Axes properties` shows and takes dates, an interval of 28 or 360 days or more is whole months or years; sorting, glued sheets and the regression follow the days; Excel dates arrive as dates; the matplotlib script writes date ticks too. |
 | 1.13.3 | 2026-12-23 | **The list of the `Plot` button closes with a click elsewhere**: a click in a graph window or anywhere else in the main window closes the open list and does its own work at once - a right click on a graph opens its menu.  Before, on a Mac, the list held on to the pointer: the clicks of the other windows were lost and only `Esc` closed it.  The list also closes when another window of APlot takes the keyboard, and a second click on the arrow of the `Plot` button closes it instead of opening it again. |
 | 1.13.2 | 2026-12-23 | **The columns of every plot style**: resting the pointer on a style in the list of the `Plot` button shows beside the list what the table has to look like for it - the columns it reads (`x | y1 | y2 | ...`, `x | mean1 | sd1 | ...`, `x | y | z`, names and values for a pie), what they mean and a small example table.  The list is drawn by the program now (a menu of the system cannot show a hint), with the same pictures and names; `Up`, `Down` and `Return` choose with the keys, `Esc` or a click elsewhere closes it.  **Zoom to the selected region works at once**: chosen from the menu of a right click, it went off again before a rectangle could be drawn, because the button of that right click (the left one, with `Ctrl`+click on a Mac) was let go after the menu had closed and counted as the end of the rectangle.  Only a release after a press made during the zoom ends it now, and while the zoom or the pan is on, a press on a curve, a drawing or a text no longer grabs it.  **Zoom, pan and the views of a surface in space**: the zoom to a region, `Original view`, `Previous view`, `Next view` and the pan show on a 3D surface or wireframe at once - before, they showed only after one more click on the paper, and the pan did not seem to work at all.  **Bring forward and Send backward go past what overlaps**: one click takes the object past the next object that overlaps it on the page, and past the curves, axes and objects before that one which it does not touch; before, it went past one neighbour per click, so a title sent backward needed a dozen clicks before it went behind the drawing laid over it.  With nothing overlapping in that direction it goes the whole way.  **The status line keeps a new message**: a message no longer disappears early when an older message's time runs out.  **No warnings at the start** with pandas 3 (`future.infer_string`) and matplotlib 3.11 (`nonsingular`). |

@@ -43,7 +43,7 @@ It also answers a few questions on the command line:
 
 ## Version
 
-This is **APlot 1.14.0 (2026-12-23)**.  The number is written in one place
+This is **APlot 1.15.0 (2026-12-25)**.  The number is written in one place
 only, `APP_VERSION` near the top of `aplot.py` (with `APP_VERSION_DATE`
 beside it); the About window, `python3 aplot.py --version`, APlot.app on a
 Mac and every saved `.aplt` file (`application_version` in
@@ -241,9 +241,9 @@ Installing them:
   (once) - or in Terminal `xattr -dr com.apple.quarantine
   /Applications/APlot.app`.  "Read me first.txt" in the disk image says
   this, and the Quick Look extensions are in it as an optional `.zip`.
-* **.deb**: `sudo apt install ./aplot_1.14.0_amd64.deb` (a double click
+* **.deb**: `sudo apt install ./aplot_1.15.0_amd64.deb` (a double click
   opens it in the software installer too).  **.rpm**: `sudo dnf install
-  ./aplot-1.14.0-1.x86_64.rpm` (openSUSE: `sudo zypper install
+  ./aplot-1.15.0-1.x86_64.rpm` (openSUSE: `sudo zypper install
   --allow-unsigned-rpm ...`).  APlot is then in the applications menu,
   `aplot` starts it in a terminal, and the graph files have their icon and
   picture; it lives in `/usr/lib/aplot`, and even the thumbnailer runs on
@@ -307,8 +307,8 @@ updated with the newest `aplot.py` of the `main` branch, as always.
   the `.rpm` on Fedora and the `.msi` on Windows and tests each, and only
   then publishes the release with every package at once:
 
-        git tag -a v1.14.0 -m "APlot 1.14.0"
-        git push origin v1.14.0
+        git tag -a v1.15.0 -m "APlot 1.15.0"
+        git push origin v1.15.0
 
   (`Actions > Packages > Run workflow` builds and tests everything without
   a release; the packages are then downloads of that run.)  The releases
@@ -3943,6 +3943,29 @@ the window that has the focus.  In a diagram window the `Plot` menu holds
 the commands of that diagram after a separator: `Axes properties...`,
 `Frame and origin...`, `Title and fonts...`, `Close this diagram` and
 `Delete this diagram...` (see `Closed diagrams stay in the graph`).
+
+**Origin**
+
+* **Set origin**: `Automatic` draws the axes on the edges of the plot area.
+  `Custom` lets them cross each other at chosen values:
+  * **Y intersects with X axis at X =** - where the Y axis stands,
+  * **X intersects with Y axis at Y =** - where the X axis stands.  With
+    `0` here the X axis runs along zero, and positive and negative bars
+    stand on its two sides.
+
+  A diagram in space (`3D Surface`, `3D Wireframe`) asks for three values,
+  X, Y and Z: the point all three axes run through.  matplotlib paints the
+  axes in space before the surface, so a surface can hide a part of them.
+* The boxes start at `0` (at the low end on an axis of dates or a
+  logarithmic one).  A value outside the range of its axis puts the line on
+  the nearest end of it, and an empty box leaves it on the edge.
+* The tick marks, the numbers and the label move with their axis, and the
+  line stays at its value when the diagram is zoomed or gets new data.
+  Where the numbers cover the bars or the curves, `Number offset` on the
+  page of that axis moves them away from the line.
+* A closed frame keeps all four of its sides; the axes that cross inside it
+  are drawn besides.  With a left and a right Y axis the left one moves, and
+  with an X axis below and above the plot area the lower one.
 
 **Size and origin of the axes**
 
