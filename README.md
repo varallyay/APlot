@@ -43,7 +43,7 @@ It also answers a few questions on the command line:
 
 ## Version
 
-This is **APlot 1.15.0 (2026-12-25)**.  The number is written in one place
+This is **APlot 1.16.0 (2026-12-27)**.  The number is written in one place
 only, `APP_VERSION` near the top of `aplot.py` (with `APP_VERSION_DATE`
 beside it); the About window, `python3 aplot.py --version`, APlot.app on a
 Mac and every saved `.aplt` file (`application_version` in
@@ -241,9 +241,9 @@ Installing them:
   (once) - or in Terminal `xattr -dr com.apple.quarantine
   /Applications/APlot.app`.  "Read me first.txt" in the disk image says
   this, and the Quick Look extensions are in it as an optional `.zip`.
-* **.deb**: `sudo apt install ./aplot_1.15.0_amd64.deb` (a double click
+* **.deb**: `sudo apt install ./aplot_1.16.0_amd64.deb` (a double click
   opens it in the software installer too).  **.rpm**: `sudo dnf install
-  ./aplot-1.15.0-1.x86_64.rpm` (openSUSE: `sudo zypper install
+  ./aplot-1.16.0-1.x86_64.rpm` (openSUSE: `sudo zypper install
   --allow-unsigned-rpm ...`).  APlot is then in the applications menu,
   `aplot` starts it in a terminal, and the graph files have their icon and
   picture; it lives in `/usr/lib/aplot`, and even the thumbnailer runs on
@@ -307,8 +307,8 @@ updated with the newest `aplot.py` of the `main` branch, as always.
   the `.rpm` on Fedora and the `.msi` on Windows and tests each, and only
   then publishes the release with every package at once:
 
-        git tag -a v1.15.0 -m "APlot 1.15.0"
-        git push origin v1.15.0
+        git tag -a v1.16.0 -m "APlot 1.16.0"
+        git push origin v1.16.0
 
   (`Actions > Packages > Run workflow` builds and tests everything without
   a release; the packages are then downloads of that run.)  The releases
@@ -1134,10 +1134,21 @@ an immediate action with a style menu:
     so three Y columns make one curve and the next three the one after it.
     Everything else (the marker, the caps, the colours) works exactly as in
     the other error bar style.
+  * **Error Bar (Median, upper, lower limits)**: the bar reaches from the
+    **lower to the upper limit**, given as values - a minimum and a maximum,
+    say - and not as lengths.  Its columns are read **in threes**: `x`,
+    median, upper limit, lower limit, median, ...  Everything else works as
+    in the other error bar styles.
   * **Histogram**: The distribution of a column of raw values, counted by
     the diagram itself into a given number of bins (20 by default, set per
     curve in `Curve properties`). Every column is a sample of its own, and
     one single column is enough.
+  * **Box Plot**: The median, the quartiles, the whiskers and the outliers
+    of a column of raw values (`ax.boxplot`).  Every column - the first one
+    too - is a sample with a box of its own; the boxes stand side by side,
+    each over the name of its column.
+  * **Violin Plot**: The same samples as smooth outlines (`ax.violinplot`),
+    wide where the values crowd together.
   * **Stairs**: A stepped outline of the values (`ax.stairs`) - one flat
     tread per point instead of a straight line between two of them. The
     step may stand midway between two X values, at the X value itself or
@@ -1157,6 +1168,16 @@ an immediate action with a style menu:
     values written on them if wanted.
   * **Filled Contours**: The **bands between** those lines, each in one
     colour (`ax.contourf`), with or without the lines themselves.
+  * **Tricontour Lines** and **Filled Tricontours**: The same two pictures
+    over the **triangles** that join the points (`ax.tricontour`,
+    `ax.tricontourf`).  The points may lie anywhere; a grid of points is
+    joined into triangles too, where the two styles above follow its cells.
+  * **Streamplot**: The **streamlines** of a field of vectors
+    (`ax.streamplot`) - a flow, an electric field.  Four columns, **x, y, u,
+    v**: u and v are the X and the Y part of the vector at the point (x, y);
+    further threes (`y`, `u`, `v`, ...) are further fields.  matplotlib
+    needs an even grid: points that stand on one are taken as they are, an
+    uneven grid and scattered points are interpolated onto one.
   * **3D Surface**: The same x, y, z columns as a **surface in space**
     (`ax.plot_surface`): Z is the height over the X/Y plane, z = f(x, y).
     The surface is turned with the pointer, each of its three axes can be
@@ -1169,6 +1190,10 @@ an immediate action with a style menu:
     its height (with a colour bar); their number, width and style are set
     in its curve properties.  Points that stand on no grid are joined into
     the edges of triangles.
+  * **3D Scatter**: The same x, y, z columns as **points in space**
+    (`ax.scatter`), in any order, on the very axes of the 3D Surface.  Each
+    point has the colour of its height or all have one colour; the marker,
+    its size and its edge are set in the curve properties.
   * **Pie Chart**: The values of **one** column as slices of a circle
     (`ax.pie`). The first column of the table names the slices, the
     percentages can be written on them, and the pie may be turned, pulled
@@ -1498,7 +1523,11 @@ depends on the kind of diagram:
 | Line + Symbol, Line, Scatter, Bar Chart, Stacked Bar Chart, Grouped Bar Chart | `x`, `y1`, `y2`, `y3`, ... - one curve per column |
 | Error Bar (Median, SD) | `x`, `mean1`, `std1`, `mean2`, `std2`, ... - **in pairs** |
 | Error Bar (Median, +error, -error) | `x`, `mean1`, `up1`, `down1`, `mean2`, ... - **in threes** |
+| Error Bar (Median, upper, lower limits) | `x`, `median1`, `max1`, `min1`, `median2`, ... - **in threes** |
+| Colour Surface, Contours, Tricontours, 3D Surface, 3D Wireframe, 3D Scatter | `x`, `y`, `z`, `y2`, `z2`, ... - **in pairs** |
+| Streamplot | `x`, `y`, `u`, `v`, `y2`, `u2`, `v2`, ... - **in threes** |
 | Histogram | **every** column on its own: a sample of raw values that the diagram counts itself |
+| Box Plot, Violin Plot | **every** column on its own, the first one too: a sample of raw values |
 | Only the first column filled | that column is the **curve** and the X axis is the **row number** |
 | The first column holds **names** (no numbers at all) | every other column is a curve and the X axis is the **row number** |
 
@@ -1511,6 +1540,12 @@ far the bar reaches **up** from the second one and the fourth how far it
 reaches **down**, then the fifth column is the next curve.  Seven columns
 give **two** curves there.  Both lengths are taken as lengths, so a minus
 sign in front of the downward error changes nothing.
+
+The **(Median, upper, lower limits)** style reads the same threes, but its
+two columns hold the **values where the bar ends**: a median of 5 with the
+limits 7 and 4 has a bar from 4 to 7.  The larger of the two is the upper
+limit, whichever column it stands in.  An empty limit leaves out that half
+of the bar.
 
 **An empty column never begins a pair (or a group of three).**  A sheet
 nearly always carries a few blank columns at its end, and once a fitted
@@ -3218,15 +3253,20 @@ opening a window for each of them; the title of the window names the curve
 it shows.
 
 At the top of the dialog, a **Plot Style** dropdown selector allows switching the
-representation of any individual curve between all 17 styles: **Line +
+representation of any individual curve between all 24 styles: **Line +
 Symbol**, **Line**, **Scatter**, **Bar Chart**, **Stacked Bar Chart**,
 **Grouped Bar Chart**, **Error Bar (Median, SD)**,
-**Error Bar (Median, +error, -error)**, **Histogram**, **Stairs**,
+**Error Bar (Median, +error, -error)**,
+**Error Bar (Median, upper, lower limits)**, **Histogram**, **Box Plot**,
+**Violin Plot**, **Stairs**,
 **2D Histogram**, **Colour Surface (pcolor)**, **Contour Lines**,
-**Filled Contours**, **3D Surface**, **3D Wireframe** and **Pie Chart**.  A single curve switched to an error
+**Filled Contours**, **Tricontour Lines**, **Filled Tricontours**,
+**Streamplot**, **3D Surface**, **3D Wireframe**, **3D Scatter** and
+**Pie Chart**.  A single curve switched to an error
 bar style by hand reads the column after it (or the two columns after it)
 for its errors, and one switched to a surface or contour style reads the
-column after it for its Z values.  The dialog shows exactly
+column after it for its Z values (a streamplot the two after it, for U
+and V).  The dialog shows exactly
 the sections that style can use, and nothing else:
 
 | Style | Sections |
@@ -3239,14 +3279,21 @@ the sections that style can use, and nothing else:
 | Grouped Bar Chart | Legend, Bar properties |
 | Error Bar (Median, SD) | Legend, Marker, Line, Error bar properties |
 | Error Bar (Median, +error, -error) | Legend, Marker, Line, Error bar properties |
+| Error Bar (Median, upper, lower limits) | Legend, Marker, Line, Error bar properties |
 | Histogram | Legend, Histogram properties |
+| Box Plot | Legend, Box plot properties |
+| Violin Plot | Legend, Violin plot properties |
 | Stairs | Legend, Stairs properties |
 | 2D Histogram | Legend, 2D histogram properties |
 | Colour Surface (pcolor) | Legend, Colour scale (Z values), Colour surface properties |
 | Contour Lines | Legend, Colour scale (Z values), Contour properties |
 | Filled Contours | Legend, Colour scale (Z values), Contour properties |
+| Tricontour Lines | Legend, Colour scale (Z values), Contour properties |
+| Filled Tricontours | Legend, Colour scale (Z values), Contour properties |
+| Streamplot | Legend, Colour scale (speed), Streamplot properties |
 | 3D Surface | Legend, Colour scale (Z values), 3D surface properties |
 | 3D Wireframe | Legend, Colour scale (Z values), 3D wireframe properties |
+| 3D Scatter | Legend, Colour scale (Z values), 3D scatter properties |
 | Pie Chart | Legend, Pie properties |
 
 The dialog sections each have **their own check button as the title**: switched
@@ -3312,13 +3359,30 @@ switched on in `Curve properties` like any other.
   * `Opacity (0-1)`, `Edge width`, `Bar colour`, `Edge colour` and
     `Pattern` work exactly as they do for a bar chart (the edges start out
     white, which is what separates bars that touch).
+* **Box plot properties** and **Violin plot properties** (one section, for
+  the two styles):
+  * `Width` (1 fills the whole place of a column), `Fill colour`,
+    `Opacity (0-1)`, `Edge colour`, `Edge width` and `Pattern`.
+  * `Median line` with its colour and width, and `Mark the mean value`: a
+    white diamond in a box, a dotted line in a violin.
+  * Box plot: `Whiskers to` - the last value within 1.5 times the height of
+    the box (Tukey), the minimum and the maximum, the 5th and 95th or the
+    2nd and 98th percentile; `Cap width`, `Notches` (the confidence interval
+    of the median), and `Outliers` with their marker and size.
+  * Violin plot: `Smoothing` - 1 is matplotlib's own choice, less follows
+    the values more closely; `Mark the ends` - a line from the minimum to
+    the maximum; and a thick line from the lower to the upper quartile.
+  * The legend box is off to begin with, since the names stand on the X
+    axis.  In a diagram that also draws other styles the X axis keeps its
+    numbers, and the boxes stand at 1, 2, 3, ...
 * **Error Bar properties** (visible for Error Bars):
   * `Source`: determines how error bars are calculated:
     * `Next column (x, mean, std)` **(default)**: the column standing right
       after this one holds the length of the error bars - see
       `What the columns mean` above.  On a curve drawn as
       **(Median, +error, -error)** this one source means the **two**
-      columns after it: the error upwards and the error downwards.
+      columns after it: the error upwards and the error downwards - and as
+      **(Median, upper, lower limits)** the upper and the lower limit.
     * `Percentage`: symmetric error computed as a percentage of the Y value (e.g. ±5%).
     * `Fixed value`: constant symmetric error across all points (e.g. ±0.5).
     * `Standard deviation`: column standard deviation used as uniform error bounds.
@@ -3430,6 +3494,16 @@ switched on in `Curve properties` like any other.
   * `Shading`: `Flat` paints one cell of one colour around every point,
     `Smooth` blends the colours from point to point.
   * `Draw the edges of the cells`: a thin black line around every cell.
+* **Streamplot properties** (visible for Streamplots; the section above it is
+  called `Colour scale (speed)` there, and its first field names the U
+  column):
+  * `V values from`: the column with the Y part of the vectors - the one
+    after U to begin with.
+  * `Density`: how close the lines lie (1 to begin with, up to 6).
+  * `Line width`, `Arrows` (filled, open or none) and `Arrow size`.
+  * `Draw every line in one colour`, the `Line colour`; switched off (the
+    default), the lines take the colour of the speed.
+  * `Thicker lines where the flow is faster`.
 * **3D surface properties** (visible for 3D Surfaces; **3D wireframe
   properties** for a 3D Wireframe, with the same view and axes).  The
   surface is drawn on **axes of its own**, laid over the plot area; the
@@ -3442,6 +3516,10 @@ switched on in `Curve properties` like any other.
     `Line colour`, and `Draw every line in one colour` - switched off, every
     piece of a line takes the colour of its height from `Colour scale (Z
     values)`, and the colour bar can be switched on there.
+  * A **3D Scatter** (`3D scatter properties`) has the `Marker`, its `Size`,
+    `Edge width` and `Edge colour`, `Point colour` with `Draw every point in
+    one colour` - switched off (the default), every point takes the colour
+    of its height - and `Fade the points that are further away`.
   * `Elevation [deg]` and `Azimuth [deg]`: the two angles of the view -
     how high the eye stands over the X/Y plane (-90 to 90), and how far it
     has walked around the Z axis (-180 to 180).  30 and -60 to begin with.
@@ -3570,7 +3648,8 @@ switched on in `Curve properties` like any other.
     * the exported matplotlib program draws the surface, the view, the
       ranges and the labels - but not the places the labels were dragged
       to, which matplotlib works out again.
-* **Contour properties** (visible for Contour Lines and Filled Contours):
+* **Contour properties** (visible for Contour Lines, Filled Contours and the
+  two Tricontour styles, which can also `Draw the edges of the triangles`):
   * `Levels`: how many lines (or bands) are drawn, 10 to begin with.  They
     stand at round numbers, as the ticks of an axis do - or exactly evenly
     between `Lowest Z` and `Highest Z` when those are typed in.
@@ -3683,7 +3762,7 @@ perfectly possible.  The legend always mirrors what the curve looks like.
 One window with five tabs: **Title and fonts**, **X axis**, **Left Y
 axis**, **Right Y axis** and **Frame and origin**.  All of them are always
 there - the right hand page too, even while no curve is drawn against it.
-A surface in space (`3D Surface`, `3D Wireframe`) has three axes and no
+A diagram in space (`3D Surface`, `3D Wireframe`, `3D Scatter`) has three axes and no
 left or right side: its tabs are **X axis**, **Y axis** and **Z axis**,
 with no page for a right Y axis.
 
@@ -3953,7 +4032,7 @@ the commands of that diagram after a separator: `Axes properties...`,
     `0` here the X axis runs along zero, and positive and negative bars
     stand on its two sides.
 
-  A diagram in space (`3D Surface`, `3D Wireframe`) asks for three values,
+  A diagram in space (`3D Surface`, `3D Wireframe`, `3D Scatter`) asks for three values,
   X, Y and Z: the point all three axes run through.  matplotlib paints the
   axes in space before the surface, so a surface can hide a part of them.
 * The boxes start at `0` (at the low end on an axis of dates or a
@@ -4398,7 +4477,7 @@ made by hand.
 | `d.title(text, size, color)` | The title. |
 | `d.axis("x" / "y" / "y2", label, range=(low, high) or "auto", step, minor, scale, grid, tick_labels, tick_rotation, ...)` | An axis.  `tick_labels` writes texts at chosen ticks instead of the numbers: `(position, text)` pairs, or the texts alone for the positions 1, 2, 3 ... (a bar per row); `[]` gives the numbers back.  `tick_rotation` turns the numbers or the texts, in degrees (90 stands them upright). |
 | `d.curve(column, label, legend, color, width, linestyle, marker, markersize, style, axis, visible, bar, ...)` | A curve; `legend=False` takes its legend box away, `style` gives it a plot style of its own (symbols among lines), `axis="right"` puts it on the right Y axis.  `color` colours the bars of a bar chart or a histogram too; `bar={"width": 0.6, "alpha": 0.5, ...}` sets the bar settings (`width`, `color`, `alpha`, `edgecolor`, `edgewidth`, `hatch`). |
-| `d.surface(column, style, cmap, range, colorbar, bar_label, shading, levels, color, ...)` | The colour scale of a colour surface or contour plot; `color` draws contour lines in one colour. |
+| `d.surface(column, style, cmap, range, colorbar, bar_label, shading, levels, color, ...)` | The colour scale of a colour surface, contour plot, streamplot or 3D style; `color` draws contour lines, streamlines or 3D points in one colour. |
 | `d.legend(visible, position, size, step)` | The legend boxes, stacked from a corner (`"upper right"`, ...) or `"outside right"` of the plot area. |
 | `d.page(width, height, dpi)` | The page in cm. |
 | `d.state` | Everything else of the diagram, as it is written into the `.aplt` file. |

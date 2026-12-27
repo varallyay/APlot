@@ -56,8 +56,10 @@ Plot window
 -----------
 * the plot styles, each with its own settings: line + symbol, line,
   scatter, bar chart, stacked bar chart, grouped bar chart, two kinds
-  of error bar, histogram, stairs, 2D histogram, colour surface
-  (pcolor), contour lines, filled contours, pie
+  of error bar with lengths and one with limits, histogram, box plot,
+  violin plot, stairs, 2D histogram, colour surface (pcolor), contour
+  lines, filled contours, the same two over triangles, streamplot, 3D
+  surface, 3D wireframe, 3D scatter, pie
 * drawings and text boxes can be turned to any angle: drag the round
   control point above them (Shift: 15 degree steps) or type the angle in
   their property window
@@ -134,7 +136,7 @@ BatchExportDialog        File > Batch export from template...
 
 Version
 -------
-1.15.0 (2026-12-25) - see `APP_VERSION` below and VERSION_HISTORY.md (the
+1.16.0 (2026-12-27) - see `APP_VERSION` below and VERSION_HISTORY.md (the
 same text as VERSION_HISTORY in this file).  Numbers follow Semantic Versioning: MAJOR.MINOR.PATCH.
 
 Developer
@@ -286,7 +288,7 @@ from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.backends.backend_pdf import PdfPages
 from matplotlib.backend_bases import MouseEvent
 from matplotlib.cm import ScalarMappable
-from matplotlib.collections import QuadMesh
+from matplotlib.collections import LineCollection, QuadMesh
 from matplotlib.colors import (LightSource, LogNorm, Normalize, to_hex,
                                to_rgba)
 from matplotlib.figure import Figure
@@ -307,7 +309,7 @@ from matplotlib.ticker import (AutoLocator, AutoMinorLocator, FixedFormatter,
                                MaxNLocator, MultipleLocator, NullFormatter,
                                NullLocator, ScalarFormatter)
 from matplotlib.path import Path as MPLPath
-from matplotlib.tri import Triangulation
+from matplotlib.tri import LinearTriInterpolator, Triangulation
 from matplotlib import transforms as mtransforms
 from matplotlib.spines import Spine
 from matplotlib.transforms import (Affine2D, Affine2DBase, Bbox,
@@ -367,8 +369,8 @@ APP_WM_CLASS = "Aplot"
 # Each release also gets a line in VERSION_HISTORY (and VERSION_HISTORY.md), the
 # date below, the same number in the description at the top of this file -
 # and, with git, a tag: `git tag -a v1.0.0 -m "APlot 1.0.0"`.
-APP_VERSION = "1.15.0"
-APP_VERSION_DATE = "2026-12-25"
+APP_VERSION = "1.16.0"
+APP_VERSION_DATE = "2026-12-27"
 __version__ = APP_VERSION
 # The Quick Look extensions of a Mac (the APlotQuickLook folder) have their
 # own number: it is raised only when that folder changes, so an update of
@@ -436,7 +438,13 @@ PLOT_STYLES = [
      "Points with error bars of one length: x, median, SD, median, SD, ..."),
     ("Error Bar (Median, +error, -error)", "errorbar_pm",
      "Error bars of two lengths: x, median, +error, -error, median, ..."),
+    ("Error Bar (Median, upper, lower limits)", "errorbar_limits",
+     "Error bars between two values: x, median, maximum, minimum, ..."),
     ("Histogram", "histogram", "Counts the values of a column into bins"),
+    ("Box Plot", "boxplot",
+     "Median, quartiles, whiskers and outliers of a column (ax.boxplot)"),
+    ("Violin Plot", "violinplot",
+     "The distribution of a column as a smooth outline (ax.violinplot)"),
     ("Stairs", "stairs", "A stepped outline of the values (ax.stairs)"),
     ("2D Histogram", "hist2d", "Counts the X/Y pairs in a grid (ax.hist2d)"),
     ("Colour Surface (pcolor)", "pcolor",
@@ -445,10 +453,19 @@ PLOT_STYLES = [
      "x, y, z: the lines of equal Z (ax.contour)"),
     ("Filled Contours", "contourf",
      "x, y, z: the bands between the lines of equal Z (ax.contourf)"),
+    ("Tricontour Lines", "tricontour",
+     "x, y, z: lines of equal Z over the triangles that join the points "
+     "(ax.tricontour)"),
+    ("Filled Tricontours", "tricontourf",
+     "x, y, z: the bands between those lines (ax.tricontourf)"),
+    ("Streamplot", "streamplot",
+     "x, y, u, v: the streamlines of a vector field (ax.streamplot)"),
     ("3D Surface", "surface3d",
      "x, y, z: the Z values as a surface in space (ax.plot_surface)"),
     ("3D Wireframe", "wireframe3d",
      "x, y, z: the Z values as a net of lines in space (ax.plot_wireframe)"),
+    ("3D Scatter", "scatter3d",
+     "x, y, z: the points themselves as markers in space (ax.scatter)"),
     ("Pie Chart", "pie", "The values of one column as slices (ax.pie)"),
 ]
 
@@ -465,6 +482,12 @@ _XYZ_RULE = ("One row per point: z is the value at the point (x, y).  "
              "Points on a grid (every y for every x) are drawn as a grid; "
              "scattered points are joined into triangles.  Further y, z "
              "pairs of columns are further surfaces.")
+_TRI_RULE = ("One row per point: z is the value at the point (x, y).  The "
+             "points may lie anywhere: they are always joined into "
+             "triangles, a grid of points too.  Further y, z pairs of "
+             "columns are further surfaces.")
+_SAMPLE_EXAMPLE = (("control", "drug A", "drug B"), ("4.8", "5.6", "6.9"),
+                   ("5.2", "6.1", "7.4"), ("4.9", "5.8", "6.6"))
 PLOT_STYLE_DATA = {
     "line_symbol": ("x | y1 | y2 | y3 | ...", _XY_RULE, _XY_EXAMPLE),
     "line": ("x | y1 | y2 | y3 | ...", _XY_RULE, _XY_EXAMPLE),
@@ -493,12 +516,29 @@ PLOT_STYLE_DATA = {
                     (("x", "value1", "+err1", "-err1"),
                      ("1", "4.2", "0.3", "0.5"), ("2", "5.0", "0.4", "0.2"),
                      ("3", "5.9", "0.2", "0.6"))),
+    "errorbar_limits": ("x | median1 | max1 | min1 | median2 | ...",
+                        "Read in threes: every median is followed by the "
+                        "upper and the lower limit of its bar - the values "
+                        "where the bar ends, not its lengths.",
+                        (("x", "median1", "max1", "min1"),
+                         ("1", "4.2", "4.9", "3.6"),
+                         ("2", "5.0", "5.4", "4.1"),
+                         ("3", "5.9", "6.8", "5.5"))),
     "histogram": ("sample1 | sample2 | ...",
                   "Every column is a sample of raw values, the first one "
                   "too: the diagram counts them into bins (20 to begin "
                   "with).  One column is enough; no X column is needed.",
                   (("sample1", "sample2"), ("4.8", "5.1"), ("5.2", "4.9"),
                    ("4.9", "5.3"))),
+    "boxplot": ("sample1 | sample2 | ...",
+                "Every column is a sample of raw values, the first one too: "
+                "one box per column, side by side, with the name of the "
+                "column under it.  No X column is needed.", _SAMPLE_EXAMPLE),
+    "violinplot": ("sample1 | sample2 | ...",
+                   "Every column is a sample of raw values, the first one "
+                   "too: one violin per column, side by side, with the name "
+                   "of the column under it.  No X column is needed.",
+                   _SAMPLE_EXAMPLE),
     "stairs": ("x | y1 | y2 | ...",
                "One staircase for every Y column, against the first column "
                "(x): one flat step per row.", _XY_EXAMPLE),
@@ -510,8 +550,22 @@ PLOT_STYLE_DATA = {
     "pcolor": ("x | y | z | y2 | z2 | ...", _XYZ_RULE, _XYZ_EXAMPLE),
     "contour": ("x | y | z | y2 | z2 | ...", _XYZ_RULE, _XYZ_EXAMPLE),
     "contourf": ("x | y | z | y2 | z2 | ...", _XYZ_RULE, _XYZ_EXAMPLE),
+    "tricontour": ("x | y | z | y2 | z2 | ...", _TRI_RULE, _XYZ_EXAMPLE),
+    "tricontourf": ("x | y | z | y2 | z2 | ...", _TRI_RULE, _XYZ_EXAMPLE),
+    "streamplot": ("x | y | u | v | y2 | u2 | v2 | ...",
+                   "One row per point: u and v are the X and the Y part of "
+                   "the vector at the point (x, y).  Points on a grid are "
+                   "taken as they are; scattered points are interpolated "
+                   "onto a grid.",
+                   (("x", "y", "u", "v"), ("0", "0", "1.0", "0.0"),
+                    ("0", "1", "0.8", "0.3"), ("1", "0", "0.9", "-0.2"),
+                    ("1", "1", "0.7", "0.4"))),
     "surface3d": ("x | y | z | y2 | z2 | ...", _XYZ_RULE, _XYZ_EXAMPLE),
     "wireframe3d": ("x | y | z | y2 | z2 | ...", _XYZ_RULE, _XYZ_EXAMPLE),
+    "scatter3d": ("x | y | z | y2 | z2 | ...",
+                  "One row per point in space, in any order: x, y and z are "
+                  "its three coordinates.  Further y, z pairs of columns are "
+                  "further clouds of points.", _XYZ_EXAMPLE),
     "pie": ("names | values",
             "One row per slice: the first column names the slices, the "
             "second holds their sizes.  Only one column can be a pie.",
@@ -519,26 +573,41 @@ PLOT_STYLE_DATA = {
              ("Hydro", "15"))),
 }
 
-# the two error bar styles: one column of error beside the values, or two
-# (upwards and downwards).  Everything that is true of an error bar diagram
-# is true of both of them.
-ERROR_STYLES = ("errorbar", "errorbar_pm")
+# the three error bar styles: one column of error beside the values, or two -
+# the lengths upwards and downwards, or the values where the bar ends.
+# Everything that is true of an error bar diagram is true of all of them.
+ERROR_STYLES = ("errorbar", "errorbar_pm", "errorbar_limits")
 
-# the three styles that draw a third column, Z, over the X/Y plane: a
-# coloured surface, the lines of equal Z and the bands between them.  Their
-# columns are read in pairs - x, y, z, y, z, ... - and everything that is
-# true of one of them (the Z column, the colour scale, the colour bar) is
-# true of all three, so they share one group of settings.
-SURFACE_STYLES = ("pcolor", "contour", "contourf", "surface3d",
-                  "wireframe3d")
-# ... the two of them that are drawn in space, on axes of their own that
-# can be turned with the pointer - a painted surface and a net of lines
-# (everything about the box, the view and the axes is the same for both) -
-# and the three that lie flat on the X/Y plane
+# the styles that count raw values by themselves and read no X column ...
+SAMPLE_STYLES = ("histogram", "boxplot", "violinplot")
+# ... and the two of them that stand side by side at the places 1, 2, 3 ...
+DISTRIBUTION_STYLES = ("boxplot", "violinplot")
+
+# the styles that draw a third column, Z, over the X/Y plane: a coloured
+# surface, the lines of equal Z and the bands between them.  Their columns
+# are read in pairs - x, y, z, y, z, ... - and everything that is true of
+# one of them (the Z column, the colour scale, the colour bar) is true of
+# all, so they share one group of settings.  A streamplot belongs to them
+# as well: it reads two columns, U and V, and its "Z" is the speed.
+SURFACE_STYLES = ("pcolor", "contour", "contourf", "tricontour",
+                  "tricontourf", "streamplot", "surface3d", "wireframe3d",
+                  "scatter3d")
+# ... the ones that are drawn in space, on axes of their own that can be
+# turned with the pointer - a painted surface, a net of lines and a cloud
+# of points (everything about the box, the view and the axes is the same
+# for all) - and the ones that lie flat on the X/Y plane
 SURFACE3D = "surface3d"
 WIREFRAME3D = "wireframe3d"
-SPACE_STYLES = (SURFACE3D, WIREFRAME3D)
-FLAT_SURFACE_STYLES = ("pcolor", "contour", "contourf")
+SCATTER3D = "scatter3d"
+SPACE_STYLES = (SURFACE3D, WIREFRAME3D, SCATTER3D)
+STREAMPLOT = "streamplot"
+FLAT_SURFACE_STYLES = ("pcolor", "contour", "contourf", "tricontour",
+                       "tricontourf", STREAMPLOT)
+# contours: the lines alone, or the bands between them; the `tri` ones join
+# the points into triangles even where they stand on a grid
+CONTOUR_LINE_STYLES = ("contour", "tricontour")
+FILLED_CONTOUR_STYLES = ("contourf", "tricontourf")
+TRIANGLE_STYLES = ("tricontour", "tricontourf")
 # a flat surface fills its plot area to the very edge, so a diagram that
 # opens with one gets a closed frame with the ticks pointing outwards
 FLAT_SURFACE_FRAME = "box_out"
@@ -569,6 +638,8 @@ VIEW3D_TURN = 180.0         # degrees for a drag across the whole plot area
 VIEW3D_AXIS_REACH = 7.0     # pixels around the line of an axis in space
 # the styles whose curves take the column after them for themselves
 PAIRED_STYLES = ERROR_STYLES + SURFACE_STYLES
+# ... and the ones of them that take the column after that one as well
+TRIPLE_STYLES = ("errorbar_pm", "errorbar_limits", STREAMPLOT)
 
 ERROR_SOURCES = [
     ("Next column (x, mean, std)", "pair"),
@@ -635,6 +706,19 @@ SURFACE_SHADINGS = [("Flat (one colour per point)", "flat"),
 SURFACE_NEXT_COLUMN = "(the next column)"    # where the Z values come from
 SURFACE_LEVELS = 10        # the levels of a contour plot
 MAX_SURFACE_LEVELS = 200
+# how far the whiskers of a box plot reach, and what matplotlib calls it
+WHISKERS = [("1.5 x the box (Tukey)", "tukey"),
+            ("Minimum and maximum", "range"),
+            ("5th and 95th percentile", "p5"),
+            ("2nd and 98th percentile", "p2")]
+WHISKER_REACH = {"tukey": 1.5, "range": (0.0, 100.0), "p5": (5.0, 95.0),
+                 "p2": (2.0, 98.0)}
+VIOLIN_POINTS = 200        # the points the outline of a violin is drawn with
+STREAM_ARROWS = [("Filled triangle", "-|>"), ("Open", "->"),
+                 ("No arrows", "-")]
+STREAM_NEXT_COLUMN = "(the column after U)"  # where the V values come from
+MAX_STREAM_DENSITY = 6.0
+MAX_STREAM_GRID = 400      # an uneven grid is laid out again up to this fine
 SURFACE_GRID_DIGITS = 9    # two X (or Y) values this close are one grid line
 HIST2D_BINS = 20           # the grid of a 2D histogram, per axis
 MAX_HIST2D_BINS = 500
@@ -878,7 +962,8 @@ Z_DEFAULT = {"shape": 5.0, "arrow": 5.0, "note": 6.0, "series": 2.0,
 # the styles whose curve is a whole group of drawn things (every bar, every
 # slice), which the exported program has to move together
 STACK_CONTAINERS = ("bar", "stacked_bar", "grouped_bar", "errorbar",
-                    "errorbar_pm", "stairs", "pie", "histogram")
+                    "errorbar_pm", "errorbar_limits", "stairs", "pie",
+                    "histogram", "boxplot", "violinplot")
 # the styles drawn as bars of a given width by `refresh_bar`, with the same
 # settings: a plain bar chart, the stacked bar chart, whose bars stand on
 # the bars of the stacked columns before it (on the same Y axis), and the
@@ -6924,6 +7009,48 @@ def _paint_errorbar_pm(draw, box):
           ICON_BLUE, 0.10)
 
 
+def _paint_errorbar_limits(draw, box):
+    """A point between two bold ends: the maximum and the minimum."""
+    for x, y, top, foot in ((0.24, 0.52, 0.22, 0.84), (0.50, 0.46, 0.12, 0.66),
+                            (0.76, 0.60, 0.34, 0.88)):
+        _path(draw, box, [(x, top), (x, foot)], ICON_INK, 0.04)
+        for end in (top, foot):
+            _path(draw, box, [(x - 0.10, end), (x + 0.10, end)],
+                  ICON_STROKE, 0.075)
+    _dots(draw, box, [(0.24, 0.52), (0.50, 0.46), (0.76, 0.60)],
+          ICON_SAND, 0.09)
+
+
+def _paint_boxplot(draw, box):
+    """Two boxes with their whiskers and medians."""
+    for x, top, high, middle, low, foot, color in (
+            (0.30, 0.14, 0.34, 0.50, 0.64, 0.86, ICON_BLUE),
+            (0.70, 0.10, 0.22, 0.34, 0.54, 0.74, ICON_SAND)):
+        _path(draw, box, [(x, top), (x, foot)], ICON_INK, 0.04)
+        for end in (top, foot):
+            _path(draw, box, [(x - 0.09, end), (x + 0.09, end)],
+                  ICON_INK, 0.045)
+        _bar(draw, box, x - 0.15, high, x + 0.15, low, color, ICON_INK, 0.028)
+        _path(draw, box, [(x - 0.15, middle), (x + 0.15, middle)],
+              ICON_STROKE, 0.06)
+
+
+def _paint_violinplot(draw, box):
+    """Two violins: wide where the values crowd together."""
+    for x, centre, reach, color in ((0.29, 0.56, 0.36, ICON_BLUE),
+                                    (0.71, 0.44, 0.34, ICON_SAGE)):
+        ys = [centre + reach * (step / 12.0 - 1.0) for step in range(25)]
+        half = [0.02 + 0.16 * math.exp(-((y - centre) / (0.45 * reach)) ** 2)
+                for y in ys]
+        outline = ([((x - w) * box, y * box) for w, y in zip(half, ys)]
+                   + [((x + w) * box, y * box)
+                      for w, y in reversed(list(zip(half, ys)))])
+        draw.polygon(outline, fill=color, outline=ICON_INK,
+                     width=max(1, int(round(0.028 * box))))
+        _path(draw, box, [(x - 0.10, centre), (x + 0.10, centre)],
+              ICON_STROKE, 0.05)
+
+
 def _paint_stairs(draw, box):
     _path(draw, box, [(0.10, 0.78), (0.34, 0.78), (0.34, 0.48),
                       (0.58, 0.48), (0.58, 0.64), (0.84, 0.64),
@@ -6979,6 +7106,58 @@ def _paint_contour(draw, box):
 
 def _paint_contourf(draw, box):
     _rings(draw, box, True)
+
+
+# the points a tricontour icon is laid over, and the triangles between them
+_TRI_POINTS = ((0.10, 0.84), (0.50, 0.90), (0.90, 0.80), (0.16, 0.40),
+               (0.54, 0.50), (0.88, 0.34), (0.36, 0.10), (0.72, 0.10))
+_TRIANGLES = ((0, 1, 4), (0, 4, 3), (1, 2, 4), (2, 5, 4), (3, 4, 6),
+              (4, 7, 6), (4, 5, 7))
+
+
+def _paint_triangles(draw, box, filled):
+    shades = (ICON_MUTED, ICON_BLUE, ICON_LILAC, ICON_SAGE, ICON_SAND,
+              ICON_ROSE, ICON_SAND)
+    for color, corners in zip(shades, _TRIANGLES):
+        draw.polygon([(_TRI_POINTS[one][0] * box, _TRI_POINTS[one][1] * box)
+                      for one in corners],
+                     fill=color if filled else None,
+                     outline=ICON_INK if filled else ICON_MUTED,
+                     width=max(1, int(round(0.025 * box))))
+
+
+def _paint_tricontour(draw, box):
+    """The net of triangles with two lines of equal height across it."""
+    _paint_triangles(draw, box, False)
+    _path(draw, box, [(0.13, 0.62), (0.32, 0.45), (0.45, 0.30),
+                      (0.63, 0.30), (0.80, 0.22)], ICON_STROKE, 0.06)
+    _path(draw, box, [(0.30, 0.87), (0.52, 0.70), (0.72, 0.65),
+                      (0.89, 0.57)], ICON_STROKE, 0.06)
+
+
+def _paint_tricontourf(draw, box):
+    _paint_triangles(draw, box, True)
+
+
+def _paint_streamplot(draw, box):
+    """Three lines of a flow, each with its arrow."""
+    for y, color in ((0.26, ICON_BLUE), (0.52, ICON_STROKE),
+                     (0.78, ICON_SAGE)):
+        _path(draw, box, [(0.08 + 0.07 * step,
+                           y - 0.09 * math.sin(step * 0.52))
+                          for step in range(13)], color, 0.06)
+        draw.polygon([(0.44 * box, (y - 0.13) * box),
+                      (0.44 * box, (y + 0.13) * box),
+                      (0.66 * box, y * box)], fill=color)
+
+
+def _paint_scatter3d(draw, box):
+    """Points between the three axes of a box in space."""
+    for end in ((0.40, 0.08), (0.08, 0.90), (0.94, 0.76)):
+        _path(draw, box, [(0.40, 0.62), end], ICON_INK, 0.045)
+    for x, y, color in ((0.24, 0.42, ICON_BLUE), (0.56, 0.26, ICON_SAND),
+                        (0.80, 0.42, ICON_SAGE), (0.52, 0.80, ICON_BLUE)):
+        _dots(draw, box, [(x, y)], color, 0.09, ICON_STROKE)
 
 
 def _paint_surface3d(draw, box):
@@ -7038,14 +7217,21 @@ PLOT_ICON_PAINTERS = {
     "grouped_bar": _paint_grouped_bar,
     "errorbar": _paint_errorbar,
     "errorbar_pm": _paint_errorbar_pm,
+    "errorbar_limits": _paint_errorbar_limits,
+    "boxplot": _paint_boxplot,
+    "violinplot": _paint_violinplot,
     "histogram": _paint_histogram,
     "stairs": _paint_stairs,
     "hist2d": _paint_hist2d,
     "pcolor": _paint_pcolor,
     "contour": _paint_contour,
     "contourf": _paint_contourf,
+    "tricontour": _paint_tricontour,
+    "tricontourf": _paint_tricontourf,
+    "streamplot": _paint_streamplot,
     "surface3d": _paint_surface3d,
     "wireframe3d": _paint_wireframe3d,
+    "scatter3d": _paint_scatter3d,
     "pie": _paint_pie,
 }
 
@@ -7767,8 +7953,14 @@ class IconListPopup:
     def place(self, where):
         window = self.window
         window.update_idletasks()
-        width, height = window.winfo_reqwidth(), window.winfo_reqheight()
         left, top, right, bottom = usable_screen(self.master)
+        if window.winfo_reqheight() > bottom - top:
+            # a low screen: the lines stand closer, so that all of them show
+            for row, icon, _text in self.rows:
+                row.configure(pady=0)
+                icon.pack_configure(pady=0)    # Tk measures the line again
+            window.update_idletasks()
+        width, height = window.winfo_reqwidth(), window.winfo_reqheight()
         if where is None:
             x, y = left, top
         else:
@@ -11041,6 +11233,7 @@ class SeriesStyleDialog(DiagramMirror, PairedFields, ToolDialog):
                  hist2d_cfg=None, on_hist2d_cfg=None,
                  pie_cfg=None, on_pie_cfg=None,
                  surface_cfg=None, on_surface_cfg=None,
+                 sample_cfg=None, on_sample_cfg=None,
                  view3d=None, on_view3d=None,
                  available_columns=None, on_curve=None, record=None):
         super().__init__(master, "Curve properties", on_close=on_close)
@@ -11069,6 +11262,8 @@ class SeriesStyleDialog(DiagramMirror, PairedFields, ToolDialog):
         self.on_pie_cfg = on_pie_cfg
         self.surface_cfg = dict(surface_cfg or {})
         self.on_surface_cfg = on_surface_cfg
+        self.sample_cfg = dict(sample_cfg or {})
+        self.on_sample_cfg = on_sample_cfg
         self.view3d = dict(view3d or VIEW3D_DEFAULT)
         self.on_view3d = on_view3d
         self.error_cfg = dict(error_cfg or {})
@@ -11127,6 +11322,8 @@ class SeriesStyleDialog(DiagramMirror, PairedFields, ToolDialog):
         self._build_pcolor_box()
         self._build_contour_box()
         self._build_surface3d_box()
+        self._build_stream_box()
+        self._build_sample_box(line_color)
         self._build_pie_box(line_color)
         self._build_fill_box(line_color)
         self._align_columns((self.legend_box, self.line_box,
@@ -11134,7 +11331,8 @@ class SeriesStyleDialog(DiagramMirror, PairedFields, ToolDialog):
                              self.error_box, self.stairs_box,
                              self.hist2d_box, self.surface_box,
                              self.pcolor_box, self.contour_box,
-                             self.surface3d_box,
+                             self.surface3d_box, self.stream_box,
+                             self.sample_box,
                              self.pie_box, self.fill_box))
         self._update_section_visibility()
         self._build_buttons()
@@ -11220,6 +11418,15 @@ class SeriesStyleDialog(DiagramMirror, PairedFields, ToolDialog):
         numbers(bars, {"edgewidth": ("bar_edge_width", self.bar_edge_width_var)})
         stairs = (getattr(plot, "stairs_cfg", None) or {}).get(column)
         numbers(stairs, {"width": ("stairs_width", self.stairs_width_var)})
+        sample = (getattr(plot, "sample_cfg", None) or {}).get(column)
+        numbers(sample, {"edgewidth": ("sample_edge_width",
+                                       self.sm_edge_width_var),
+                         "median_width": ("sample_median_width",
+                                          self.sm_median_width_var),
+                         "outlier_size": ("sample_outlier_size",
+                                          self.sm_outlier_size_var)})
+        colour(sample, "color", "sample_color", self.sm_color)
+        colour(sample, "edgecolor", "sample_edge_color", self.sm_edge_color)
         pie = (getattr(plot, "pie_cfg", None) or {}).get(column)
         numbers(pie, {"edgewidth": ("pie_edge_width", self.pie_edge_width_var),
                       "name_size": ("pie_name_size", self.pie_name_size_var),
@@ -11803,6 +12010,19 @@ class SeriesStyleDialog(DiagramMirror, PairedFields, ToolDialog):
                                    variable=self.sf_swap_var,
                                    command=self._apply), 9, pady=(4, 0))
 
+    def _name_surface_fields(self, stream):
+        """The colours of a streamplot stand for the speed, not for Z."""
+        box = self.surface_box
+        box.configure(text="Colour scale (speed)" if stream
+                      else "Colour scale (Z values)")
+        for row, column, text in (
+                (0, 0, "U values from:" if stream else "Z values from:"),
+                (3, 0, "Lowest speed:" if stream else "Lowest Z:"),
+                (3, 2, "Highest speed:" if stream else "Highest Z:")):
+            for widget in box.grid_slaves(row=row, column=column):
+                if isinstance(widget, ttk.Label):
+                    widget.configure(text=text)
+
     def _build_pcolor_box(self):
         """Colour surface: how the cells are painted."""
         box = ttk.LabelFrame(self.body, text="Colour surface properties",
@@ -11891,11 +12111,13 @@ class SeriesStyleDialog(DiagramMirror, PairedFields, ToolDialog):
         for variable in [self.v3_elev_var, self.v3_azim_var] + self.v3_box_vars:
             variable.trace_add("write", self._apply)
         self._build_wire3d_rows(box)
+        self._build_point3d_rows(box)
 
-    # the lines of the 3D section that only a painted surface has, and the
-    # ones that only a net of lines has
+    # the lines of the 3D section that only a painted surface has, the ones
+    # that only a net of lines has, and those of a cloud of points
     PAINT3D_ROWS = (5, 6, 7)
     WIRE3D_ROWS = (8, 9, 10)
+    POINT3D_ROWS = (11, 12, 13, 14, 15)
 
     def _build_wire3d_rows(self, box):
         """A net of lines in space: how many lines, and how they look."""
@@ -11937,14 +12159,62 @@ class SeriesStyleDialog(DiagramMirror, PairedFields, ToolDialog):
         for variable in (self.sf_wires_var, self.sf_wire_width_var):
             variable.trace_add("write", self._apply)
 
-    def _show_space_fields(self, wire):
-        """A painted surface and a net of lines share the view and the
-        axes of the 3D section; each has lines of its own below them."""
+    def _build_point3d_rows(self, box):
+        """A cloud of points in space: the marker, its size and colours."""
+        cfg = self.surface_cfg
+        look = PlotWindow.point3d_look(cfg, self.line.get_color())
+        self.sf_pt_marker_var = tk.StringVar(
+            value=name_of(MARKERS, look["marker"], "Circle"))
+        self.sf_pt_size_var = tk.StringVar(
+            value=field_number(look["size"], "6"))
+        self.sf_pt_edge_width_var = tk.StringVar(
+            value=field_number(look["edge_width"], "0.5"))
+        self.sf_pt_onecolor_var = tk.BooleanVar(value=look["onecolor"])
+        self.sf_pt_fade_var = tk.BooleanVar(value=look["fade"])
+        self.sf_pt_color = ColorSwatch(box, look["color"],
+                                       command=lambda _c: self._apply())
+        self.sf_pt_edge_color = ColorSwatch(box, look["edge_color"],
+                                            command=lambda _c: self._apply())
+        combo = ttk.Combobox(box, textvariable=self.sf_pt_marker_var,
+                             state="readonly", width=SPIN_WIDTH + 6,
+                             values=drawn_names(MARKERS))
+        combo.bind("<<ComboboxSelected>>", self._apply)
+        self._pair(box, 11, "Marker:", combo,
+                   "Size:",
+                   ttk.Spinbox(box, from_=1, to=40, increment=1,
+                               width=SPIN_WIDTH,
+                               textvariable=self.sf_pt_size_var,
+                               command=self._apply))
+        self._pair(box, 12,
+                   "Edge width:",
+                   ttk.Spinbox(box, from_=0, to=10, increment=0.5,
+                               width=SPIN_WIDTH,
+                               textvariable=self.sf_pt_edge_width_var,
+                               command=self._apply),
+                   "Edge colour:", self.sf_pt_edge_color)
+        self.field(box, 13, "Point colour:", self.sf_pt_color)
+        self._wide(ttk.Checkbutton(
+            box, text="Draw every point in one colour (off: the colour "
+                      "scale, by height)",
+            variable=self.sf_pt_onecolor_var, command=self._apply),
+            14, pady=(4, 0))
+        self._wide(ttk.Checkbutton(
+            box, text="Fade the points that are further away",
+            variable=self.sf_pt_fade_var, command=self._apply),
+            15, pady=(2, 0))
+        for variable in (self.sf_pt_size_var, self.sf_pt_edge_width_var):
+            variable.trace_add("write", self._apply)
+
+    def _show_space_fields(self, style):
+        """The styles in space share the view and the axes of the 3D
+        section; each has lines of its own below them."""
         box = self.surface3d_box
-        box.configure(text="3D wireframe properties" if wire
-                      else "3D surface properties")
-        for rows, shown in ((self.PAINT3D_ROWS, not wire),
-                            (self.WIRE3D_ROWS, wire)):
+        box.configure(text={WIREFRAME3D: "3D wireframe properties",
+                            SCATTER3D: "3D scatter properties"}.get(
+                                style, "3D surface properties"))
+        for rows, shown in ((self.PAINT3D_ROWS, style == SURFACE3D),
+                            (self.WIRE3D_ROWS, style == WIREFRAME3D),
+                            (self.POINT3D_ROWS, style == SCATTER3D)):
             for row in rows:
                 for widget in box.grid_slaves(row=row):
                     if shown:
@@ -12015,9 +12285,187 @@ class SeriesStyleDialog(DiagramMirror, PairedFields, ToolDialog):
                                textvariable=self.sf_label_size_var,
                                command=self._apply))
         self.sf_label_size_var.trace_add("write", self._apply)
+        self.sf_triangles_check = ttk.Checkbutton(
+            box, text="Draw the edges of the triangles",
+            variable=self.sf_edges_var, command=self._apply)
+        self._wide(self.sf_triangles_check, 4, pady=(4, 0))
 
-    def _show_contour_fields(self, filled):
+    def _build_stream_box(self):
+        """Streamplot: the second part of the vectors, the lines, the arrows."""
+        box = ttk.LabelFrame(self.body, text="Streamplot properties",
+                             padding=8)
+        self.stream_box = box
+        cfg = self.surface_cfg
+        look = PlotWindow.stream_look(cfg, self.line.get_color())
+        columns = [str(one) for one in self.available_columns
+                   if str(one) != str(self.column)]
+        chosen = str(cfg.get("vcol") or "")
+        self.sf_vcol_var = tk.StringVar(
+            value=chosen if chosen in columns else STREAM_NEXT_COLUMN)
+        self.sf_st_density_var = tk.StringVar(
+            value=field_number(look["density"], "1"))
+        self.sf_st_width_var = tk.StringVar(
+            value=field_number(look["width"], "1.2"))
+        self.sf_st_arrow_size_var = tk.StringVar(
+            value=field_number(look["arrow_size"], "1"))
+        self.sf_st_arrow_var = tk.StringVar(
+            value=name_of(STREAM_ARROWS, look["arrow"],
+                          names(STREAM_ARROWS)[0]))
+        self.sf_st_onecolor_var = tk.BooleanVar(value=look["onecolor"])
+        self.sf_st_vary_var = tk.BooleanVar(value=look["vary"])
+        self.sf_st_color = ColorSwatch(box, look["color"],
+                                       command=lambda _c: self._apply())
+        combo = ttk.Combobox(box, textvariable=self.sf_vcol_var,
+                             state="readonly", width=22,
+                             values=[STREAM_NEXT_COLUMN] + columns)
+        self.field(box, 0, "V values from:", combo)
+        combo.bind("<<ComboboxSelected>>", self._apply)
+        self._pair(box, 1,
+                   "Density:",
+                   ttk.Spinbox(box, from_=0.2, to=MAX_STREAM_DENSITY,
+                               increment=0.2, width=SPIN_WIDTH,
+                               textvariable=self.sf_st_density_var,
+                               command=self._apply),
+                   "Line width:",
+                   ttk.Spinbox(box, from_=0.1, to=10, increment=0.1,
+                               width=SPIN_WIDTH,
+                               textvariable=self.sf_st_width_var,
+                               command=self._apply))
+        combo = ttk.Combobox(box, textvariable=self.sf_st_arrow_var,
+                             state="readonly", width=SPIN_WIDTH + 8,
+                             values=names(STREAM_ARROWS))
+        combo.bind("<<ComboboxSelected>>", self._apply)
+        self._pair(box, 2, "Arrows:", combo,
+                   "Arrow size:",
+                   ttk.Spinbox(box, from_=0.2, to=5, increment=0.2,
+                               width=SPIN_WIDTH,
+                               textvariable=self.sf_st_arrow_size_var,
+                               command=self._apply))
+        self.field(box, 3, "Line colour:", self.sf_st_color)
+        self._wide(ttk.Checkbutton(
+            box, text="Draw every line in one colour (off: the colour "
+                      "scale, by speed)",
+            variable=self.sf_st_onecolor_var, command=self._apply),
+            4, pady=(4, 0))
+        self._wide(ttk.Checkbutton(
+            box, text="Thicker lines where the flow is faster",
+            variable=self.sf_st_vary_var, command=self._apply),
+            5, pady=(2, 0))
+        # drawn when the typing pauses: a dense field is not quick
+        for variable in (self.sf_st_density_var, self.sf_st_width_var,
+                         self.sf_st_arrow_size_var):
+            variable.trace_add("write", self._label_written)
+
+    # the lines of the section that only a box plot, only a violin plot has
+    BOXPLOT_ROWS = (5, 6, 7, 8)
+    VIOLIN_ROWS = (9, 10)
+
+    def _build_sample_box(self, line_color):
+        """Box plot and violin plot: they share the colours, the width and
+        the marks of the median and the mean."""
+        box = ttk.LabelFrame(self.body, text="Box plot properties", padding=8)
+        self.sample_box = box
+        cfg = {**PlotWindow.default_sample_cfg(self.line), **self.sample_cfg}
+        text = lambda key: tk.StringVar(value=field_number(cfg[key], None)
+                                        or str(cfg[key]))
+        switch = lambda key: tk.BooleanVar(value=bool(cfg[key]))
+        swatch = lambda key: ColorSwatch(
+            box, safe_hex(cfg[key], line_color),
+            command=lambda _c: self._apply())
+        self.sm_width_var = text("width")
+        self.sm_alpha_var = text("alpha")
+        self.sm_edge_width_var = text("edgewidth")
+        self.sm_median_width_var = text("median_width")
+        self.sm_cap_var = text("cap")
+        self.sm_outlier_size_var = text("outlier_size")
+        self.sm_smooth_var = text("smooth")
+        self.sm_median_var = switch("median")
+        self.sm_mean_var = switch("mean")
+        self.sm_notch_var = switch("notch")
+        self.sm_outliers_var = switch("outliers")
+        self.sm_extrema_var = switch("extrema")
+        self.sm_quartiles_var = switch("quartiles")
+        self.sm_color = swatch("color")
+        self.sm_edge_color = swatch("edgecolor")
+        self.sm_median_color = swatch("median_color")
+        self.sm_hatch_var = tk.StringVar(
+            value=name_of(HATCH_PATTERNS, cfg["hatch"],
+                          names(HATCH_PATTERNS)[0]))
+        self.sm_whiskers_var = tk.StringVar(
+            value=name_of(WHISKERS, cfg["whiskers"], names(WHISKERS)[0]))
+        self.sm_outlier_marker_var = tk.StringVar(
+            value=name_of(MARKERS, cfg["outlier_marker"], "Circle"))
+
+        def spin(variable, low, high, step):
+            variable.trace_add("write", self._apply)
+            return ttk.Spinbox(box, from_=low, to=high, increment=step,
+                               width=SPIN_WIDTH + 1, textvariable=variable,
+                               command=self._apply)
+
+        def check(variable):
+            return ttk.Checkbutton(box, variable=variable,
+                                   command=self._apply)
+
+        def choice(variable, table, width):
+            combo = ttk.Combobox(box, textvariable=variable, width=width,
+                                 state="readonly", values=table)
+            combo.bind("<<ComboboxSelected>>", self._apply)
+            return combo
+
+        self._pair(box, 0, "Width:", spin(self.sm_width_var, 0.05, 1, 0.05),
+                   "Fill colour:", self.sm_color)
+        self._pair(box, 1, "Opacity (0-1):",
+                   spin(self.sm_alpha_var, 0, 1, 0.05),
+                   "Edge colour:", self.sm_edge_color)
+        self._pair(box, 2, "Edge width:",
+                   spin(self.sm_edge_width_var, 0, 10, 0.5),
+                   "Median colour:", self.sm_median_color)
+        self._pair(box, 3, "Median width:",
+                   spin(self.sm_median_width_var, 0.5, 10, 0.5),
+                   "Median line:", check(self.sm_median_var))
+        self.field(box, 4, "Pattern:",
+                   choice(self.sm_hatch_var, names(HATCH_PATTERNS), 22))
+        self.field(box, 5, "Whiskers to:",
+                   choice(self.sm_whiskers_var, names(WHISKERS), 24))
+        self._pair(box, 6, "Cap width (0-1):",
+                   spin(self.sm_cap_var, 0, 1, 0.1),
+                   "Notches:", check(self.sm_notch_var))
+        self._pair(box, 7, "Outlier size:",
+                   spin(self.sm_outlier_size_var, 1, 40, 1),
+                   "Outliers:", check(self.sm_outliers_var))
+        self.field(box, 8, "Outlier marker:",
+                   choice(self.sm_outlier_marker_var, drawn_names(MARKERS),
+                          14))
+        self._pair(box, 9, "Smoothing:",
+                   spin(self.sm_smooth_var, 0.1, 5, 0.1),
+                   "Mark the ends:", check(self.sm_extrema_var))
+        self._wide(ttk.Checkbutton(
+            box, text="Thick line from the lower to the upper quartile",
+            variable=self.sm_quartiles_var, command=self._apply),
+            10, pady=(2, 0))
+        self._wide(ttk.Checkbutton(box, text="Mark the mean value",
+                                   variable=self.sm_mean_var,
+                                   command=self._apply), 11, pady=(2, 0))
+
+    def _show_sample_fields(self, violin):
+        box = self.sample_box
+        box.configure(text="Violin plot properties" if violin
+                      else "Box plot properties")
+        for rows, shown in ((self.BOXPLOT_ROWS, not violin),
+                            (self.VIOLIN_ROWS, violin)):
+            for row in rows:
+                for widget in box.grid_slaves(row=row):
+                    if shown:
+                        widget.grid()
+                    else:
+                        widget.grid_remove()
+
+    def _show_contour_fields(self, filled, triangles=False):
         """Contour lines choose their colour, filled contours their lines."""
+        if triangles:
+            self.sf_triangles_check.grid()
+        else:
+            self.sf_triangles_check.grid_remove()
         if filled:
             self.sf_onecolor_check.grid_remove()
             self.sf_outline_check.grid()
@@ -12223,13 +12671,20 @@ class SeriesStyleDialog(DiagramMirror, PairedFields, ToolDialog):
         "histogram": ("bar_box",),
         "errorbar": ("marker_box", "line_box", "error_box"),
         "errorbar_pm": ("marker_box", "line_box", "error_box"),
+        "errorbar_limits": ("marker_box", "line_box", "error_box"),
+        "boxplot": ("sample_box",),
+        "violinplot": ("sample_box",),
         "stairs": ("stairs_box",),
         "hist2d": ("hist2d_box",),
         "pcolor": ("surface_box", "pcolor_box"),
         "contour": ("surface_box", "contour_box"),
         "contourf": ("surface_box", "contour_box"),
+        "tricontour": ("surface_box", "contour_box"),
+        "tricontourf": ("surface_box", "contour_box"),
+        "streamplot": ("surface_box", "stream_box"),
         "surface3d": ("surface_box", "surface3d_box"),
         "wireframe3d": ("surface_box", "surface3d_box"),
+        "scatter3d": ("surface_box", "surface3d_box"),
         "pie": ("pie_box",),
     }
 
@@ -12239,14 +12694,19 @@ class SeriesStyleDialog(DiagramMirror, PairedFields, ToolDialog):
         for name in ("line_box", "marker_box", "bar_box", "error_box",
                      "stairs_box", "hist2d_box", "surface_box",
                      "pcolor_box", "contour_box", "surface3d_box",
-                     "pie_box", "fill_box"):
+                     "stream_box", "sample_box", "pie_box", "fill_box"):
             getattr(self, name).pack_forget()
         if st in (*BAR_STYLES, "histogram"):
             self._show_bar_fields(st == "histogram")
-        if st in ("contour", "contourf"):
-            self._show_contour_fields(st == "contourf")
+        if st in CONTOUR_LINE_STYLES + FILLED_CONTOUR_STYLES:
+            self._show_contour_fields(st in FILLED_CONTOUR_STYLES,
+                                      st in TRIANGLE_STYLES)
         if st in SPACE_STYLES:
-            self._show_space_fields(st == WIREFRAME3D)
+            self._show_space_fields(st)
+        if st in SURFACE_STYLES:
+            self._name_surface_fields(st == STREAMPLOT)
+        if st in DISTRIBUTION_STYLES:
+            self._show_sample_fields(st == "violinplot")
         for name in self.SECTIONS.get(st, self.SECTIONS["line_symbol"]):
             getattr(self, name).pack(fill="x", pady=(10, 0))
         # a pie has one legend row per slice: a single text would be a lie
@@ -12266,7 +12726,7 @@ class SeriesStyleDialog(DiagramMirror, PairedFields, ToolDialog):
         elif st == "line_symbol":
             self.line_on_var.set(True)
             self.marker_on_var.set(True)
-        elif st in (*BAR_STYLES, "histogram", "stairs", "hist2d", "pie",
+        elif st in (*BAR_STYLES, *SAMPLE_STYLES, "stairs", "hist2d", "pie",
                     *SURFACE_STYLES):
             # these draw an artist of their own instead of the curve
             self.line_on_var.set(False)
@@ -12575,6 +13035,50 @@ class SeriesStyleDialog(DiagramMirror, PairedFields, ToolDialog):
                                       self.sf_wire_style_var.get(), "-"),
                 "wire_color": self.sf_wire_color.color,
                 "wire_onecolor": bool(self.sf_wire_onecolor_var.get()),
+                "pt_marker": code_of(MARKERS, self.sf_pt_marker_var.get(),
+                                     "o"),
+                "pt_size": to_float(self.sf_pt_size_var.get(), 6.0),
+                "pt_edge_width": to_float(self.sf_pt_edge_width_var.get(),
+                                          0.5),
+                "pt_edge_color": self.sf_pt_edge_color.color,
+                "pt_color": self.sf_pt_color.color,
+                "pt_onecolor": bool(self.sf_pt_onecolor_var.get()),
+                "pt_fade": bool(self.sf_pt_fade_var.get()),
+                "vcol": ("" if self.sf_vcol_var.get() == STREAM_NEXT_COLUMN
+                         else self.sf_vcol_var.get()),
+                "st_density": to_float(self.sf_st_density_var.get(), 1.0),
+                "st_width": to_float(self.sf_st_width_var.get(), 1.2),
+                "st_arrow": code_of(STREAM_ARROWS,
+                                    self.sf_st_arrow_var.get(), "-|>"),
+                "st_arrow_size": to_float(self.sf_st_arrow_size_var.get(),
+                                          1.0),
+                "st_color": self.sf_st_color.color,
+                "st_onecolor": bool(self.sf_st_onecolor_var.get()),
+                "st_vary": bool(self.sf_st_vary_var.get()),
+            })
+        if self.on_sample_cfg:
+            self.on_sample_cfg({
+                "width": to_float(self.sm_width_var.get(), 0.6),
+                "color": self.sm_color.color,
+                "alpha": to_float(self.sm_alpha_var.get(), 0.5),
+                "edgecolor": self.sm_edge_color.color,
+                "edgewidth": to_float(self.sm_edge_width_var.get(), 1.2),
+                "hatch": code_of(HATCH_PATTERNS, self.sm_hatch_var.get(), ""),
+                "median": bool(self.sm_median_var.get()),
+                "median_color": self.sm_median_color.color,
+                "median_width": to_float(self.sm_median_width_var.get(), 2.0),
+                "mean": bool(self.sm_mean_var.get()),
+                "whiskers": code_of(WHISKERS, self.sm_whiskers_var.get(),
+                                    "tukey"),
+                "cap": to_float(self.sm_cap_var.get(), 0.5),
+                "notch": bool(self.sm_notch_var.get()),
+                "outliers": bool(self.sm_outliers_var.get()),
+                "outlier_marker": code_of(
+                    MARKERS, self.sm_outlier_marker_var.get(), "o"),
+                "outlier_size": to_float(self.sm_outlier_size_var.get(), 5.0),
+                "smooth": to_float(self.sm_smooth_var.get(), 1.0),
+                "extrema": bool(self.sm_extrema_var.get()),
+                "quartiles": bool(self.sm_quartiles_var.get()),
             })
         if self.on_pie_cfg:
             self.on_pie_cfg({
@@ -15766,6 +16270,10 @@ class RegressionDialog(ToolDialog):
                         partner = window.surface_z_column(column)
                         if partner:
                             found.add(str(partner))
+                        if style == STREAMPLOT:
+                            partner = window.stream_v_column(column)
+                            if partner:
+                                found.add(str(partner))
                     if style not in ERROR_STYLES:
                         continue
                     cfg = window.error_cfg.get(column) or {}
@@ -20646,6 +21154,11 @@ def scale_style_document(document, factor):
         touch(curve.get("stairs_cfg"), ("width",), length)
         touch(curve.get("surface_cfg"), ("linewidth",), length)
         touch(curve.get("surface_cfg"), ("label_size",), font)
+        touch(curve.get("surface_cfg"),
+              ("pt_size", "pt_edge_width", "st_width", "st_arrow_size"),
+              length)
+        touch(curve.get("sample_cfg"),
+              ("edgewidth", "median_width", "outlier_size"), length)
         touch(curve.get("pie_cfg"), ("edgewidth",), length)
         touch(curve.get("pie_cfg"),
               ("label_size", "name_size", "pct_size"), font)
@@ -21046,6 +21559,9 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         self.hist2d_bars: dict = {}           # column -> the colour bar beside it
         self.surface_cfg: dict = {}           # column -> {zcol, cmap, levels, ...}
         self.surface_artists: dict = {}       # column -> what pcolor/contour drew
+        self.sample_cfg: dict = {}            # column -> {width, color, whiskers, smooth, ...}
+        self.sample_parts: dict = {}          # column -> what boxplot/violinplot drew
+        self.sample_places: dict = {}         # column -> where its box stands on X
         self.pie_cfg: dict = {}               # column -> {start, percent, hole, labels, ...}
         self.pie_wedges: dict = {}            # column -> the wedges of ax.pie
         self.pie_texts: dict = {}             # column -> the texts drawn on it
@@ -23694,12 +24210,19 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         """
         hidden = [fill for fill in self.fills.values()
                   if getattr(fill, "axes", None) is ax and fill.get_visible()]
+        # nor are the arrow heads of a streamplot: their size is one of the
+        # page, so in data coordinates it changes with the range itself
+        hidden += [one for artists in self.surface_artists.values()
+                   for one in artists
+                   if getattr(one, "aplot_no_range", False)
+                   and getattr(one, "axes", None) is ax and one.get_visible()]
         for fill in hidden:
             fill.set_visible(False)
         self.apply_end_margins(ax)
         try:
             ax.relim(visible_only=True)
             self.include_surfaces(ax)
+            self.include_samples(ax)
             # tight=False on purpose: ax.contour and ax.contourf leave the
             # axes in matplotlib's "tight" mode, in which the range is
             # never rounded out to the ticks at its two ends
@@ -23851,6 +24374,8 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         if plot_cfg is None:
             plot_cfg = self.settings.section("plot")
         template = str(plot_cfg.get("title_template", "{y} vs {x}"))
+        if self.only_distributions():
+            template = "{y}"           # no X values: there is no "vs x"
         raw_x = (self.axis_label("x") if x_label is None
                  else str(x_label)).strip()
         raw_y = (self.axis_label("y") if y_label is None
@@ -23927,6 +24452,16 @@ class PlotWindow(AfterGuard, tk.Toplevel):
                 except (TypeError, ValueError, IndexError):
                     continue
         return found
+
+    def include_samples(self, ax):
+        """Half a place of air on both sides of the boxes and the violins:
+        three of them take the X range from 0.5 to 3.5."""
+        count = len(self.sample_columns())
+        if not count or not any(line.axes is ax and name in self.sample_parts
+                                for name, line in self.series.items()):
+            return False
+        ax.update_datalim([(0.5, 0.0), (count + 0.5, 0.0)], updatey=False)
+        return True
 
     def ends_on_ticks(self, which):
         """True when the automatic range of that axis ends on major ticks."""
@@ -24176,8 +24711,12 @@ class PlotWindow(AfterGuard, tk.Toplevel):
                     cfg = self.stairs_cfg.get(col)
                     if cfg is not None:
                         cfg["color"] = new_col
-                if st == "wireframe3d" and col in self.surface_cfg:
-                    self.surface_cfg[col]["wire_color"] = new_col
+                key = {WIREFRAME3D: "wire_color", SCATTER3D: "pt_color",
+                       STREAMPLOT: "st_color"}.get(st)
+                if key and col in self.surface_cfg:
+                    self.surface_cfg[col][key] = new_col
+                if col in self.sample_cfg:
+                    self.sample_cfg[col]["color"] = new_col
 
                 self.refresh_series_visuals(col)
             self.refresh_legend()
@@ -24247,8 +24786,10 @@ class PlotWindow(AfterGuard, tk.Toplevel):
 
         # a pie writes the names beside its slices: a box with one single
         # colour in it says nothing, so it starts switched off
-        # ... and so does a surface, whose legend is its colour bar
-        pie_label = ("_nolegend_" if series_st in ("pie", *SURFACE_STYLES)
+        # ... and so does a surface, whose legend is its colour bar, and a
+        # box or a violin, whose name stands under it on the X axis
+        pie_label = ("_nolegend_" if series_st in ("pie", *SURFACE_STYLES,
+                                                   *DISTRIBUTION_STYLES)
                      else str(y_col))
         if series_st == "line":
             l_style = code_of(LINE_STYLES, plot_cfg["line_style"], "-")
@@ -24258,7 +24799,7 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         elif series_st == "scatter":
             l_style = "none"
             m_style = self.marker_for_new_curve()
-        elif series_st in (*BAR_STYLES, "histogram", "stairs", "hist2d",
+        elif series_st in (*BAR_STYLES, *SAMPLE_STYLES, "stairs", "hist2d",
                            "pie", *SURFACE_STYLES):
             l_style = "none"        # the artist beside the curve is the plot
             m_style = "None"
@@ -24550,15 +25091,17 @@ class PlotWindow(AfterGuard, tk.Toplevel):
     def partner_low_column(self, column):
         """The column that holds the **downward** error bars of one curve.
 
-        Only `Error Bar (Median, +error, -error)` has one: its columns are
-        read in threes - the values, the error upwards and the error
-        downwards - so it is the second column after the values.  The other
-        error bar style draws one length both ways and has none.
+        `Error Bar (Median, +error, -error)` has one: its columns are read
+        in threes - the values, the error upwards and the error downwards -
+        so it is the second column after the values.  `Error Bar (Median,
+        upper, lower limits)` finds its lower limit there, and a streamplot
+        the V part of its vectors.  The other error bar style draws one
+        length both ways and has none.
         """
         found = self.error_partner_low.get(column)
         if found and found in self.df.columns:
             return found
-        if self.series_style.get(column, self.plot_style) != "errorbar_pm":
+        if self.series_style.get(column, self.plot_style) not in TRIPLE_STYLES:
             return None
         names = [str(one) for one in self.df.columns]
         text = str(column)
@@ -24627,6 +25170,29 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         return np.pad(values, (0, len(y_arr) - len(values)),
                       constant_values=np.nan)
 
+    @staticmethod
+    def limit_lengths(y_arr, upper, lower):
+        """The lengths of the bars, [down, up], that reach from the points
+        to the two limits given as values.
+
+        The larger of the two is the upper one, whichever column it came
+        from.  A missing limit - or one on the wrong side of its point -
+        leaves the bar without that half, and a point with no limit at all
+        has no bar.
+        """
+        y_arr = np.asarray(y_arr, dtype=float)
+        nothing = np.full(y_arr.shape, np.nan)
+        upper = nothing if upper is None else np.asarray(upper, dtype=float)
+        lower = nothing if lower is None else np.asarray(lower, dtype=float)
+        up = np.fmax(upper, lower) - y_arr
+        down = y_arr - np.fmin(upper, lower)
+        none = ~(np.isfinite(upper) | np.isfinite(lower))
+        pair = np.vstack([down, up])
+        with np.errstate(invalid="ignore"):
+            pair = np.where(pair > 0, pair, 0.0)
+        pair[:, none] = np.nan
+        return pair
+
     def refresh_errorbar(self, column):
         self._clear_errorbar(column)
         st = self.series_style.get(column, self.plot_style)
@@ -24662,6 +25228,14 @@ class PlotWindow(AfterGuard, tk.Toplevel):
                 down = self._error_from_column(self.partner_low_column(column),
                                                y_arr, rows)
                 yerr = np.vstack([yerr if down is None else down, yerr])
+            elif st == "errorbar_limits":
+                # the two columns hold the values where the bar ends
+                yerr = self.limit_lengths(
+                    y_arr,
+                    self._column_values(self.partner_column(column),
+                                        len(y_arr), rows),
+                    self._column_values(self.partner_low_column(column),
+                                        len(y_arr), rows))
         elif err_type == "percent":
             yerr = np.abs(y_arr * (err_val / 100.0))
         elif err_type == "fixed":
@@ -24776,7 +25350,12 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         opened with: one curve switched from a pie to a bar chart wants its
         X axis back at once.
         """
-        return bool(self.styles_in_use() - {"histogram", "pie"})
+        return bool(self.styles_in_use() - {*SAMPLE_STYLES, "pie"})
+
+    def only_distributions(self):
+        """True while every curve is a box plot or a violin plot: the X
+        axis then carries the names of the columns."""
+        return self.styles_in_use() <= set(DISTRIBUTION_STYLES)
 
     def row_numbers_mode(self, df=None):
         """True while the first column is the only column with numbers.
@@ -24829,6 +25408,10 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         any other axis or table."""
         if which != "x" or getattr(self, "ax3d", None) is not None:
             return []
+        if self.only_distributions():
+            # boxes and violins stand side by side: each over its name
+            return [[float(place), str(name)] for place, name
+                    in enumerate(self.sample_columns(), start=1)]
         try:
             if not self.text_x_mode():
                 return []
@@ -24851,6 +25434,8 @@ class PlotWindow(AfterGuard, tk.Toplevel):
 
     def x_axis_name(self):
         """What the X axis carries: the first column, or the row number."""
+        if self.only_distributions():
+            return ""                  # the names of the columns say it all
         if self.x_is_rows():
             return ROW_AXIS_LABEL
         return str(self.df.columns[0]) if len(self.df.columns) else ""
@@ -24867,6 +25452,10 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         style = style or self.series_style.get(y_col, self.plot_style)
         if style == "histogram":
             return self.histogram_points(df, y_col)
+        if style in DISTRIBUTION_STYLES:
+            # every value stands over the place of its box
+            values = self.sample_values(df, y_col)
+            return np.full(len(values), self.sample_place(y_col)), values
         columns = [str(one) for one in df.columns]
         if columns and str(y_col) == columns[0] and self.row_numbers_mode(df):
             return self.row_number_points(df, y_col)
@@ -24943,6 +25532,201 @@ class PlotWindow(AfterGuard, tk.Toplevel):
             patch.set_picker(True)
         self.bar_containers[f"hist_{column}"] = container
         return container
+
+    # -- samples side by side: ax.boxplot and ax.violinplot -----------------
+    def sample_columns(self):
+        """The curves drawn as a box or a violin, in the order of the
+        curves: the first one stands at X = 1, the next one at 2 ..."""
+        return [name for name in self.series
+                if self.series_style.get(name, self.plot_style)
+                in DISTRIBUTION_STYLES]
+
+    def sample_place(self, column):
+        """Where the box of one column stands on the X axis."""
+        columns = self.sample_columns()
+        return float(columns.index(column) + 1 if column in columns
+                     else len(columns) + 1)
+
+    @staticmethod
+    def default_sample_cfg(line=None):
+        return {"width": 0.6,
+                "color": safe_hex(line.get_color() if line is not None
+                                  else PALETTE_FALLBACK, PALETTE_FALLBACK),
+                "alpha": 0.5, "edgecolor": "#000000", "edgewidth": 1.2,
+                "hatch": "", "median": True, "median_color": "#000000",
+                "median_width": 2.0, "mean": False,
+                # the box plot alone ...
+                "whiskers": "tukey", "cap": 0.5, "notch": False,
+                "outliers": True, "outlier_marker": "o", "outlier_size": 5.0,
+                # ... and the violin alone
+                "smooth": 1.0, "extrema": True, "quartiles": False}
+
+    def sample_plan(self, column):
+        """What one box or violin is drawn from: the values, the settings
+        and the arguments matplotlib is given.  The diagram and the
+        exported program are both made from it."""
+        st = self.series_style.get(column, self.plot_style)
+        line = self.series.get(column)
+        if st not in DISTRIBUTION_STYLES or line is None:
+            return None
+        cfg = self.sample_cfg.setdefault(column, self.default_sample_cfg(line))
+        for key, value in self.default_sample_cfg(line).items():
+            cfg.setdefault(key, value)
+        values = self.sample_values(self.df, column)
+        if not len(values):
+            return None
+
+        def number(key, least, most):
+            fallback = self.default_sample_cfg()[key]
+            value = to_float(cfg.get(key), fallback)
+            if not math.isfinite(value):
+                value = fallback
+            return float(max(least, min(value, most)))
+
+        place = self.sample_place(column)
+        width = number("width", 0.01, 1.0)
+        edge = safe_hex(cfg.get("edgecolor"), "#000000")
+        thick = number("edgewidth", 0.0, 50.0)
+        face = tuple(round(float(one), 4) for one in to_rgba(
+            safe_hex(cfg.get("color"), PALETTE_FALLBACK),
+            number("alpha", 0.0, 1.0)))
+        plan = {"style": st, "values": values, "place": place, "face": face,
+                "edge": edge, "edgewidth": thick,
+                "hatch": cfg.get("hatch") or None,
+                "median_color": safe_hex(cfg.get("median_color"), "#000000"),
+                "median_width": number("median_width", 0.0, 50.0),
+                "quartiles": None}
+        stroke = {"color": edge, "linewidth": thick}
+        if st == "violinplot":
+            # matplotlib's own smoothing (the rule of Scott), times a factor
+            plan["call"] = {
+                "positions": [place], "widths": width,
+                "points": VIOLIN_POINTS,
+                "bw_method": float(len(values) ** (-1.0 / 5.0)
+                                   * number("smooth", 0.01, 100.0)),
+                "showmeans": bool(cfg.get("mean")),
+                "showmedians": bool(cfg.get("median")),
+                "showextrema": bool(cfg.get("extrema"))}
+            if cfg.get("quartiles"):
+                plan["quartiles"] = tuple(
+                    float(one) for one in np.percentile(values, [25, 75]))
+            return plan
+        size = number("outlier_size", 0.0, 100.0)
+        plan["call"] = {
+            "positions": [place], "widths": width,
+            "whis": WHISKER_REACH.get(str(cfg.get("whiskers")), 1.5),
+            "notch": bool(cfg.get("notch")),
+            "capwidths": width * number("cap", 0.0, 1.0),
+            "showfliers": bool(cfg.get("outliers")),
+            "showmeans": bool(cfg.get("mean")),
+            "patch_artist": True, "manage_ticks": False,
+            "boxprops": {"facecolor": face, "edgecolor": edge,
+                         "linewidth": thick, "hatch": plan["hatch"]},
+            "whiskerprops": stroke, "capprops": dict(stroke),
+            "medianprops": {"color": plan["median_color"],
+                            "linewidth": plan["median_width"],
+                            "linestyle": "-" if cfg.get("median")
+                            else "none"},
+            "meanprops": {"marker": "D", "markersize": 5.0,
+                          "markerfacecolor": "#ffffff",
+                          "markeredgecolor": edge},
+            "flierprops": {"marker": str(cfg.get("outlier_marker") or "o"),
+                           "markersize": size, "markerfacecolor": face,
+                           "markeredgecolor": edge, "linestyle": "none"}}
+        return plan
+
+    def _clear_sample(self, column):
+        self.sample_places.pop(column, None)
+        for artist in self.sample_parts.pop(column, ()) or ():
+            try:
+                artist.remove()
+            except (ValueError, AttributeError, NotImplementedError):
+                pass
+
+    def refresh_sample(self, column):
+        """Draw the values of one column as a box or as a violin."""
+        self._clear_sample(column)
+        plan = self.sample_plan(column)
+        if plan is None:
+            return None
+        line = self.series[column]
+        target = line.axes if line.axes is not None else self.ax
+        base = float(line.get_zorder())
+        values, place = plan["values"], plan["place"]
+        view = (target.get_xlim(), target.get_ylim())
+        try:
+            if plan["style"] == "boxplot":
+                drawn = target.boxplot([values], zorder=base - 0.1,
+                                       **plan["call"])
+                parts = [one for name in ("boxes", "whiskers", "caps",
+                                          "medians", "means", "fliers")
+                         for one in drawn.get(name, ())]
+                # the range follows what is drawn: without its outliers a
+                # box plot ends at its whiskers
+                shown = np.concatenate(
+                    [np.asarray(one.get_ydata(), dtype=float)
+                     for one in drawn["whiskers"] + drawn["fliers"]
+                     + drawn["means"]])
+            else:
+                drawn = target.violinplot([values], **plan["call"])
+                parts = list(drawn["bodies"])
+                for body in parts:
+                    body.set_alpha(None)
+                    body.set_facecolor(plan["face"])
+                    body.set_edgecolor(plan["edge"])
+                    body.set_linewidth(plan["edgewidth"])
+                    body.set_hatch(plan["hatch"])
+                    body.set_zorder(base - 0.1)
+                marks = [(drawn.get(name), plan["edge"], plan["edgewidth"],
+                          "-") for name in ("cbars", "cmins", "cmaxes")]
+                if plan["quartiles"]:
+                    marks.append((target.vlines(place, *plan["quartiles"]),
+                                  plan["edge"],
+                                  4.0 * max(plan["edgewidth"], 0.5), "-"))
+                marks += [(drawn.get("cmeans"), plan["edge"],
+                           max(plan["edgewidth"], 0.5), ":"),
+                          (drawn.get("cmedians"), plan["median_color"],
+                           plan["median_width"], "-")]
+                for mark, colour, width, dash in marks:
+                    if mark is None:
+                        continue
+                    mark.set_color(colour)
+                    mark.set_linewidth(width)
+                    mark.set_linestyle(dash)
+                    mark.set_zorder(base)
+                    parts.append(mark)
+                shown = np.array([values.min(), values.max()])
+        except (ValueError, TypeError, np.linalg.LinAlgError):
+            return None
+        finally:
+            self._restore_view(target, view)
+        shown = shown[np.isfinite(shown)]
+        line.set_data(np.full(len(shown), place), shown)
+        for part in parts:
+            part.aplot_series = str(column)
+            part.set_picker(True)
+            part.set_label("_nolegend_")
+        self.sample_parts[column] = parts
+        self.sample_places[column] = place
+        return parts
+
+    def respace_samples(self, column=None):
+        """Move the other boxes and violins to their places: one that joins
+        them or leaves them shifts all that stand after it."""
+        for other in self.sample_columns():
+            if other != column and other in self.sample_places \
+                    and self.sample_places[other] != self.sample_place(other):
+                self.refresh_sample(other)
+
+    def refresh_sample_names(self):
+        """The names under the boxes follow the columns that are drawn."""
+        names_now = (self.row_name_ticks("x") if self.only_distributions()
+                     else None)
+        if names_now == getattr(self, "_sample_names", None):
+            return False
+        self._sample_names = names_now
+        self.apply_axis("x", dict(self.axis_cfg["x"]), redraw=False)
+        return True
 
     def font_family(self):
         """The font this diagram is drawn with, or None for the usual one."""
@@ -25855,10 +26639,167 @@ class PlotWindow(AfterGuard, tk.Toplevel):
                                     self.series_rows(column))
         if z_arr is None or len(x_arr) != len(y_arr):
             return empty, empty, empty
+        if self.series_style.get(column, self.plot_style) == STREAMPLOT:
+            # the colours of a flow stand for its speed
+            v_arr = self._column_values(self.stream_v_column(column),
+                                        len(y_arr), self.series_rows(column))
+            if v_arr is None:
+                return empty, empty, empty
+            z_arr = np.hypot(z_arr, v_arr)
         good = np.isfinite(x_arr) & np.isfinite(y_arr) & np.isfinite(z_arr)
         if (self.surface_cfg.get(column) or {}).get("log"):
             good &= z_arr > 0          # nothing else has a logarithm
         return x_arr[good], y_arr[good], z_arr[good]
+
+    # -- x, y, u, v: a field of vectors as streamlines ----------------------
+    def stream_v_column(self, column):
+        """The column with the V part of the vectors of one streamplot: the
+        one chosen in `Curve properties`, or the one after U."""
+        chosen = str((self.surface_cfg.get(column) or {}).get("vcol") or "")
+        if chosen and chosen in [str(one) for one in self.df.columns]:
+            return chosen
+        return self.partner_low_column(column)
+
+    @staticmethod
+    def stream_look(cfg, color=None):
+        """How the lines of a streamplot are drawn."""
+        def number(key, fallback, least, most):
+            value = to_float(cfg.get(key), fallback)
+            return float(max(least, min(value, most))
+                         if math.isfinite(value) else fallback)
+
+        arrow = str(cfg.get("st_arrow", "-|>"))
+        return {"density": number("st_density", 1.0, 0.1, MAX_STREAM_DENSITY),
+                "width": number("st_width", 1.2, 0.1, 50.0),
+                "arrow": arrow if arrow in [code for _name, code
+                                            in STREAM_ARROWS] else "-|>",
+                "arrow_size": number("st_arrow_size", 1.0, 0.1, 50.0),
+                "color": safe_hex(cfg.get("st_color"),
+                                  safe_hex(color, "#1f4e79")),
+                "onecolor": bool(cfg.get("st_onecolor", False)),
+                "vary": bool(cfg.get("st_vary", False))}
+
+    @staticmethod
+    def finer_field(xs, ys, field, fine_x, fine_y):
+        """A field on an uneven grid, read at the points of another one."""
+        rows = np.array([np.interp(fine_x, xs, row) for row in field])
+        return np.array([np.interp(fine_y, ys, one) for one in rows.T]).T
+
+    def stream_field(self, column):
+        """The vectors of one streamplot on the even grid matplotlib needs.
+
+        Points that stand on an even grid are taken as they are.  An uneven
+        grid is laid out again with its smallest step, and scattered points
+        are joined into triangles and read on a grid; `mode` tells which.
+        """
+        line = self.series.get(column)
+        if line is None:
+            return None
+        x_arr = np.asarray(line.get_xdata(), dtype=float)
+        y_arr = np.asarray(line.get_ydata(), dtype=float)
+        rows = self.series_rows(column)
+        u_arr, v_arr = (self._column_values(name, len(y_arr), rows) for name
+                        in (self.surface_z_column(column),
+                            self.stream_v_column(column)))
+        if u_arr is None or v_arr is None or len(x_arr) != len(y_arr):
+            return None
+        good = (np.isfinite(x_arr) & np.isfinite(y_arr)
+                & np.isfinite(u_arr) & np.isfinite(v_arr))
+        x_arr, y_arr, u_arr, v_arr = (one[good] for one in
+                                      (x_arr, y_arr, u_arr, v_arr))
+        if self.surface_swapped(column):
+            u_arr, v_arr = v_arr, u_arr     # the picture is turned
+        if len(x_arr) < 4:
+            return None
+        grid = self.surface_grid(x_arr, y_arr, u_arr)
+        if grid is None:
+            count = int(max(20, min(2 * math.sqrt(len(x_arr)), 100)))
+            fine_x = np.linspace(x_arr.min(), x_arr.max(), count)
+            fine_y = np.linspace(y_arr.min(), y_arr.max(), count)
+            mesh = Triangulation(x_arr, y_arr)
+            places = np.meshgrid(fine_x, fine_y)
+            u, v = (np.ma.filled(np.ma.asarray(
+                LinearTriInterpolator(mesh, one)(*places), dtype=float),
+                np.nan) for one in (u_arr, v_arr))
+            return {"mode": "scattered", "x": fine_x, "y": fine_y,
+                    "u": u, "v": v, "decimals": None}
+        xs, ys, u, decimals = grid
+        u, v = (np.ma.filled(one, np.nan) for one in
+                (u, self.surface_grid(x_arr, y_arr, v_arr)[2]))
+        even, fine = True, []
+        for values in (xs, ys):
+            step = float(np.min(np.diff(values)))
+            straight = np.linspace(values[0], values[-1], len(values))
+            if np.max(np.abs(values - straight)) > 1e-3 * step:
+                even = False
+                count = int(math.ceil((values[-1] - values[0]) / step)) + 1
+                straight = np.linspace(values[0], values[-1],
+                                       min(count, MAX_STREAM_GRID))
+            fine.append(straight)
+        if not even:
+            u, v = (self.finer_field(xs, ys, one, *fine) for one in (u, v))
+        return {"mode": "grid" if even else "uneven", "x": fine[0],
+                "y": fine[1], "u": u, "v": v, "decimals": decimals}
+
+    def _draw_streamplot(self, target, plan, norm, zorder):
+        """Draw the streamlines; returns (what has the colours, every
+        artist).  matplotlib hands back only the lines - each arrow is a
+        patch of its own on the axes - so what is new there is collected."""
+        field, look = plan["stream"], plan["stream_look"]
+        speed = np.nan_to_num(np.hypot(field["u"], field["v"]))
+        width = look["width"]
+        if look["vary"]:
+            width = width * (0.3 + 1.4 * speed / (float(speed.max()) or 1.0))
+        paint = (dict(color=look["color"]) if look["onecolor"] else
+                 dict(color=np.maximum(speed, plan["low"]),
+                      cmap=plan["cmap"], norm=norm))
+        old = {id(one) for one in target.get_children()}
+        result = target.streamplot(
+            field["x"], field["y"], field["u"], field["v"],
+            density=look["density"], linewidth=width,
+            arrowsize=look["arrow_size"], arrowstyle=look["arrow"],
+            zorder=zorder, **paint)
+        added = [one for one in target.get_children() if id(one) not in old]
+        for one in added:
+            if one is not result.lines:
+                one.aplot_no_range = True
+            if plan["alpha"] < 1.0:
+                one.set_alpha(plan["alpha"])
+        return result.lines, added
+
+    # -- x, y, z: a cloud of points in space --------------------------------
+    @staticmethod
+    def point3d_look(cfg, color=None):
+        """How the points of a 3D scatter are drawn."""
+        def number(key, fallback, most):
+            value = to_float(cfg.get(key), fallback)
+            return float(max(0.0, min(value, most))
+                         if math.isfinite(value) else fallback)
+
+        marker = str(cfg.get("pt_marker", "o"))
+        if marker not in [code for _name, code in MARKERS if code != "None"]:
+            marker = "o"
+        return {"marker": marker, "size": number("pt_size", 6.0, 100.0),
+                "edge_width": number("pt_edge_width", 0.5, 50.0),
+                "edge_color": safe_hex(cfg.get("pt_edge_color"), "#000000"),
+                "color": safe_hex(cfg.get("pt_color"),
+                                  safe_hex(color, "#1f4e79")),
+                "onecolor": bool(cfg.get("pt_onecolor", False)),
+                "fade": bool(cfg.get("pt_fade", False))}
+
+    @staticmethod
+    def point3d_call(look, alpha):
+        """The arguments of `ax.scatter` for that look: the size is an area
+        there, and a marker made of lines has no edge of its own."""
+        call = {"marker": look["marker"], "s": look["size"] ** 2,
+                "alpha": alpha, "depthshade": look["fade"],
+                "linewidths": look["edge_width"]}
+        if look["marker"] in ("+", "x"):
+            call["linewidths"] = max(look["edge_width"], 0.5)
+        else:
+            call["edgecolors"] = (look["edge_color"] if look["edge_width"]
+                                  else "none")
+        return call
 
     @staticmethod
     def surface_decimals(values):
@@ -26009,19 +26950,31 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         for key, value in self.default_surface_cfg(line).items():
             cfg.setdefault(key, value)
         x_arr, y_arr, z_arr = self.surface_points(column)
-        if len(z_arr) < 3:
+        # three points make a surface; a cloud of points is one from the first
+        if len(z_arr) < (1 if st == SCATTER3D else 3):
             return None
+        field = None
+        if st == STREAMPLOT:
+            field = self.stream_field(column)
+            if field is None:
+                return None
         low, high, manual, step = self.surface_range(cfg, z_arr)
-        filled = st == "contourf"
+        filled = st in FILLED_CONTOUR_STYLES
+        points = self.point3d_look(cfg, line.get_color())
+        stream = self.stream_look(cfg, line.get_color())
         return {
             "style": st, "cfg": cfg, "x": x_arr, "y": y_arr, "z": z_arr,
-            "grid": self.surface_grid(x_arr, y_arr, z_arr),
+            # the `tri` contours join the points of a grid into triangles too
+            "grid": (None if st in (*TRIANGLE_STYLES, STREAMPLOT, SCATTER3D)
+                     else self.surface_grid(x_arr, y_arr, z_arr)),
+            "stream": field, "stream_look": stream, "points": points,
             "low": low, "high": high, "manual": manual, "step": step,
             "log": bool(cfg.get("log")),
             "cmap": self.surface_cmap_name(cfg),
             "alpha": self.surface_alpha(cfg),
             "levels": (self.surface_levels(cfg, low, high, manual, filled)
-                       if st != "pcolor" else None),
+                       if st in CONTOUR_LINE_STYLES + FILLED_CONTOUR_STYLES
+                       else None),
             "smooth": str(cfg.get("shading", "flat")) == "smooth",
             "light": bool(cfg.get("light")),
             "edges": bool(cfg.get("edges")),
@@ -26037,8 +26990,10 @@ class PlotWindow(AfterGuard, tk.Toplevel):
             "labels": bool(cfg.get("labels")),
             "label_size": max(4, int(float(cfg.get("label_size", 9) or 9))),
             "bar": bool(cfg.get("colorbar")) and not (
-                st == "contour" and cfg.get("onecolor")) and not (
-                st == WIREFRAME3D and cfg.get("wire_onecolor", True)),
+                st in CONTOUR_LINE_STYLES and cfg.get("onecolor")) and not (
+                st == WIREFRAME3D and cfg.get("wire_onecolor", True)) and not (
+                st == SCATTER3D and points["onecolor"]) and not (
+                st == STREAMPLOT and stream["onecolor"]),
             "bar_label": str(cfg.get("bar_label") or ""),
             # a net of lines in space: how many lines, how they are drawn,
             # and whether they take the colour of their height
@@ -26110,9 +27065,12 @@ class PlotWindow(AfterGuard, tk.Toplevel):
                     main.set_agg_filter(OpacityCeiling(plan["alpha"]))
                     main.set_rasterized(True)
                 artists.append(main)
+            elif plan["style"] == STREAMPLOT:
+                main, artists = self._draw_streamplot(target, plan, norm,
+                                                      base - 0.2)
             else:
                 lines = None
-                if plan["style"] == "contourf":
+                if plan["style"] in FILLED_CONTOUR_STYLES:
                     draw = target.contourf if grid else target.tricontourf
                     main = draw(*where, levels=plan["levels"],
                                 cmap=plan["cmap"], norm=norm,
@@ -26132,6 +27090,14 @@ class PlotWindow(AfterGuard, tk.Toplevel):
                                  zorder=base - 0.2, **colour)
                     artists.append(lines)
                     main = main if main is not None else lines
+                if plan["style"] in TRIANGLE_STYLES and plan["edges"]:
+                    # the net the contours were worked out over
+                    corners = np.column_stack([plan["x"], plan["y"]])
+                    net = LineCollection(
+                        corners[Triangulation(plan["x"], plan["y"]).edges],
+                        colors="#000000", linewidths=0.3, zorder=base - 0.25)
+                    target.add_collection(net, autolim=False)
+                    artists.append(net)
                 if lines is not None and plan["labels"]:
                     for text in target.clabel(lines, inline=True,
                                               fontsize=plan["label_size"],
@@ -26179,7 +27145,7 @@ class PlotWindow(AfterGuard, tk.Toplevel):
 
     # -- x, y, z in space: ax.plot_surface on axes of its own ---------------
     def is_3d(self):
-        """True while this diagram draws a surface in space."""
+        """True while this diagram draws a surface or points in space."""
         return any(style in SPACE_STYLES for style in self.styles_in_use())
 
     def surface3d_columns(self):
@@ -27120,7 +28086,28 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         # matplotlib would make the box wider for every surface it is given
         view = (ax3d.get_xlim(), ax3d.get_ylim(), ax3d.get_zlim())
         try:
-            if grid:
+            if plan["style"] == SCATTER3D:
+                places = {name: np.asarray(plan[name], float)
+                          for name in ("x", "y", "z")}
+                keep = np.ones(len(places["z"]), bool)
+                for index, name in enumerate(("x", "y", "z")):
+                    if logs[name]:
+                        keep &= places[name] > 0
+                    if clip is not None:
+                        keep &= self._inside(places[name], clip[index])
+                look = plan["points"]
+                paint = (dict(color=look["color"]) if look["onecolor"] else
+                         dict(c=places["z"][keep], cmap=plan["cmap"],
+                              norm=norm))
+                call = self.point3d_call(look, plan["alpha"])
+                if look["onecolor"] and "edgecolors" in call:
+                    # `color` would paint the edges as well
+                    paint = dict(facecolors=look["color"])
+                main = ax3d.scatter(*(drawn(name, laid(name,
+                                                       places[name][keep]))
+                                      for name in ("x", "y", "z")),
+                                    **paint, **call)
+            elif grid:
                 xs, ys, heights = grid[:3]
                 xs, ys = np.asarray(xs, float), np.asarray(ys, float)
                 heights = np.ma.filled(np.ma.asarray(heights, dtype=float),
@@ -27852,11 +28839,12 @@ class PlotWindow(AfterGuard, tk.Toplevel):
     # -- what every style draws beside (or instead of) its curve -----------
     # the styles that draw an artist of their own next to the curve
     EXTRA_ARTISTS = ("bar", "stacked_bar", "grouped_bar", "errorbar",
-                     "errorbar_pm", "histogram", "stairs", "hist2d",
-                     "pie") + SURFACE_STYLES
+                     "errorbar_pm", "errorbar_limits", "histogram", "stairs",
+                     "hist2d", "pie") + DISTRIBUTION_STYLES + SURFACE_STYLES
     # ... and those whose curve is not drawn at all: that artist is the plot
     CARRIER_ONLY = ("bar", "stacked_bar", "grouped_bar", "histogram",
-                    "stairs", "hist2d", "pie") + SURFACE_STYLES
+                    "stairs", "hist2d", "pie") + DISTRIBUTION_STYLES \
+        + SURFACE_STYLES
 
     @staticmethod
     def artist_family(style):
@@ -27871,6 +28859,8 @@ class PlotWindow(AfterGuard, tk.Toplevel):
             return "bar"
         if style in SURFACE_STYLES:
             return "surface"
+        if style in DISTRIBUTION_STYLES:
+            return "sample"
         return style
 
     def clear_extras(self, column, keep=None):
@@ -27921,6 +28911,7 @@ class PlotWindow(AfterGuard, tk.Toplevel):
             # grouped bars beside it make room for it (or close the gap)
             self.restack_above(column)
             self.regroup_others(column)
+            self.respace_samples(column)
 
     # -- filled area under a curve -----------------------------------------
     @staticmethod
@@ -27993,8 +28984,9 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         """A column that is no curve was renamed: the Z values of a surface."""
         self._follow_column_name(old, new)
         for cfg in self.surface_cfg.values():
-            if str(cfg.get("zcol") or "") == str(old):
-                cfg["zcol"] = str(new)
+            for key in ("zcol", "vcol"):
+                if str(cfg.get(key) or "") == str(old):
+                    cfg[key] = str(new)
         return True
 
     def _follow_column_name(self, old, new):
@@ -28078,6 +29070,7 @@ class PlotWindow(AfterGuard, tk.Toplevel):
                       self.hist2d_cfg, self.pie_cfg, self.stairs_patches,
                       self.hist2d_meshes, self.hist2d_bars,
                       self.surface_cfg, self.surface_artists,
+                      self.sample_cfg, self.sample_parts, self.sample_places,
                       self.pie_wedges, self.pie_texts):
             if old in store:
                 store[new] = store.pop(old)
@@ -28096,6 +29089,7 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         if line.get_label() == getattr(line, "aplot_series", None):
             line.set_label(str(new))
         line.aplot_series = str(new)
+        self.refresh_sample_names()
         self.refresh_legend()
         self.draw()
 
@@ -28110,7 +29104,8 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         every other kind of diagram each column after the first one is a
         curve of its own.
 
-        A **histogram** is the exception: it counts the values of a column
+        A **histogram** is the exception - and so are the **box plot** and
+        the **violin plot**: it counts the values of a column
         by itself and needs nothing else, so *every* column - the first one
         included - is a sample and a curve of its own.
 
@@ -28119,7 +29114,7 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         and only curve and the X axis becomes the row number.
         """
         columns = [str(one) for one in columns]
-        if self.plot_style == "histogram":
+        if self.plot_style in SAMPLE_STYLES:
             return columns, {}, {}
         if self.plot_style == "pie":
             # one pie fills the whole plot area, so exactly one column is
@@ -28150,7 +29145,8 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         #
         # The three surface styles read their columns the same way, in
         # pairs: x, y, z, y, z, ... - the column after a curve is its Z.
-        step = 3 if self.plot_style == "errorbar_pm" else 2
+        # A streamplot reads them in threes: x, y, u, v, y, u, v, ...
+        step = 3 if self.plot_style in TRIPLE_STYLES else 2
         curves, partner, lower = [], {}, {}
         index = 0
         while index < len(rest):
@@ -28202,6 +29198,7 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         self.stairs_cfg.pop(column, None)
         self.hist2d_cfg.pop(column, None)
         self.surface_cfg.pop(column, None)
+        self.sample_cfg.pop(column, None)
         self.pie_cfg.pop(column, None)
         self.histogram_edges.pop(column, None)
         self.histogram_drawn.discard(column)
@@ -28219,6 +29216,7 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         self.restack_above(column, axes=line.axes if line.axes is not None
                            else self.ax)
         self.regroup_others(column)
+        self.respace_samples(column)
         line.remove()
         return True
 
@@ -28273,10 +29271,12 @@ class PlotWindow(AfterGuard, tk.Toplevel):
                             if name in self.series_axis}
         self.restack_all()       # the stacked bars pile up in that order
         self.regroup_others()    # ... and the grouped ones stand in it
+        self.respace_samples()   # ... and the boxes and the violins
 
         self._refresh_x_label()  # a second filled column ends the row numbers
         self.apply_style_axes()  # the axes follow the styles that are drawn
         self.refresh_date_axes() # a column that became dates, or stopped
+        self.refresh_sample_names()
         self._rescale()          # manual ranges are left untouched
         self.apply_frame(self.frame_cfg, redraw=False)
         self.refresh_fills()
@@ -28337,6 +29337,10 @@ class PlotWindow(AfterGuard, tk.Toplevel):
                 partner = self.surface_z_column(name)
                 if partner is not None and partner not in columns:
                     columns.append(partner)
+            if self.series_style.get(name, self.plot_style) == STREAMPLOT:
+                partner = self.stream_v_column(name)
+                if partner is not None and partner not in columns:
+                    columns.append(partner)
         for name in list(self.series):     # ... the ones only implied by it
             if self.series_style.get(name, self.plot_style) not in ERROR_STYLES:
                 continue
@@ -28383,6 +29387,7 @@ class PlotWindow(AfterGuard, tk.Toplevel):
             "import numpy as np",
             "import matplotlib.pyplot as plt",
             "from matplotlib.cm import ScalarMappable",
+            "from matplotlib.collections import LineCollection",
             "from matplotlib.colors import LightSource, LogNorm, Normalize",
             "from matplotlib.legend import Legend",
             "from matplotlib.lines import Line2D",
@@ -28394,6 +29399,7 @@ class PlotWindow(AfterGuard, tk.Toplevel):
             "                               LogFormatterSciNotation, LogLocator,",
             "                               MultipleLocator, NullFormatter,",
             "                               NullLocator)",
+            "from matplotlib.tri import LinearTriInterpolator, Triangulation",
             "from matplotlib.transforms import (Affine2D, Bbox, ScaledTranslation,",
             "                                   TransformedBbox)",
             "",
@@ -28880,6 +29886,9 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         heights = [float(one.get_zorder())
                    for one in self.surface_artists.get(column, ())] or [1.7]
         z_low, z_high = exact(min(heights)), exact(max(heights))
+        if plan["style"] == STREAMPLOT:
+            return self._script_streamplot(column, tag, target, x_data, plan,
+                                           z_low)
         out = [f"sx_{tag} = np.asarray({x_data}, float)",
                f"sy_{tag} = np.asarray(DATA[{name}], float)",
                f"sz_{tag} = np.asarray(DATA[{lit(str(z_col))}], float)",
@@ -28973,7 +29982,18 @@ class PlotWindow(AfterGuard, tk.Toplevel):
             recolour = [f"{main}.set_array(10.0 ** {main}.get_array())"
                         "    # the colours count in the values"] \
                 if logs["z"] else []
-            if grid and wire:
+            if plan["style"] == SCATTER3D:
+                look = plan["points"]
+                call = self.point3d_call(look, float(plan["alpha"]))
+                values = f"10.0 ** sz_{tag}" if logs["z"] else f"sz_{tag}"
+                paint = (("facecolors=" if "edgecolors" in call else "color=")
+                         + lit(look["color"]) if look["onecolor"]
+                         else f"c={values}, {colours}")
+                out += [f"{main} = ax3d.scatter({where}, {paint}, "
+                        + ", ".join(f"{key}={value!r}"
+                                    for key, value in call.items()) + ")",
+                        f"{main}.set_clip_on(False)"]
+            elif grid and wire:
                 out += self._script_wireframe(main, tag, plan, logs["z"])
             elif grid:
                 finer = self.surface3d_finer(
@@ -29066,7 +30086,7 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         else:
             levels = "[" + ", ".join(exact(one) for one in plan["levels"]) + "]"
             out.append(f"levels_{tag} = {levels}")
-            filled = plan["style"] == "contourf"
+            filled = plan["style"] in FILLED_CONTOUR_STYLES
             if filled:
                 call = "contourf" if grid else "tricontourf"
                 out.append(
@@ -29089,6 +30109,13 @@ class PlotWindow(AfterGuard, tk.Toplevel):
                     out.append(f"{target}.clabel({lines}, inline=True, "
                                f"fontsize={plan['label_size']}, "
                                f"zorder={z_high})")
+            if plan["style"] in TRIANGLE_STYLES and plan["edges"]:
+                out += ["# the triangles the points were joined into",
+                        f"net_{tag} = LineCollection(np.column_stack(["
+                        f"sx_{tag}, sy_{tag}])[Triangulation(sx_{tag}, "
+                        f"sy_{tag}).edges], colors='#000000', linewidths=0.3, "
+                        f"zorder={z_low})",
+                        f"{target}.add_collection(net_{tag}, autolim=False)"]
         out.append(f"curves[{name}] = {main}")
         if plan["bar"]:
             lit_3d = (plan["style"] == SURFACE3D and plan["light"]
@@ -29098,6 +30125,126 @@ class PlotWindow(AfterGuard, tk.Toplevel):
             size = int(self.axis_cfg["y"].get("tick_size", 12))
             out.append(f"cax_{tag}.tick_params(labelsize={size})")
             out += self._script_bar_label(column, tag, plan["bar_label"])
+        return out
+
+    def _script_streamplot(self, column, tag, target, x_data, plan, z):
+        """The streamlines of one field of vectors, as matplotlib calls."""
+        lit = self._literal
+        name = lit(str(column))
+        field, look = plan["stream"], plan["stream_look"]
+        parts = [f"np.asarray({x_data}, float)"] + [
+            f"np.asarray(DATA[{lit(str(one))}], float)" for one in
+            (column, self.surface_z_column(column),
+             self.stream_v_column(column))]
+        sx, sy, su, sv = (f"{one}_{tag}" for one in ("sx", "sy", "su", "sv"))
+        order = f"{sx}, {sy}, {su}, {sv}"
+        out = [f"{order} = np.array([", *(f"    {one}," for one in parts),
+               "])",
+               f"{order} = np.array([{order}])[:, np.isfinite({sx}) "
+               f"& np.isfinite({sy}) & np.isfinite({su}) & np.isfinite({sv})]"]
+        if self.surface_swapped(column):
+            out += ["# the picture is turned: the Y column runs across",
+                    f"{order} = {sy}, {sx}, {sv}, {su}"]
+        gx, gy, gu, gv = (f"{one}_{tag}" for one in ("gx", "gy", "gu", "gv"))
+        axes = [f"{one} = np.linspace({old}.min(), {old}.max(), {len(new)})"
+                for one, old, new in ((gx, sx if field["mode"] == "scattered"
+                                       else f"ux_{tag}", field["x"]),
+                                      (gy, sy if field["mode"] == "scattered"
+                                       else f"uy_{tag}", field["y"]))]
+        if field["mode"] == "scattered":
+            out += ["# scattered points: read on a grid, through triangles",
+                    *axes, f"mesh_{tag} = Triangulation({sx}, {sy})",
+                    f"{gu}, {gv} = [np.ma.filled(np.ma.asarray("
+                    f"LinearTriInterpolator(mesh_{tag}, one)(*np.meshgrid("
+                    f"{gx}, {gy})), float), np.nan) for one in ({su}, {sv})]"]
+        else:
+            dx, dy = field["decimals"]
+            out += ["# the points stand on a grid: one row for every Y",
+                    f"ux_{tag}, ix_{tag} = np.unique(np.round({sx}, {dx}), "
+                    f"return_inverse=True)",
+                    f"uy_{tag}, iy_{tag} = np.unique(np.round({sy}, {dy}), "
+                    f"return_inverse=True)",
+                    f"{gu}, {gv} = np.full((2, len(uy_{tag}), len(ux_{tag})), "
+                    f"np.nan)",
+                    f"{gu}[np.ravel(iy_{tag}), np.ravel(ix_{tag})] = {su}",
+                    f"{gv}[np.ravel(iy_{tag}), np.ravel(ix_{tag})] = {sv}",
+                    *axes]
+            if field["mode"] == "uneven":
+                out += ["# its steps are uneven: laid out again evenly",
+                        f"{gu}, {gv} = [np.array([np.interp({gy}, uy_{tag}, "
+                        f"col) for col in np.array([np.interp({gx}, "
+                        f"ux_{tag}, row) for row in one]).T]).T "
+                        f"for one in ({gu}, {gv})]"]
+        out.append(f"speed_{tag} = np.nan_to_num(np.hypot({gu}, {gv}))")
+        out.append(f"norm_{tag} = {'LogNorm' if plan['log'] else 'Normalize'}"
+                   f"({float(plan['low'])!r}, {float(plan['high'])!r})")
+        width = repr(look["width"])
+        if look["vary"]:
+            width += (f" * (0.3 + 1.4 * speed_{tag} / "
+                      f"(speed_{tag}.max() or 1.0))")
+        paint = (f"color={lit(look['color'])}" if look["onecolor"] else
+                 f"color=np.maximum(speed_{tag}, {float(plan['low'])!r}), "
+                 f"cmap={lit(plan['cmap'])}, norm=norm_{tag}")
+        if plan["alpha"] < 1.0:
+            out.append(f"old_{tag} = set({target}.get_children())")
+        out.append(f"surf_{tag} = {target}.streamplot({gx}, {gy}, {gu}, {gv}, "
+                   f"density={look['density']!r}, linewidth={width}, "
+                   f"arrowsize={look['arrow_size']!r}, "
+                   f"arrowstyle={lit(look['arrow'])}, {paint}, "
+                   f"zorder={z}).lines")
+        if plan["alpha"] < 1.0:
+            out += [f"for one in set({target}.get_children()) - old_{tag}:",
+                    f"    one.set_alpha({float(plan['alpha'])!r})"]
+        out.append(f"curves[{name}] = surf_{tag}")
+        if plan["bar"]:
+            out += self._script_bar(column, tag, target, f"surf_{tag}")
+            size = int(self.axis_cfg["y"].get("tick_size", 12))
+            out.append(f"cax_{tag}.tick_params(labelsize={size})")
+            out += self._script_bar_label(column, tag, plan["bar_label"])
+        return out
+
+    def _script_sample(self, column, tag, target):
+        """One box or violin, as matplotlib calls."""
+        name = self._literal(str(column))
+        plan = self.sample_plan(column)
+        if plan is None:
+            return [f"bars_{tag} = {target}.plot([], [])",
+                    f"curves[{name}] = bars_{tag}[0]"]
+        call = ", ".join(f"{key}={value!r}"
+                         for key, value in plan["call"].items())
+        out = [f"vals_{tag} = np.asarray(DATA[{name}], float)",
+               f"vals_{tag} = vals_{tag}[np.isfinite(vals_{tag})]"]
+        if plan["style"] == "boxplot":
+            out += [f"box_{tag} = {target}.boxplot([vals_{tag}], {call})",
+                    f"bars_{tag} = [one for part in ('boxes', 'whiskers', "
+                    f"'caps', 'medians', 'means', 'fliers')",
+                    f"          for one in box_{tag}[part]]"]
+        else:
+            out += [f"box_{tag} = {target}.violinplot([vals_{tag}], {call})",
+                    f"bars_{tag} = list(box_{tag}['bodies'])",
+                    f"for one in bars_{tag}:",
+                    "    one.set_alpha(None)",
+                    f"    one.set_facecolor({plan['face']!r})",
+                    f"    one.set_edgecolor({plan['edge']!r})",
+                    f"    one.set_linewidth({plan['edgewidth']!r})",
+                    f"    one.set_hatch({plan['hatch']!r})"]
+            thin = max(plan["edgewidth"], 0.5)
+            marks = [(part, plan["edge"], plan["edgewidth"], "-")
+                     for part in ("cbars", "cmins", "cmaxes")]
+            if plan["quartiles"]:
+                low, high = plan["quartiles"]
+                out.append(f"box_{tag}['quartiles'] = {target}.vlines("
+                           f"{plan['place']!r}, {low!r}, {high!r})")
+                marks.append(("quartiles", plan["edge"], 4.0 * thin, "-"))
+            marks += [("cmeans", plan["edge"], thin, ":"),
+                      ("cmedians", plan["median_color"],
+                       plan["median_width"], "-")]
+            out += [f"for part, color, width, dash in {marks!r}:",
+                    f"    if part in box_{tag}:",
+                    f"        box_{tag}[part].set(color=color, "
+                    f"linewidth=width, linestyle=dash)",
+                    f"        bars_{tag}.append(box_{tag}[part])"]
+        out.append(f"curves[{name}] = bars_{tag}[0]")
         return out
 
     def _script_wireframe(self, main, tag, plan, z_log):
@@ -29241,6 +30388,22 @@ class PlotWindow(AfterGuard, tk.Toplevel):
                     out.append(f"yerr_{tag} = np.vstack(["
                                f"np.abs(np.asarray(DATA[{lit(str(lower))}], float)), "
                                f"np.abs(np.asarray(DATA[{lit(str(partner))}], float))])")
+                elif (err_type == "pair" and st == "errorbar_limits"
+                        and partner in self.df.columns):
+                    # the columns beside this one: where the bars end, the
+                    # upper and the lower limit
+                    ends = [f"np.asarray(DATA[{lit(str(one))}], float)"
+                            if one in self.df.columns
+                            else f"np.full_like({values}, np.nan)"
+                            for one in (partner, lower)]
+                    out += [f"high_{tag}, low_{tag} = {ends[0]}, {ends[1]}",
+                            f"yerr_{tag} = np.vstack([{values} - np.fmin("
+                            f"high_{tag}, low_{tag}), np.fmax(high_{tag}, "
+                            f"low_{tag}) - {values}])",
+                            f"yerr_{tag} = np.where(yerr_{tag} > 0, "
+                            f"yerr_{tag}, 0.0)",
+                            f"yerr_{tag}[:, np.isnan(high_{tag}) & "
+                            f"np.isnan(low_{tag})] = np.nan"]
                 elif err_type == "pair" and partner in self.df.columns:
                     # the column beside this one holds the standard deviation
                     out.append(f"yerr_{tag} = np.abs(np.asarray("
@@ -29324,6 +30487,8 @@ class PlotWindow(AfterGuard, tk.Toplevel):
                         column, tag, str(g_cfg.get("bar_label") or ""))
             elif st in SURFACE_STYLES:
                 out += self._script_surface(column, tag, target, x_data)
+            elif st in DISTRIBUTION_STYLES:
+                out += self._script_sample(column, tag, target)
             elif st == "pie":
                 p_cfg = self.pie_cfg.get(column, {})
                 values, labels = self.pie_values(column)
@@ -29466,11 +30631,22 @@ class PlotWindow(AfterGuard, tk.Toplevel):
                     # a patch of the colour scale, or a piece of the lines
                     sample = self.surface_sample(column)
                     if isinstance(sample, Line2D):
+                        marker = ""
+                        if str(sample.get_marker()) != "None":
+                            marker = (", marker=%s, markersize=%s, "
+                                      "markeredgecolor=%s, markeredgewidth=%s"
+                                      % (lit(str(sample.get_marker())),
+                                         lit(float(sample.get_markersize())),
+                                         lit(to_hex(
+                                             sample.get_markeredgecolor())),
+                                         lit(float(
+                                             sample.get_markeredgewidth()))))
                         samples = ("[Line2D([0], [0], color=%s, linewidth=%s, "
-                                   "linestyle=%s)]"
+                                   "linestyle=%s%s)]"
                                    % (lit(to_hex(sample.get_color())),
                                       lit(float(sample.get_linewidth())),
-                                      lit(str(sample.get_linestyle()))))
+                                      lit(str(sample.get_linestyle())),
+                                      marker))
                     else:
                         samples = ("[Rectangle((0, 0), 1, 1, facecolor=%s, "
                                    "edgecolor='none')]"
@@ -29725,6 +30901,7 @@ class PlotWindow(AfterGuard, tk.Toplevel):
                 "stairs_cfg": dict(self.stairs_cfg.get(y_col, {})),
                 "hist2d_cfg": dict(self.hist2d_cfg.get(y_col, {})),
                 "surface_cfg": dict(self.surface_cfg.get(y_col, {})),
+                "sample_cfg": dict(self.sample_cfg.get(y_col, {})),
                 "pie_cfg": dict(self.pie_cfg.get(y_col, {})),
                 "legend_pos": [float(state["pos"][0]), float(state["pos"][1])],
                 # still where the program put it: it may be stacked again
@@ -29945,6 +31122,8 @@ class PlotWindow(AfterGuard, tk.Toplevel):
                 self.hist2d_cfg[column] = dict(entry["hist2d_cfg"])
             if "surface_cfg" in entry:
                 self.surface_cfg[column] = dict(entry["surface_cfg"])
+            if "sample_cfg" in entry:
+                self.sample_cfg[column] = dict(entry["sample_cfg"])
             if "pie_cfg" in entry:
                 self.pie_cfg[column] = dict(entry["pie_cfg"])
             line.set_label(entry.get("label", line.get_label()))
@@ -29973,6 +31152,8 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         self._geometry3d_stale = True
         # the styles of the file decide whether the axes are drawn at all
         self.apply_style_axes()
+        self._refresh_x_label()
+        self.refresh_sample_names()
 
         # a histogram counted its bins again just now: the automatic range
         # follows those counts (a range that was set by hand is restored
@@ -30172,6 +31353,7 @@ class PlotWindow(AfterGuard, tk.Toplevel):
                 if right:
                     self.apply_axis("y2", {**self.axis_cfg["y2"],
                                            "label": str(right[0])}, redraw=False)
+        self.refresh_sample_names()
         self._pie_axes = None       # nothing was decided about the axes yet
         self.apply_style_axes()     # a pie window opens without axes
         self.apply_font_family()
@@ -30510,6 +31692,9 @@ class PlotWindow(AfterGuard, tk.Toplevel):
                              edgecolor="none")
         if style in SURFACE_STYLES:
             return self.surface_sample(column)
+        if style in DISTRIBUTION_STYLES:
+            parts = self.sample_parts.get(column) or []
+            return parts[0] if parts else line
         if style in BAR_STYLES:
             container = self.bar_containers.get(column)
         elif style == "histogram":
@@ -30534,7 +31719,20 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         cfg = {**self.default_surface_cfg(), **(self.surface_cfg.get(column)
                                                 or {})}
         middle = matplotlib.colormaps[self.surface_cmap_name(cfg)](0.5)
-        if self.series_style.get(column, self.plot_style) == "contour":
+        style = self.series_style.get(column, self.plot_style)
+        if style == SCATTER3D:
+            look = self.point3d_look(cfg, self.series[column].get_color())
+            return Line2D([0], [0], linestyle="none", marker=look["marker"],
+                          markersize=look["size"],
+                          color=look["color"] if look["onecolor"] else middle,
+                          markeredgecolor=(None if look["marker"] in ("+", "x")
+                                           else look["edge_color"]),
+                          markeredgewidth=look["edge_width"])
+        if style == STREAMPLOT:
+            look = self.stream_look(cfg, self.series[column].get_color())
+            return Line2D([0], [0], linewidth=look["width"],
+                          color=look["color"] if look["onecolor"] else middle)
+        if style in CONTOUR_LINE_STYLES:
             return Line2D([0], [0], linestyle=str(cfg.get("linestyle", "-")),
                           linewidth=float(cfg.get("linewidth", 1.2) or 1.2),
                           color=(safe_hex(cfg.get("color"), "#000000")
@@ -32754,7 +33952,7 @@ class PlotWindow(AfterGuard, tk.Toplevel):
     STYLE_CURVE_KEEP = ("column", "label", "auto_label", "axis",
                         "legend_locked")
     # ... and the settings of a curve that name columns of its sheet
-    STYLE_DATA_KEYS = {"surface_cfg": ("zcol",),
+    STYLE_DATA_KEYS = {"surface_cfg": ("zcol", "vcol"),
                        "error_cfg": ("type", "column", "value"),
                        "pie_cfg": ("names",)}
 
@@ -36927,6 +38125,7 @@ class PlotWindow(AfterGuard, tk.Toplevel):
                 # a pie reads no X column, so leaving it may bring the row
                 # numbers (or the first column) back to the X axis
                 self._refresh_x_label()
+                self.refresh_sample_names()
                 # a histogram carries its own counts: the range follows
                 self._rescale()
                 self.refresh_legend()
@@ -36990,6 +38189,12 @@ class PlotWindow(AfterGuard, tk.Toplevel):
                     self.swap_surface_axes()
                 self._rescale()      # flat cells reach beyond their points
 
+        def set_sample_cfg(cfg):
+            if column is not None and cfg != self.sample_cfg.get(column):
+                self.sample_cfg[column] = cfg
+                self.refresh_series_visuals(column)
+                self._rescale()      # other whiskers, other range
+
         def set_view3d(values):
             if self.ax3d is not None and self.set_view3d(**dict(values)):
                 self.draw()
@@ -37036,6 +38241,8 @@ class PlotWindow(AfterGuard, tk.Toplevel):
             on_pie_cfg=set_pie_cfg,
             surface_cfg=self.surface_cfg.get(column),
             on_surface_cfg=set_surface_cfg,
+            sample_cfg=self.sample_cfg.get(column),
+            on_sample_cfg=set_sample_cfg,
             view3d=dict(self.view3d),
             on_view3d=set_view3d,
             error_cfg=self.error_cfg.get(column),
@@ -37325,7 +38532,7 @@ It also answers a few questions on the command line:
 
 ## Version
 
-This is **APlot 1.15.0 (2026-12-25)**.  The number is written in one place
+This is **APlot 1.16.0 (2026-12-27)**.  The number is written in one place
 only, `APP_VERSION` near the top of `aplot.py` (with `APP_VERSION_DATE`
 beside it); the About window, `python3 aplot.py --version`, APlot.app on a
 Mac and every saved `.aplt` file (`application_version` in
@@ -37523,9 +38730,9 @@ Installing them:
   (once) - or in Terminal `xattr -dr com.apple.quarantine
   /Applications/APlot.app`.  "Read me first.txt" in the disk image says
   this, and the Quick Look extensions are in it as an optional `.zip`.
-* **.deb**: `sudo apt install ./aplot_1.15.0_amd64.deb` (a double click
+* **.deb**: `sudo apt install ./aplot_1.16.0_amd64.deb` (a double click
   opens it in the software installer too).  **.rpm**: `sudo dnf install
-  ./aplot-1.15.0-1.x86_64.rpm` (openSUSE: `sudo zypper install
+  ./aplot-1.16.0-1.x86_64.rpm` (openSUSE: `sudo zypper install
   --allow-unsigned-rpm ...`).  APlot is then in the applications menu,
   `aplot` starts it in a terminal, and the graph files have their icon and
   picture; it lives in `/usr/lib/aplot`, and even the thumbnailer runs on
@@ -37589,8 +38796,8 @@ updated with the newest `aplot.py` of the `main` branch, as always.
   the `.rpm` on Fedora and the `.msi` on Windows and tests each, and only
   then publishes the release with every package at once:
 
-        git tag -a v1.15.0 -m "APlot 1.15.0"
-        git push origin v1.15.0
+        git tag -a v1.16.0 -m "APlot 1.16.0"
+        git push origin v1.16.0
 
   (`Actions > Packages > Run workflow` builds and tests everything without
   a release; the packages are then downloads of that run.)  The releases
@@ -38416,10 +39623,21 @@ an immediate action with a style menu:
     so three Y columns make one curve and the next three the one after it.
     Everything else (the marker, the caps, the colours) works exactly as in
     the other error bar style.
+  * **Error Bar (Median, upper, lower limits)**: the bar reaches from the
+    **lower to the upper limit**, given as values - a minimum and a maximum,
+    say - and not as lengths.  Its columns are read **in threes**: `x`,
+    median, upper limit, lower limit, median, ...  Everything else works as
+    in the other error bar styles.
   * **Histogram**: The distribution of a column of raw values, counted by
     the diagram itself into a given number of bins (20 by default, set per
     curve in `Curve properties`). Every column is a sample of its own, and
     one single column is enough.
+  * **Box Plot**: The median, the quartiles, the whiskers and the outliers
+    of a column of raw values (`ax.boxplot`).  Every column - the first one
+    too - is a sample with a box of its own; the boxes stand side by side,
+    each over the name of its column.
+  * **Violin Plot**: The same samples as smooth outlines (`ax.violinplot`),
+    wide where the values crowd together.
   * **Stairs**: A stepped outline of the values (`ax.stairs`) - one flat
     tread per point instead of a straight line between two of them. The
     step may stand midway between two X values, at the X value itself or
@@ -38439,6 +39657,16 @@ an immediate action with a style menu:
     values written on them if wanted.
   * **Filled Contours**: The **bands between** those lines, each in one
     colour (`ax.contourf`), with or without the lines themselves.
+  * **Tricontour Lines** and **Filled Tricontours**: The same two pictures
+    over the **triangles** that join the points (`ax.tricontour`,
+    `ax.tricontourf`).  The points may lie anywhere; a grid of points is
+    joined into triangles too, where the two styles above follow its cells.
+  * **Streamplot**: The **streamlines** of a field of vectors
+    (`ax.streamplot`) - a flow, an electric field.  Four columns, **x, y, u,
+    v**: u and v are the X and the Y part of the vector at the point (x, y);
+    further threes (`y`, `u`, `v`, ...) are further fields.  matplotlib
+    needs an even grid: points that stand on one are taken as they are, an
+    uneven grid and scattered points are interpolated onto one.
   * **3D Surface**: The same x, y, z columns as a **surface in space**
     (`ax.plot_surface`): Z is the height over the X/Y plane, z = f(x, y).
     The surface is turned with the pointer, each of its three axes can be
@@ -38451,6 +39679,10 @@ an immediate action with a style menu:
     its height (with a colour bar); their number, width and style are set
     in its curve properties.  Points that stand on no grid are joined into
     the edges of triangles.
+  * **3D Scatter**: The same x, y, z columns as **points in space**
+    (`ax.scatter`), in any order, on the very axes of the 3D Surface.  Each
+    point has the colour of its height or all have one colour; the marker,
+    its size and its edge are set in the curve properties.
   * **Pie Chart**: The values of **one** column as slices of a circle
     (`ax.pie`). The first column of the table names the slices, the
     percentages can be written on them, and the pie may be turned, pulled
@@ -38780,7 +40012,11 @@ depends on the kind of diagram:
 | Line + Symbol, Line, Scatter, Bar Chart, Stacked Bar Chart, Grouped Bar Chart | `x`, `y1`, `y2`, `y3`, ... - one curve per column |
 | Error Bar (Median, SD) | `x`, `mean1`, `std1`, `mean2`, `std2`, ... - **in pairs** |
 | Error Bar (Median, +error, -error) | `x`, `mean1`, `up1`, `down1`, `mean2`, ... - **in threes** |
+| Error Bar (Median, upper, lower limits) | `x`, `median1`, `max1`, `min1`, `median2`, ... - **in threes** |
+| Colour Surface, Contours, Tricontours, 3D Surface, 3D Wireframe, 3D Scatter | `x`, `y`, `z`, `y2`, `z2`, ... - **in pairs** |
+| Streamplot | `x`, `y`, `u`, `v`, `y2`, `u2`, `v2`, ... - **in threes** |
 | Histogram | **every** column on its own: a sample of raw values that the diagram counts itself |
+| Box Plot, Violin Plot | **every** column on its own, the first one too: a sample of raw values |
 | Only the first column filled | that column is the **curve** and the X axis is the **row number** |
 | The first column holds **names** (no numbers at all) | every other column is a curve and the X axis is the **row number** |
 
@@ -38793,6 +40029,12 @@ far the bar reaches **up** from the second one and the fourth how far it
 reaches **down**, then the fifth column is the next curve.  Seven columns
 give **two** curves there.  Both lengths are taken as lengths, so a minus
 sign in front of the downward error changes nothing.
+
+The **(Median, upper, lower limits)** style reads the same threes, but its
+two columns hold the **values where the bar ends**: a median of 5 with the
+limits 7 and 4 has a bar from 4 to 7.  The larger of the two is the upper
+limit, whichever column it stands in.  An empty limit leaves out that half
+of the bar.
 
 **An empty column never begins a pair (or a group of three).**  A sheet
 nearly always carries a few blank columns at its end, and once a fitted
@@ -40500,15 +41742,20 @@ opening a window for each of them; the title of the window names the curve
 it shows.
 
 At the top of the dialog, a **Plot Style** dropdown selector allows switching the
-representation of any individual curve between all 17 styles: **Line +
+representation of any individual curve between all 24 styles: **Line +
 Symbol**, **Line**, **Scatter**, **Bar Chart**, **Stacked Bar Chart**,
 **Grouped Bar Chart**, **Error Bar (Median, SD)**,
-**Error Bar (Median, +error, -error)**, **Histogram**, **Stairs**,
+**Error Bar (Median, +error, -error)**,
+**Error Bar (Median, upper, lower limits)**, **Histogram**, **Box Plot**,
+**Violin Plot**, **Stairs**,
 **2D Histogram**, **Colour Surface (pcolor)**, **Contour Lines**,
-**Filled Contours**, **3D Surface**, **3D Wireframe** and **Pie Chart**.  A single curve switched to an error
+**Filled Contours**, **Tricontour Lines**, **Filled Tricontours**,
+**Streamplot**, **3D Surface**, **3D Wireframe**, **3D Scatter** and
+**Pie Chart**.  A single curve switched to an error
 bar style by hand reads the column after it (or the two columns after it)
 for its errors, and one switched to a surface or contour style reads the
-column after it for its Z values.  The dialog shows exactly
+column after it for its Z values (a streamplot the two after it, for U
+and V).  The dialog shows exactly
 the sections that style can use, and nothing else:
 
 | Style | Sections |
@@ -40521,14 +41768,21 @@ the sections that style can use, and nothing else:
 | Grouped Bar Chart | Legend, Bar properties |
 | Error Bar (Median, SD) | Legend, Marker, Line, Error bar properties |
 | Error Bar (Median, +error, -error) | Legend, Marker, Line, Error bar properties |
+| Error Bar (Median, upper, lower limits) | Legend, Marker, Line, Error bar properties |
 | Histogram | Legend, Histogram properties |
+| Box Plot | Legend, Box plot properties |
+| Violin Plot | Legend, Violin plot properties |
 | Stairs | Legend, Stairs properties |
 | 2D Histogram | Legend, 2D histogram properties |
 | Colour Surface (pcolor) | Legend, Colour scale (Z values), Colour surface properties |
 | Contour Lines | Legend, Colour scale (Z values), Contour properties |
 | Filled Contours | Legend, Colour scale (Z values), Contour properties |
+| Tricontour Lines | Legend, Colour scale (Z values), Contour properties |
+| Filled Tricontours | Legend, Colour scale (Z values), Contour properties |
+| Streamplot | Legend, Colour scale (speed), Streamplot properties |
 | 3D Surface | Legend, Colour scale (Z values), 3D surface properties |
 | 3D Wireframe | Legend, Colour scale (Z values), 3D wireframe properties |
+| 3D Scatter | Legend, Colour scale (Z values), 3D scatter properties |
 | Pie Chart | Legend, Pie properties |
 
 The dialog sections each have **their own check button as the title**: switched
@@ -40594,13 +41848,30 @@ switched on in `Curve properties` like any other.
   * `Opacity (0-1)`, `Edge width`, `Bar colour`, `Edge colour` and
     `Pattern` work exactly as they do for a bar chart (the edges start out
     white, which is what separates bars that touch).
+* **Box plot properties** and **Violin plot properties** (one section, for
+  the two styles):
+  * `Width` (1 fills the whole place of a column), `Fill colour`,
+    `Opacity (0-1)`, `Edge colour`, `Edge width` and `Pattern`.
+  * `Median line` with its colour and width, and `Mark the mean value`: a
+    white diamond in a box, a dotted line in a violin.
+  * Box plot: `Whiskers to` - the last value within 1.5 times the height of
+    the box (Tukey), the minimum and the maximum, the 5th and 95th or the
+    2nd and 98th percentile; `Cap width`, `Notches` (the confidence interval
+    of the median), and `Outliers` with their marker and size.
+  * Violin plot: `Smoothing` - 1 is matplotlib's own choice, less follows
+    the values more closely; `Mark the ends` - a line from the minimum to
+    the maximum; and a thick line from the lower to the upper quartile.
+  * The legend box is off to begin with, since the names stand on the X
+    axis.  In a diagram that also draws other styles the X axis keeps its
+    numbers, and the boxes stand at 1, 2, 3, ...
 * **Error Bar properties** (visible for Error Bars):
   * `Source`: determines how error bars are calculated:
     * `Next column (x, mean, std)` **(default)**: the column standing right
       after this one holds the length of the error bars - see
       `What the columns mean` above.  On a curve drawn as
       **(Median, +error, -error)** this one source means the **two**
-      columns after it: the error upwards and the error downwards.
+      columns after it: the error upwards and the error downwards - and as
+      **(Median, upper, lower limits)** the upper and the lower limit.
     * `Percentage`: symmetric error computed as a percentage of the Y value (e.g. ±5%).
     * `Fixed value`: constant symmetric error across all points (e.g. ±0.5).
     * `Standard deviation`: column standard deviation used as uniform error bounds.
@@ -40712,6 +41983,16 @@ switched on in `Curve properties` like any other.
   * `Shading`: `Flat` paints one cell of one colour around every point,
     `Smooth` blends the colours from point to point.
   * `Draw the edges of the cells`: a thin black line around every cell.
+* **Streamplot properties** (visible for Streamplots; the section above it is
+  called `Colour scale (speed)` there, and its first field names the U
+  column):
+  * `V values from`: the column with the Y part of the vectors - the one
+    after U to begin with.
+  * `Density`: how close the lines lie (1 to begin with, up to 6).
+  * `Line width`, `Arrows` (filled, open or none) and `Arrow size`.
+  * `Draw every line in one colour`, the `Line colour`; switched off (the
+    default), the lines take the colour of the speed.
+  * `Thicker lines where the flow is faster`.
 * **3D surface properties** (visible for 3D Surfaces; **3D wireframe
   properties** for a 3D Wireframe, with the same view and axes).  The
   surface is drawn on **axes of its own**, laid over the plot area; the
@@ -40724,6 +42005,10 @@ switched on in `Curve properties` like any other.
     `Line colour`, and `Draw every line in one colour` - switched off, every
     piece of a line takes the colour of its height from `Colour scale (Z
     values)`, and the colour bar can be switched on there.
+  * A **3D Scatter** (`3D scatter properties`) has the `Marker`, its `Size`,
+    `Edge width` and `Edge colour`, `Point colour` with `Draw every point in
+    one colour` - switched off (the default), every point takes the colour
+    of its height - and `Fade the points that are further away`.
   * `Elevation [deg]` and `Azimuth [deg]`: the two angles of the view -
     how high the eye stands over the X/Y plane (-90 to 90), and how far it
     has walked around the Z axis (-180 to 180).  30 and -60 to begin with.
@@ -40852,7 +42137,8 @@ switched on in `Curve properties` like any other.
     * the exported matplotlib program draws the surface, the view, the
       ranges and the labels - but not the places the labels were dragged
       to, which matplotlib works out again.
-* **Contour properties** (visible for Contour Lines and Filled Contours):
+* **Contour properties** (visible for Contour Lines, Filled Contours and the
+  two Tricontour styles, which can also `Draw the edges of the triangles`):
   * `Levels`: how many lines (or bands) are drawn, 10 to begin with.  They
     stand at round numbers, as the ticks of an axis do - or exactly evenly
     between `Lowest Z` and `Highest Z` when those are typed in.
@@ -40965,7 +42251,7 @@ perfectly possible.  The legend always mirrors what the curve looks like.
 One window with five tabs: **Title and fonts**, **X axis**, **Left Y
 axis**, **Right Y axis** and **Frame and origin**.  All of them are always
 there - the right hand page too, even while no curve is drawn against it.
-A surface in space (`3D Surface`, `3D Wireframe`) has three axes and no
+A diagram in space (`3D Surface`, `3D Wireframe`, `3D Scatter`) has three axes and no
 left or right side: its tabs are **X axis**, **Y axis** and **Z axis**,
 with no page for a right Y axis.
 
@@ -41235,7 +42521,7 @@ the commands of that diagram after a separator: `Axes properties...`,
     `0` here the X axis runs along zero, and positive and negative bars
     stand on its two sides.
 
-  A diagram in space (`3D Surface`, `3D Wireframe`) asks for three values,
+  A diagram in space (`3D Surface`, `3D Wireframe`, `3D Scatter`) asks for three values,
   X, Y and Z: the point all three axes run through.  matplotlib paints the
   axes in space before the surface, so a surface can hide a part of them.
 * The boxes start at `0` (at the low end on an axis of dates or a
@@ -41680,7 +42966,7 @@ made by hand.
 | `d.title(text, size, color)` | The title. |
 | `d.axis("x" / "y" / "y2", label, range=(low, high) or "auto", step, minor, scale, grid, tick_labels, tick_rotation, ...)` | An axis.  `tick_labels` writes texts at chosen ticks instead of the numbers: `(position, text)` pairs, or the texts alone for the positions 1, 2, 3 ... (a bar per row); `[]` gives the numbers back.  `tick_rotation` turns the numbers or the texts, in degrees (90 stands them upright). |
 | `d.curve(column, label, legend, color, width, linestyle, marker, markersize, style, axis, visible, bar, ...)` | A curve; `legend=False` takes its legend box away, `style` gives it a plot style of its own (symbols among lines), `axis="right"` puts it on the right Y axis.  `color` colours the bars of a bar chart or a histogram too; `bar={"width": 0.6, "alpha": 0.5, ...}` sets the bar settings (`width`, `color`, `alpha`, `edgecolor`, `edgewidth`, `hatch`). |
-| `d.surface(column, style, cmap, range, colorbar, bar_label, shading, levels, color, ...)` | The colour scale of a colour surface or contour plot; `color` draws contour lines in one colour. |
+| `d.surface(column, style, cmap, range, colorbar, bar_label, shading, levels, color, ...)` | The colour scale of a colour surface, contour plot, streamplot or 3D style; `color` draws contour lines, streamlines or 3D points in one colour. |
 | `d.legend(visible, position, size, step)` | The legend boxes, stacked from a corner (`"upper right"`, ...) or `"outside right"` of the plot area. |
 | `d.page(width, height, dpi)` | The page in cm. |
 | `d.state` | Everything else of the diagram, as it is written into the `.aplt` file. |
@@ -41880,6 +43166,7 @@ The numbers follow Semantic Versioning, `MAJOR.MINOR.PATCH` - see
 
 | Version | Date | What changed |
 | --- | --- | --- |
+| 1.16.0 | 2026-12-27 | **Seven more plot styles** (24 in all).  `3D Scatter` (`scatter3d`) draws x, y, z as points in space, with the view, the axes, the Z page and the colour scale of the other 3D styles; the points take the colour of their height or one colour.  `Tricontour Lines` and `Filled Tricontours` (`tricontour`, `tricontourf`) draw contours over the triangles that join the points, wherever these lie, with the settings of the colour surface and the contours; the edges of the triangles can be shown.  `Streamplot` (`streamplot`) reads x, y, u, v and draws the streamlines of the field, coloured by the speed; an uneven grid and scattered points are laid out on an even grid first.  `Box Plot` and `Violin Plot` (`boxplot`, `violinplot`) draw every column as a sample, side by side over the names of the columns.  `Error Bar (Median, upper, lower limits)` (`errorbar_limits`) reads the maximum and the minimum themselves instead of the lengths of the bar.  All of them are in Undo, the `.aplt` file, `Copy graph style`, the exported matplotlib program and the scripts (`aplot.Graph`).  On a low screen the lines of the plot style list stand closer, so that all of them show. |
 | 1.15.0 | 2026-12-25 | **The axes cross where you want them**: `Frame and origin` has a new section, `Origin`.  `Set origin` is `Automatic` (the axes on the edges of the plot area, as before) or `Custom`, which takes the value on the X axis where the Y axis stands and the value on the Y axis where the X axis stands - with `X intersects with Y axis at Y = 0` positive and negative bars stand on the two sides of the X axis.  A surface in space takes three values, the point its X, Y and Z axes run through.  The ticks, the numbers and the label move with their axis, the line stays at its value while the diagram is zoomed or gets new data, a value outside the range stands at the nearest end, and a closed frame keeps its four sides.  Undo, the `.aplt` file, `Copy graph style` and the exported matplotlib program know it too. |
 | 1.14.0 | 2026-12-23 | **Projects of other programs**: `File > Import other projects` is a submenu with `GraphPad Prism files (pzfx, prism)...` and `OriginLab project files (opj, opju)...`.  The project is read without the program: every data table or worksheet becomes a sheet (Origin's long names and units are the column names, Prism's sub-columns columns of their own), every graph a diagram with its curves, their styles, colours and symbols, the legend texts, the axis titles with their sub- and superscripts, the ranges, tick intervals and log scales, and the free labels as text boxes; a second Origin layer laid over the first is the right Y axis, Prism's mean and SD data are error bars.  A graph draws from its own sheets, glued together, when no other graph shares them; otherwise it gets a sheet with copies of its columns.  On an empty window the project is a new graph without a file (`Save` asks for a name, the other program's file is never written), beside work it is added; the first six diagrams are shown, the others wait in the `Window` menu; dropped files, the Finder and the command line import them too.  The readers (`opj_read.py`, `prism_read.py`) are written into `aplot.py`; `packaging/embed_readers.py` writes them in again after a change.  **Dates**: a column of dates (`2024-03-01`, `01.03.2024`, `3/1/2024`, `15-Nov-1998`, with a time of the day or without) is drawn on a time axis with dates at the ticks; `Axes properties` shows and takes dates, an interval of 28 or 360 days or more is whole months or years; sorting, glued sheets and the regression follow the days; Excel dates arrive as dates; the matplotlib script writes date ticks too. |
 | 1.13.3 | 2026-12-23 | **The list of the `Plot` button closes with a click elsewhere**: a click in a graph window or anywhere else in the main window closes the open list and does its own work at once - a right click on a graph opens its menu.  Before, on a Mac, the list held on to the pointer: the clicks of the other windows were lost and only `Esc` closed it.  The list also closes when another window of APlot takes the keyboard, and a second click on the arrow of the `Plot` button closes it instead of opening it again. |
@@ -46193,7 +47480,7 @@ class App:
                 "The ticked columns hold no numbers to plot.\n"
                 "Type some values into the table first.")
             return False
-        if style not in ("histogram", "pie") and len(columns) < 2:
+        if style not in (*SAMPLE_STYLES, "pie") and len(columns) < 2:
             switched_off = [name for name in list(self.df.columns)[1:]
                             if PlotWindow.has_numbers(self.df, name)]
             if switched_off:
@@ -46584,7 +47871,8 @@ class App:
             return False
         if not any(PlotWindow.has_numbers(data, name) for name in data.columns):
             return False
-        if window.plot_style not in ("histogram", "pie") and len(data.columns) < 2:
+        if window.plot_style not in (*SAMPLE_STYLES, "pie") \
+                and len(data.columns) < 2:
             # every Y column was unticked (for example while switching from
             # y_L to y_R): wait instead of drawing X against row numbers
             for tab_idx in chain:
@@ -46628,7 +47916,8 @@ class App:
 
         styles = {window.plot_style for window in windows}
         # while every open diagram counts its own columns, no Y tick is needed
-        if not self._plottable("histogram" if styles == {"histogram"} else None):
+        if not self._plottable("histogram" if styles <= set(SAMPLE_STYLES)
+                               else None):
             return 0
         if not self.shown_windows():
             # nothing on the screen to update: open a diagram (the closed
@@ -47821,6 +49110,12 @@ class Graph:
                         add(chosen)
                     elif column in order and order.index(column) + 1 < len(order):
                         add(order[order.index(column) + 1])
+                    if curve.get("plot_style", state.get("plot_style")) == STREAMPLOT:
+                        chosen = (curve.get("surface_cfg") or {}).get("vcol")
+                        if chosen:
+                            add(chosen)
+                        elif column in order and order.index(column) + 2 < len(order):
+                            add(order[order.index(column) + 2])
             for partners in (state.get("error_partner") or {},
                              state.get("error_partner_low") or {}):
                 for partner in partners.values():
@@ -48031,7 +49326,7 @@ class Diagram:
             # the bars keep colours of their own: they follow the curve, as
             # they do when a palette is applied in the window - an edge of
             # the colour of the bar stays so, another edge colour is kept
-            for key in ("bar_cfg", "histogram_cfg"):
+            for key in ("bar_cfg", "histogram_cfg", "sample_cfg"):
                 cfg = curve.get(key)
                 if cfg and "color" in cfg:
                     if cfg.get("edgecolor") == cfg["color"]:
@@ -48080,9 +49375,10 @@ class Diagram:
     def surface(self, column, *, style=None, cmap=None, range=None,
                 colorbar=None, bar_label=None, shading=None, levels=None,
                 color=None, linewidth=None, **more):
-        """The colour scale of a surface (pcolor, contour, contourf, 3D).
-        `range` (low, high) or "auto"; `color` draws contour lines in one
-        colour; `levels` the number of contour lines."""
+        """The colour scale of a surface (pcolor, contour, tricontour, their
+        filled kinds, streamplot, 3D).  `range` (low, high) or "auto";
+        `color` draws contour lines, streamlines or the points of a 3D
+        scatter in one colour; `levels` the number of contour lines."""
         curve = self._curve(column)
         cfg = curve.setdefault("surface_cfg", {})
         if style is not None:
@@ -48112,8 +49408,12 @@ class Diagram:
             cfg["levels"] = int(levels)
         if color is not None:
             cfg.update(onecolor=True, color=color)
+            prefix = {STREAMPLOT: "st_", SCATTER3D: "pt_"}.get(
+                curve.get("plot_style") or self.state.get("plot_style"))
+            if prefix:
+                cfg.update({prefix + "onecolor": True, prefix + "color": color})
         if linewidth is not None:
-            cfg["linewidth"] = float(linewidth)
+            cfg["linewidth"] = cfg["st_width"] = float(linewidth)
         cfg.update(more)
         return self
 

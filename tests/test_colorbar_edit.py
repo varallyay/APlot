@@ -96,7 +96,9 @@ grid = pd.DataFrame({"x": gx.ravel(), "y": gy.ravel(),
 # -- 1. every style: selected by a click, dragged, resized ---------------------
 # (the flat ones: a 3D surface has no bar to begin with - test_surface3d.py)
 for style in tuple(aplot.FLAT_SURFACE_STYLES) + ("hist2d",):
-    app.table.set_dataframe(grid, check_all=True)
+    # (a streamplot reads u and v: with v = 0 its speed is the size of z)
+    app.table.set_dataframe(grid.assign(v=0.0) if style == "streamplot"
+                            else grid, check_all=True)
     settle(2)
     plot = app.open_plot(style)
     settle(6)

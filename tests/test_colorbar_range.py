@@ -104,7 +104,9 @@ z_low, z_high = float(zs.min()), float(zs.max())
 
 # -- 1. the three x, y, z styles: the window of the bar sets the range ---------
 for style in aplot.FLAT_SURFACE_STYLES:
-    app.table.set_dataframe(grid, check_all=True)
+    # (a streamplot reads u and v: with v = 0 its speed is the size of z)
+    app.table.set_dataframe(grid.assign(v=0.0) if style == "streamplot"
+                            else grid, check_all=True)
     settle(2)
     plot = app.open_plot(style)
     settle(6)
