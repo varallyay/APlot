@@ -15695,6 +15695,17 @@ FIT_BLANK_COLUMN = " "          # the empty column between curve and parameters
 FIT_TAB_PREFIX = "Fit"
 
 
+def looks_like_fit_sheet(columns):
+    """True for the columns `Fit` writes: `A fit`, ..., `Parameter`, `A value`.
+
+    A file of 1.16.0 and before does not say which sheet is the answer of a
+    regression; the names of its columns do.
+    """
+    names = [str(one) for one in columns]
+    return FIT_NAME_COLUMN in names and any(
+        one.endswith(" fit") and f"{one[:-4]} value" in names for one in names)
+
+
 def rounded(value, digits=10):
     """A number kept to `digits` figures, so a cell is not a wall of noise."""
     try:
@@ -16837,6 +16848,7 @@ class DataTable(AfterGuard, ttk.Frame):
         # cells left out are; drawn by the same labels over the cells.
         self.cell_colors = {}
         self.plot_with_previous_var = tk.BooleanVar(value=False)
+        self.fit_sheet = False     # written by `Fit`: its columns are curves
         # the highlighted block of cells: (row0, col0, row1, col1)
         self.block = None
         self.anchor = (0, 0)            # where Shift+arrows measure from
@@ -21678,6 +21690,8 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         self.df = df
         # the columns that held dates: they arrive as day numbers
         self.date_columns = set(getattr(df, "attrs", {}).get("aplot_dates", ()))
+        # the fitted curves drawn over the data: never error bars of it
+        self.fit_columns = set(getattr(df, "attrs", {}).get("aplot_fits", ()))
         self.plot_style = plot_style
         self.series_style: dict = {}          # Y column name -> plot style code
         self.bar_containers: dict = {}        # Y column name -> BarContainer
@@ -24917,6 +24931,8 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         color = self._cycle_color(self._color_index)
         self._color_index += 1
         series_st = style or self.plot_style
+        if series_st in ERROR_STYLES and str(y_col) in self.fit_columns:
+            series_st = "line"      # a fitted curve has no error bars
         self.series_style[y_col] = series_st
 
         # a pie writes the names beside its slices: a box with one single
@@ -25238,10 +25254,20 @@ class PlotWindow(AfterGuard, tk.Toplevel):
             return found
         if self.series_style.get(column, self.plot_style) not in TRIPLE_STYLES:
             return None
-        names = [str(one) for one in self.df.columns]
+        return self._column_after(column, 2)
+
+    def _column_after(self, column, step):
+        """The column `step` places after this one in the table, or None.
+
+        A fitted curve drawn over the data is not a column of that data, so
+        it is never found as the error bars of a measurement.
+        """
         text = str(column)
+        names = [str(one) for one in self.df.columns]
+        if text not in self.fit_columns:
+            names = [one for one in names if one not in self.fit_columns]
         if text in names:
-            index = names.index(text) + 2
+            index = names.index(text) + step
             if index < len(names):
                 return names[index]
         return None
@@ -25257,13 +25283,7 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         found = self.error_partner.get(column)
         if found and found in self.df.columns:
             return found
-        names = [str(one) for one in self.df.columns]
-        text = str(column)
-        if text in names:
-            index = names.index(text) + 1
-            if index < len(names):
-                return names[index]
-        return None
+        return self._column_after(column, 1)
 
     def series_rows(self, column):
         """The rows of the table this curve was really drawn from.
@@ -29139,6 +29159,9 @@ class PlotWindow(AfterGuard, tk.Toplevel):
             if str(old) in dates:
                 dates.discard(str(old))
                 dates.add(str(new))
+            if str(old) in self.fit_columns:
+                self.fit_columns.discard(str(old))
+                self.fit_columns.add(str(new))
         for store in (self.error_partner, self.error_partner_low):
             for key in list(store):
                 value = store[key]
@@ -29281,6 +29304,14 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         # The three surface styles read their columns the same way, in
         # pairs: x, y, z, y, z, ... - the column after a curve is its Z.
         # A streamplot reads them in threes: x, y, u, v, y, u, v, ...
+        #
+        # The columns of a **Fit** sheet drawn over an error bar diagram stand
+        # outside the groups: three fits are three curves, not one curve with
+        # the other two as its limits.
+        fits = []
+        if self.plot_style in ERROR_STYLES:
+            fits = [one for one in rest if one in self.fit_columns]
+            rest = [one for one in rest if one not in self.fit_columns]
         step = 3 if self.plot_style in TRIPLE_STYLES else 2
         curves, partner, lower = [], {}, {}
         index = 0
@@ -29295,7 +29326,8 @@ class PlotWindow(AfterGuard, tk.Toplevel):
             if step == 3 and index + 2 < len(rest):
                 lower[mean] = rest[index + 2]
             index += step
-        return curves, partner, lower
+        drawn = set(curves + fits)      # ... in the order of the table
+        return [one for one in columns if one in drawn], partner, lower
 
     def _plot_data(self, _plot_cfg=None):
         columns = list(self.df.columns)
@@ -29370,6 +29402,8 @@ class PlotWindow(AfterGuard, tk.Toplevel):
             return False
         self.df = df
         self.date_columns = set(getattr(df, "attrs", {}).get("aplot_dates", ()))
+        # the fitted curves drawn over the data: never error bars of it
+        self.fit_columns = set(getattr(df, "attrs", {}).get("aplot_fits", ()))
         x_col = columns[0]
         self.x_col = x_col
         if layout is not None:
@@ -31134,6 +31168,7 @@ class PlotWindow(AfterGuard, tk.Toplevel):
             # the view of a surface in space
             "view3d": {key: (list(value) if isinstance(value, list) else value)
                        for key, value in self.view3d.items()},
+            "fit_columns": sorted(self.fit_columns),
             "error_partner": {str(mean): str(std)
                               for mean, std in self.error_partner.items()},
             # the second error column of `Error Bar (Median, +error, -error)`
@@ -31193,6 +31228,15 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         if isinstance(lows, dict):       # ...and which one the error downwards
             self.error_partner_low = {str(mean): str(low)
                                       for mean, low in lows.items()}
+        # 1.16.0 and before drew a fit in an error bar diagram as one more
+        # error bar curve, the fits after it as its bars.  A diagram saved
+        # then names no fits: they are plain lines again
+        mistaken = set()
+        if "fit_columns" not in state and self.plot_style in ERROR_STYLES:
+            mistaken = set(self.fit_columns)
+        for store in (self.error_partner, self.error_partner_low):
+            for name in mistaken:
+                store.pop(name, None)
 
         saved_series = state.get("series")
         if saved_series is not None:
@@ -31273,6 +31317,11 @@ class PlotWindow(AfterGuard, tk.Toplevel):
                                                line.get_markeredgecolor()))
             line.set_markeredgewidth(entry.get("markeredgewidth",
                                                line.get_markeredgewidth()))
+            if str(column) in mistaken \
+                    and self.series_style.get(column) in ERROR_STYLES:
+                self.series_style[column] = "line"
+                line.set_linestyle("-")
+                line.set_marker("None")
             line.set_visible(entry.get("visible", True))
             self.refresh_series_visuals(column)
             if entry.get("z") is not None:     # where it stands in the stack
@@ -39602,7 +39651,9 @@ the whole window fits.
 5. The new sheet has **`Plot with previous tab` ticked**, and the diagram is
    refreshed at once - the one place where a drawing is brought up to date
    without the `Update` button: the measurements keep their markers and the
-   fitted curve is drawn over them as a **smooth line**.
+   fitted curve is drawn over them as a **smooth line**.  Over an **error
+   bar** diagram too, every ticked column of the `Fit` sheet is a line of its
+   own - never the error bars of the fit before it.
 
 Everything in the new sheet is an ordinary sheet: the numbers can be edited,
 copied, saved with the graph and plotted in any style.
@@ -43319,7 +43370,7 @@ The numbers follow Semantic Versioning, `MAJOR.MINOR.PATCH` - see
 
 | Version | Date | What changed |
 | --- | --- | --- |
-| 1.16.1 | 2026-12-30 | **Quick Look is inside the APlot of the macOS `.dmg`**: the pictures of the graphs in the Finder and the Space bar preview of every diagram come with APlot, as on Linux - no second program, no Xcode.  APlot switches them on at its first start (macOS 12 or newer); `Settings > Quick Look` switches them off.  A separate `APlot Quick Look.app` of before is not needed any more, and APlot offers to remove it.  For an APlot that runs on your own Python the `APlotQuickLook` folder is still built with Xcode, but it is installed out of the Applications folder now. |
+| 1.16.1 | 2026-12-30 | **Quick Look is inside the APlot of the macOS `.dmg`**: the pictures of the graphs in the Finder and the Space bar preview of every diagram come with APlot, as on Linux - no second program, no Xcode.  APlot switches them on at its first start (macOS 12 or newer); `Settings > Quick Look` switches them off.  A separate `APlot Quick Look.app` of before is not needed any more, and APlot offers to remove it.  For an APlot that runs on your own Python the `APlotQuickLook` folder is still built with Xcode, but it is installed out of the Applications folder now.  **Several fits over an error bar diagram**: when the median, the maximum and the minimum were fitted together, only the first fit was drawn - the other two were read as its error bars.  Every ticked column of a `Fit` sheet is a line of its own now, and its `y_L` / `y_R` boxes switch it off and on; graphs saved before are read right as well. |
 | 1.16.0 | 2026-12-27 | **Seven more plot styles** (24 in all).  `3D Scatter` (`scatter3d`) draws x, y, z as points in space, with the view, the axes, the Z page and the colour scale of the other 3D styles; the points take the colour of their height or one colour.  `Tricontour Lines` and `Filled Tricontours` (`tricontour`, `tricontourf`) draw contours over the triangles that join the points, wherever these lie, with the settings of the colour surface and the contours; the edges of the triangles can be shown.  `Streamplot` (`streamplot`) reads x, y, u, v and draws the streamlines of the field, coloured by the speed; an uneven grid and scattered points are laid out on an even grid first.  `Box Plot` and `Violin Plot` (`boxplot`, `violinplot`) draw every column as a sample, side by side over the names of the columns.  `Error Bar (Median, upper, lower limits)` (`errorbar_limits`) reads the maximum and the minimum themselves instead of the lengths of the bar.  All of them are in Undo, the `.aplt` file, `Copy graph style`, the exported matplotlib program and the scripts (`aplot.Graph`).  On a low screen the lines of the plot style list stand closer, so that all of them show. |
 | 1.15.0 | 2026-12-25 | **The axes cross where you want them**: `Frame and origin` has a new section, `Origin`.  `Set origin` is `Automatic` (the axes on the edges of the plot area, as before) or `Custom`, which takes the value on the X axis where the Y axis stands and the value on the Y axis where the X axis stands - with `X intersects with Y axis at Y = 0` positive and negative bars stand on the two sides of the X axis.  A surface in space takes three values, the point its X, Y and Z axes run through.  The ticks, the numbers and the label move with their axis, the line stays at its value while the diagram is zoomed or gets new data, a value outside the range stands at the nearest end, and a closed frame keeps its four sides.  Undo, the `.aplt` file, `Copy graph style` and the exported matplotlib program know it too. |
 | 1.14.0 | 2026-12-23 | **Projects of other programs**: `File > Import other projects` is a submenu with `GraphPad Prism files (pzfx, prism)...` and `OriginLab project files (opj, opju)...`.  The project is read without the program: every data table or worksheet becomes a sheet (Origin's long names and units are the column names, Prism's sub-columns columns of their own), every graph a diagram with its curves, their styles, colours and symbols, the legend texts, the axis titles with their sub- and superscripts, the ranges, tick intervals and log scales, and the free labels as text boxes; a second Origin layer laid over the first is the right Y axis, Prism's mean and SD data are error bars.  A graph draws from its own sheets, glued together, when no other graph shares them; otherwise it gets a sheet with copies of its columns.  On an empty window the project is a new graph without a file (`Save` asks for a name, the other program's file is never written), beside work it is added; the first six diagrams are shown, the others wait in the `Window` menu; dropped files, the Finder and the command line import them too.  The readers (`opj_read.py`, `prism_read.py`) are written into `aplot.py`; `packaging/embed_readers.py` writes them in again after a change.  **Dates**: a column of dates (`2024-03-01`, `01.03.2024`, `3/1/2024`, `15-Nov-1998`, with a time of the day or without) is drawn on a time axis with dates at the ticks; `Axes properties` shows and takes dates, an interval of 28 or 360 days or more is whole months or years; sorting, glued sheets and the regression follow the days; Excel dates arrive as dates; the matplotlib script writes date ticks too. |
@@ -43706,6 +43757,7 @@ class App:
             self.add_tab(f"Data {len(self.tables) + 1}")
         for index, table in enumerate(self.tables):   # a clean sheet to fill
             table.plot_with_previous_var.set(False)
+            table.fit_sheet = False
             table.cell_formulas = {}
             table.excluded = set()
             table.cell_colors = {}
@@ -43776,6 +43828,7 @@ class App:
         for column in quiet_columns:
             table.set_column_axis(column, None)
         table.plot_with_previous_var.set(True)
+        table.fit_sheet = True
         self.notebook.select(source + 1)
         self._follow_active_tab()
         if plot:
@@ -46880,6 +46933,7 @@ class App:
             "plot_with_previous": bool(
                 getattr(table, "plot_with_previous_var", None)
                 and table.plot_with_previous_var.get()),
+            "fit_sheet": bool(getattr(table, "fit_sheet", False)),
             "cursor": tuple(getattr(table, "cursor", (0, 0))),
         }
 
@@ -46910,6 +46964,8 @@ class App:
         if snapshot.get("plot_with_previous") is not None:
             table.plot_with_previous_var.set(
                 bool(snapshot.get("plot_with_previous")))
+        if snapshot.get("fit_sheet") is not None:
+            table.fit_sheet = bool(snapshot["fit_sheet"])
         self.set_tab_color(index, snapshot.get("color"))
         self.notebook.tab(index, text=snapshot.get("name",
                                                    f"Data {index + 1}"))
@@ -47129,6 +47185,9 @@ class App:
                 "plot_with_previous": bool(
                     getattr(tab, "plot_with_previous_var", None)
                     and tab.plot_with_previous_var.get()),
+                # written by `Fit`: drawn over the data, every column of it
+                # is a curve of its own
+                "fit_sheet": bool(getattr(tab, "fit_sheet", False)),
                 "columns": [str(name) for name in df.columns],
                 "rows": rows,
                 "color": getattr(tab, "tab_color", None),
@@ -47281,6 +47340,8 @@ class App:
             table.plot_with_previous_var.set(True)
         else:
             table.plot_with_previous_var.set(False)
+        table.fit_sheet = bool(tab_data.get(
+            "fit_sheet", looks_like_fit_sheet(t_cols)))
 
         raw_formulas = tab_data.get("formulas") or {}
         loaded_formulas = {}
@@ -47955,6 +48016,12 @@ class App:
                 else:
                     dates.append(str(names.get(column, column)))
         merged.attrs["aplot_dates"] = dates
+        # the fitted curves among them; a `Fit` sheet at the head of the
+        # group is the data itself, and is read like any other sheet
+        merged.attrs["aplot_fits"] = [
+            str(name) for number, _own_x, names in parts[1:]
+            if getattr(self.tables[number], "fit_sheet", False)
+            for name in names.values()]
         return merged
 
     def plot_layout(self, index=None):
@@ -49180,6 +49247,8 @@ def _sheet_entry(frame, name="Data 1", old=None):
         entry["name"] = old.get("name", entry["name"])
         entry["color"] = old.get("color")
         entry["plot_with_previous"] = bool(old.get("plot_with_previous"))
+        if "fit_sheet" in old:
+            entry["fit_sheet"] = bool(old["fit_sheet"])
         axes = old.get("axes") or {}
         entry["axes"] = {c: axes[c] for c in entry["columns"] if c in axes}
     return entry

@@ -978,7 +978,9 @@ the whole window fits.
 5. The new sheet has **`Plot with previous tab` ticked**, and the diagram is
    refreshed at once - the one place where a drawing is brought up to date
    without the `Update` button: the measurements keep their markers and the
-   fitted curve is drawn over them as a **smooth line**.
+   fitted curve is drawn over them as a **smooth line**.  Over an **error
+   bar** diagram too, every ticked column of the `Fit` sheet is a line of its
+   own - never the error bars of the fit before it.
 
 Everything in the new sheet is an ordinary sheet: the numbers can be edited,
 copied, saved with the graph and plotted in any style.
