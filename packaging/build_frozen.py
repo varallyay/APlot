@@ -143,6 +143,63 @@ def pyinstaller(icon):
     return out
 
 
+def build_quicklook():
+    """The two Quick Look extensions (APlotQuickLook.zip: Swift, built with
+    the Xcode of this Mac), and the rights they are signed with."""
+    source = HERE / "upstream" / "APlotQuickLook.zip"
+    if not source.is_file():
+        source = ROOT / "APlotQuickLook.zip"
+    work = WORK / "quicklook"
+    if work.exists():
+        shutil.rmtree(work)
+    with zipfile.ZipFile(source) as zipped:
+        zipped.extractall(work)
+    folder = work / "APlotQuickLook"
+    # (no icon: only the extensions are used, not the program around them)
+    run(["sh", "build.sh"], cwd=folder, env=dict(os.environ, APLOT="none"))
+    extensions = sorted((folder / "build").glob("*.app/Contents/PlugIns/*.appex"))
+    if len(extensions) != 2:
+        sys.exit(f"Two Quick Look extensions were expected, not {extensions}")
+    return extensions, folder / "Resources" / "Extension.entitlements"
+
+
+def add_quicklook(bundle):
+    """Put the Quick Look extensions into APlot.app and sign them.
+
+    Never with `codesign --deep`: that signs them again without the App
+    Sandbox, and macOS then ignores them without a word."""
+    extensions, rights = build_quicklook()
+    plugins = bundle / "Contents" / "PlugIns"
+    plugins.mkdir(exist_ok=True)
+    for one in extensions:
+        target = plugins / one.name
+        shutil.copytree(one, target, symlinks=True)
+        # the version of APlot: of two copies macOS takes the newer one
+        path = target / "Contents" / "Info.plist"
+        with open(path, "rb") as handle:
+            info = plistlib.load(handle)
+        info.update(CFBundleShortVersionString=VERSION, CFBundleVersion=VERSION)
+        with open(path, "wb") as handle:
+            plistlib.dump(info, handle)
+        run(["codesign", "--force", "--sign", "-", "--entitlements", rights, target])
+
+
+def check_quicklook(bundle):
+    """The signature of the finished APlot.app holds, and the extensions
+    kept the App Sandbox; stops the build otherwise."""
+    run(["codesign", "--verify", "--deep", "--strict", bundle])
+    extensions = sorted((bundle / "Contents" / "PlugIns").glob("*.appex"))
+    if len(extensions) != 2:
+        sys.exit(f"{bundle} has {len(extensions)} Quick Look extensions, not 2")
+    for one in extensions:
+        said = subprocess.run(["codesign", "-d", "--entitlements", "-", "--xml",
+                               str(one)], capture_output=True, check=True).stdout
+        if not plistlib.loads(said or plistlib.dumps({})).get(
+                "com.apple.security.app-sandbox"):
+            sys.exit(f"{one.name} lost its App Sandbox: macOS would ignore it")
+        print(f"   {one.name}: signed, in the App Sandbox")
+
+
 def finish_macos(out):
     bundle = out / f"{NAME}.app"
     contents = bundle / "Contents"
@@ -161,6 +218,9 @@ def finish_macos(out):
                  contents / "Resources" / f"{aplot.DOCUMENT_ICON_NAME}.icns")
     # changed after PyInstaller signed it: signed again (ad hoc)
     run(["codesign", "--force", "--deep", "--sign", "-", bundle])
+    # then the extensions, and the application around them once more
+    add_quicklook(bundle)
+    run(["codesign", "--force", "--sign", "-", bundle])
     volume = WORK / "volume"
     if volume.exists():
         shutil.rmtree(volume)
@@ -169,11 +229,7 @@ def finish_macos(out):
     (volume / "Applications").symlink_to("/Applications")
     (volume / "Read me first.txt").write_text(MAC_README.format(
         version=VERSION, homepage=aplot.UPDATE_PAGE), encoding="utf-8")
-    quicklook = HERE / "upstream" / "APlotQuickLook.zip"
-    if not quicklook.is_file():
-        quicklook = ROOT / "APlotQuickLook.zip"
-    if quicklook.is_file():
-        shutil.copy2(quicklook, volume / "APlot Quick Look (optional).zip")
+    check_quicklook(volume / bundle.name)
     arch = platform.machine() or "mac"
     target = DIST / f"{NAME}-{VERSION}-macOS-{arch}.dmg"
     if target.exists():
@@ -210,9 +266,12 @@ down to "APlot was blocked" and press Open Anyway (once).  Or in Terminal:
 APlot brings itself up to date from GitHub (Help > Check for updates...);
 the new versions go to ~/Library/Application Support/APlot.
 
-"APlot Quick Look (optional).zip": the extensions that show the first
-diagram of a graph as its icon in the Finder, and every diagram with the
-Space bar - built with Xcode (see the README.md inside).
+The graphs in the Finder: this APlot has the Quick Look extensions inside.
+After its first start from the Applications folder the Finder shows the
+first diagram of a graph as its icon, and the Space bar shows every diagram
+(macOS 12 or newer).  Settings > Quick Look in APlot switches them off.  If
+nothing appears, look at System Settings > General > Login Items &
+Extensions > Quick Look: both APlot extensions must be on there.
 
 More:  {homepage}
 """

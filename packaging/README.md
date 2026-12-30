@@ -6,7 +6,7 @@ In short - every released package carries its own Python:
 | Command | Where | Makes |
 | --- | --- | --- |
 | `python packaging/build_frozen.py` | Windows | the portable `.zip`, and the folder of the `.msi` |
-| `python packaging/build_frozen.py --self-test` | macOS | the `.dmg` (of the Mac's processor) |
+| `python packaging/build_frozen.py --self-test` | macOS, with Xcode | the `.dmg` (of the Mac's processor), Quick Look extensions inside |
 | `python packaging/build_frozen.py --self-test` | Linux | the folder of the `.deb` and the `.rpm` |
 | `python3 packaging/build_packages.py deb rpm --linux <tar.gz>` | Linux | the `.deb` and the `.rpm` |
 | `python3 packaging/build_packages.py msi --windows <zip>` | Linux | the `.msi` |
@@ -27,6 +27,10 @@ published release takes no more files).
   `PACKAGED` beside the program), hands a portable APlot over to a newer
   copy of the user, and runs the helper scripts of the `.deb` and `.rpm`
   (`--script`)
+* `test_quicklook.py` - the Quick Look test of the `.dmg` on GitHub: the
+  installed APlot switches its extensions on, and `macos/thumbnail.swift`
+  asks macOS for the picture of a graph.  It changes the Quick Look of the
+  Mac it runs on
 * `windows/launcher.c` - `APlot.exe` of the light `.msi`; it finds a Python
   with numpy, pandas and matplotlib (conda first) and starts `aplot.py`
 

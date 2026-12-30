@@ -92,6 +92,18 @@ jobs:
       - name: Build and self-test (macOS)
         if: runner.os == 'macOS'
         run: python packaging/build_frozen.py --self-test
+      - name: Quick Look test (macOS, the APlot of the .dmg installed)
+        if: runner.os == 'macOS'
+        run: |
+          hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/dmg" packaging/dist/APlot-*.dmg
+          ditto "$RUNNER_TEMP/dmg/APlot.app" /Applications/APlot.app
+          hdiutil detach "$RUNNER_TEMP/dmg"
+          swiftc packaging/macos/thumbnail.swift -o "$RUNNER_TEMP/thumbnail"
+          report="$PWD/quicklook-report.txt"
+          /Applications/APlot.app/Contents/MacOS/APlot --script "$PWD/packaging/test_quicklook.py" \
+            "$report" "$RUNNER_TEMP/thumbnail" || true
+          cat "$report"
+          grep -q "ALL OK" "$report"
       - name: Build and self-test (Linux)
         if: runner.os == 'Linux'
         run: xvfb-run -a python packaging/build_frozen.py --self-test
@@ -259,7 +271,7 @@ jobs:
           print("Every package carries its own Python - nothing else to install:")
           print()
           print(f"* **Windows**: `APlot-{version}-Windows-portable.zip` - unpack anywhere (a server too) and start `APlot.exe`, nothing is installed; or `APlot-{version}-Windows.msi`, installed for the user (Start menu, `.aplt` files).")
-          print(f"* **macOS**: `APlot-{version}-macOS-arm64.dmg` (Apple Silicon) or `-x86_64.dmg` (Intel).")
+          print(f"* **macOS**: `APlot-{version}-macOS-arm64.dmg` (Apple Silicon) or `-x86_64.dmg` (Intel); the Finder shows the graphs after the first start (Quick Look, macOS 12 or newer).")
           print(f"* **Linux**: `aplot_{version}_amd64.deb` (Debian, Ubuntu, Mint...) or `aplot-{version}-1.x86_64.rpm` (Fedora, openSUSE, RHEL...).")
           print()
           print("A plain `aplot.py` (run with your own Python) updates itself from the `main` branch as before.")

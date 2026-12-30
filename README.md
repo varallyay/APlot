@@ -43,7 +43,7 @@ It also answers a few questions on the command line:
 
 ## Version
 
-This is **APlot 1.16.0 (2026-12-27)**.  The number is written in one place
+This is **APlot 1.16.1 (2026-12-30)**.  The number is written in one place
 only, `APP_VERSION` near the top of `aplot.py` (with `APP_VERSION_DATE`
 beside it); the About window, `python3 aplot.py --version`, APlot.app on a
 Mac and every saved `.aplt` file (`application_version` in
@@ -152,7 +152,9 @@ the version is the newest, nothing is said at all.
   files of `--install-desktop` (icons, thumbnails, previews, the Space bar
   viewer; an install for every user is mentioned with the `sudo` command
   that renews it), on a **Mac** the `APlot.app` the program runs in.
-* **The Quick Look extensions of a Mac** are built with Xcode, so they
+* **The Quick Look extensions of a Mac** are inside the APlot of the
+  `.dmg` and are updated with it.  For an APlot that runs on your own
+  Python they are built with Xcode, so they
   cannot simply be replaced: when an update brings new ones, it unpacks
   the `APlotQuickLook` folder beside the download, in
   `~/.aplot/updates/<version>`, and says exactly what to type in Terminal
@@ -240,10 +242,13 @@ Installing them:
   press Done, then System Settings > Privacy & Security > **Open Anyway**
   (once) - or in Terminal `xattr -dr com.apple.quarantine
   /Applications/APlot.app`.  "Read me first.txt" in the disk image says
-  this, and the Quick Look extensions are in it as an optional `.zip`.
-* **.deb**: `sudo apt install ./aplot_1.16.0_amd64.deb` (a double click
+  this.  The **Quick Look extensions** are inside this APlot: after its
+  first start the Finder shows the picture of every graph, and the Space
+  bar every diagram (macOS 12 or newer; `Settings > Quick Look` switches
+  them off).
+* **.deb**: `sudo apt install ./aplot_1.16.1_amd64.deb` (a double click
   opens it in the software installer too).  **.rpm**: `sudo dnf install
-  ./aplot-1.16.0-1.x86_64.rpm` (openSUSE: `sudo zypper install
+  ./aplot-1.16.1-1.x86_64.rpm` (openSUSE: `sudo zypper install
   --allow-unsigned-rpm ...`).  APlot is then in the applications menu,
   `aplot` starts it in a terminal, and the graph files have their icon and
   picture; it lives in `/usr/lib/aplot`, and even the thumbnailer runs on
@@ -307,8 +312,8 @@ updated with the newest `aplot.py` of the `main` branch, as always.
   the `.rpm` on Fedora and the `.msi` on Windows and tests each, and only
   then publishes the release with every package at once:
 
-        git tag -a v1.16.0 -m "APlot 1.16.0"
-        git push origin v1.16.0
+        git tag -a v1.16.1 -m "APlot 1.16.1"
+        git push origin v1.16.1
 
   (`Actions > Packages > Run workflow` builds and tests everything without
   a release; the packages are then downloads of that run.)  The releases
@@ -573,9 +578,22 @@ diagrams** (see `4. Files`).  To make the Finder show the picture - the
 first diagram of the file - as the icon of the file, and show every
 diagram, one page each, when the Space bar is pressed, macOS needs two
 small **Quick Look extensions**.
+
+**The APlot of the `.dmg` has them inside.**  It tells macOS about them at
+its first start from the Applications folder (macOS 12 or newer), and
+`Settings > Quick Look` switches them off and on.  They can also be
+switched in System Settings > General > Login Items & Extensions > Quick
+Look, and APlot leaves that choice alone.  When the separate `APlot Quick
+Look.app` of an earlier version is still there, APlot offers once to remove
+it.
+
+**An APlot that runs on your own Python** (`aplot.py`, or the `APlot.app`
+made from it) needs them beside it.
 They cannot be written in Python: they are in the separate
 `APlotQuickLook` folder, in Swift, with a script that builds and installs
-them - Xcode (free in the App Store) is all it needs:
+them - Xcode (free in the App Store) is all it needs.  They go to
+`~/Library/Application Support/APlot`, so that no second APlot appears
+among the applications:
 
     cd APlotQuickLook
     sh build.sh
@@ -4357,8 +4375,8 @@ still there.
 
 The picture is what a file manager needs to show the graph instead of a
 blank page.  The file managers do not look into an unknown container by
-themselves: a small viewer extension on macOS (the `APlotQuickLook`
-folder, see `The picture of the graph in the Finder`), a thumbnailer entry
+themselves: a small viewer extension on macOS (inside the APlot of the
+`.dmg`, or from the `APlotQuickLook` folder, see `The picture of the graph in the Finder`), a thumbnailer entry
 on Linux (installed with APlot, see `The graph files on a
 Linux desktop`) or a thumbnail handler on Windows has to be installed, and each of
 them only has to copy this one picture out.  It is drawn 2048 pixels

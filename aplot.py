@@ -136,7 +136,7 @@ BatchExportDialog        File > Batch export from template...
 
 Version
 -------
-1.16.0 (2026-12-27) - see `APP_VERSION` below and VERSION_HISTORY.md (the
+1.16.1 (2026-12-30) - see `APP_VERSION` below and VERSION_HISTORY.md (the
 same text as VERSION_HISTORY in this file).  Numbers follow Semantic Versioning: MAJOR.MINOR.PATCH.
 
 Developer
@@ -163,6 +163,7 @@ import io
 import json
 import math
 import os
+import plistlib
 import re
 import shlex
 import shutil
@@ -369,13 +370,13 @@ APP_WM_CLASS = "Aplot"
 # Each release also gets a line in VERSION_HISTORY (and VERSION_HISTORY.md), the
 # date below, the same number in the description at the top of this file -
 # and, with git, a tag: `git tag -a v1.0.0 -m "APlot 1.0.0"`.
-APP_VERSION = "1.16.0"
-APP_VERSION_DATE = "2026-12-27"
+APP_VERSION = "1.16.1"
+APP_VERSION_DATE = "2026-12-30"
 __version__ = APP_VERSION
 # The Quick Look extensions of a Mac (the APlotQuickLook folder) have their
 # own number: it is raised only when that folder changes, so an update of
 # APlot knows whether they have to be built and installed again.
-QUICKLOOK_VERSION = "1.0.0"
+QUICKLOOK_VERSION = "1.1.0"
 # who made it: the end of the description at the top, and the About window
 DEVELOPER = ("Zoltán Várallyay, PhD\n"
              "with the help of AI technology (Antigravity, Claude)")
@@ -2235,6 +2236,15 @@ DEFAULTS = {
     "updates": {
         "auto_check": True,          # look on GitHub once a week, at start
     },
+    # the pictures in the Finder and the Space bar (the APlot of the .dmg)
+    "quicklook": {
+        "enabled": True,
+    },
+    # not shown: which copy of APlot has set them up ("version|place"),
+    # what they were switched to, and whether the old add-on was asked about
+    "quicklook_state": {
+        "installed": "", "switched": "", "asked_old": False,
+    },
     # the questions before a step that Undo can take back: each can be
     # switched off in its own window ("Don't ask me again") and on here
     "confirm": {
@@ -2440,6 +2450,10 @@ SETTINGS_SPEC = [
     ]),
     ("updates", "Updates", [
         ("auto_check", "Look for a new version once a week", "bool"),
+    ]),
+    ("quicklook", "Quick Look", [
+        ("enabled", "Show the graphs in the Finder and with the Space bar",
+         "bool"),
     ]),
     ("confirm", "Questions", [
         ("delete_rows", "Ask before deleting rows", "bool"),
@@ -2997,6 +3011,125 @@ def register_with_launch_services(bundle):
     except (OSError, subprocess.SubprocessError):
         return False
     return done.returncode == 0
+
+
+# --------------------------------------------------------------------------
+# Quick Look on a Mac: the pictures in the Finder and the Space bar
+# --------------------------------------------------------------------------
+# The APlot.app of the .dmg carries the two extensions of the APlotQuickLook
+# folder in Contents/PlugIns (packaging/build_frozen.py builds them).  macOS
+# has to be told about them, and to use them: APlot does that at its first
+# start, and again when it was updated or moved.
+QUICKLOOK_ID = "hu.feti.aplot.quicklook"
+QUICKLOOK_ADDON = "APlot Quick Look.app"    # the separate program of before
+PLUGINKIT = "/usr/bin/pluginkit"
+
+
+def _quiet_run(command, timeout=30):
+    """Run a small tool of the system; (exit code, what it printed)."""
+    try:
+        done = subprocess.run([str(one) for one in command],
+                              capture_output=True, text=True, errors="replace",
+                              timeout=timeout)
+    except (OSError, subprocess.SubprocessError):
+        return 1, ""
+    return done.returncode, done.stdout or ""
+
+
+def quicklook_extensions(executable=None, platform=None):
+    """The Quick Look extensions inside this very APlot.app (the one of the
+    .dmg); [] for every other APlot, and for one that is only looked at -
+    started from the disk image, or from the place macOS moves a downloaded
+    program to before it is put into Applications."""
+    if (platform or sys.platform) != "darwin" or not os.environ.get(FROZEN_MARK):
+        return []
+    try:
+        contents = Path(executable or sys.executable).resolve().parent.parent
+    except (OSError, ValueError):
+        return []
+    if contents.name != "Contents" or contents.parent.suffix != ".app":
+        return []
+    if str(contents).startswith("/Volumes/") or "/AppTranslocation/" in str(contents):
+        return []
+    return sorted((contents / "PlugIns").glob("*.appex"))
+
+
+def quicklook_identifier(bundle):
+    """The CFBundleIdentifier of an application or an extension, or ""."""
+    try:
+        with open(Path(bundle) / "Contents" / "Info.plist", "rb") as handle:
+            return str(plistlib.load(handle).get("CFBundleIdentifier") or "")
+    except (OSError, ValueError, plistlib.InvalidFileException):
+        return ""
+
+
+def quicklook_state(identifier, run=_quiet_run):
+    """What macOS says about one extension: "on", "off", "known" (neither
+    chosen) or "" when it does not know it."""
+    for line in run([PLUGINKIT, "-m", "-i", identifier])[1].splitlines():
+        if identifier in line:
+            return {"+": "on", "-": "off"}.get(line.strip()[:1], "known")
+    return ""
+
+
+def set_up_quicklook(extensions, switch=None, run=_quiet_run, wait=0.5, tries=20):
+    """Tell macOS about the extensions of this APlot.app, and switch them
+    on or off (`switch` True or False; None leaves what the user chose in
+    the System Settings).  True when macOS says it is so.
+
+    macOS takes its time: an extension it has just been told about may not
+    be there yet when it is asked to use it, so that is tried again."""
+    if not extensions:
+        return False
+    bundle = extensions[0].parents[2]
+    if switch is not False:
+        run([LSREGISTER, "-f", bundle], timeout=60)
+        for one in extensions:
+            run([PLUGINKIT, "-a", one])
+    good = True
+    for identifier in map(quicklook_identifier, extensions):
+        for attempt in range(tries):
+            state = quicklook_state(identifier, run)
+            if switch is None and state:
+                break
+            if switch is not None and state == ("on" if switch else "off"):
+                break
+            if switch is False and not state:
+                break                       # not known: nothing to switch off
+            if state and switch is not None:
+                run([PLUGINKIT, "-e", "use" if switch else "ignore",
+                     "-i", identifier])
+            time.sleep(wait)
+        else:
+            good = False
+    # the Finder forgets the pictures it made before, and asks again
+    run(["/usr/bin/qlmanage", "-r"])
+    run(["/usr/bin/qlmanage", "-r", "cache"])
+    return good
+
+
+def old_quicklook_addons(folders=None):
+    """The separate `APlot Quick Look.app` that carried the extensions
+    before they came inside APlot, wherever its install.sh put it."""
+    home = Path.home()
+    folders = folders or (home / "Applications", Path("/Applications"),
+                          home / "Library" / "Application Support" / APP_NAME)
+    return [place / QUICKLOOK_ADDON for place in map(Path, folders)
+            if not (place / QUICKLOOK_ADDON).is_symlink()
+            and quicklook_identifier(place / QUICKLOOK_ADDON) == QUICKLOOK_ID]
+
+
+def remove_quicklook_addon(bundle, run=_quiet_run):
+    """Take one of them away; OSError when that is not allowed."""
+    bundle = Path(bundle)
+    if quicklook_identifier(bundle) != QUICKLOOK_ID:
+        raise OSError(f"{bundle} is not {QUICKLOOK_ADDON}")
+    if not os.access(bundle.parent, os.W_OK):
+        raise PermissionError(f"{bundle.parent} may not be written")
+    for one in sorted((bundle / "Contents" / "PlugIns").glob("*.appex")):
+        run([PLUGINKIT, "-r", one])
+    run([LSREGISTER, "-u", bundle], timeout=60)
+    shutil.rmtree(bundle)
 
 
 # --------------------------------------------------------------------------
@@ -10827,6 +10960,8 @@ class SettingsDialog(ToolDialog):
         notebook.pack(fill="both", expand=True)
         self.notebook = notebook
         for section, title, fields in SETTINGS_SPEC:
+            if section == "quicklook" and not quicklook_extensions():
+                continue           # only the APlot of the macOS .dmg has them
             page = ttk.Frame(notebook, padding=12)
             notebook.add(page, text=title)
             for row, entry in enumerate(fields):
@@ -38532,7 +38667,7 @@ It also answers a few questions on the command line:
 
 ## Version
 
-This is **APlot 1.16.0 (2026-12-27)**.  The number is written in one place
+This is **APlot 1.16.1 (2026-12-30)**.  The number is written in one place
 only, `APP_VERSION` near the top of `aplot.py` (with `APP_VERSION_DATE`
 beside it); the About window, `python3 aplot.py --version`, APlot.app on a
 Mac and every saved `.aplt` file (`application_version` in
@@ -38641,7 +38776,9 @@ the version is the newest, nothing is said at all.
   files of `--install-desktop` (icons, thumbnails, previews, the Space bar
   viewer; an install for every user is mentioned with the `sudo` command
   that renews it), on a **Mac** the `APlot.app` the program runs in.
-* **The Quick Look extensions of a Mac** are built with Xcode, so they
+* **The Quick Look extensions of a Mac** are inside the APlot of the
+  `.dmg` and are updated with it.  For an APlot that runs on your own
+  Python they are built with Xcode, so they
   cannot simply be replaced: when an update brings new ones, it unpacks
   the `APlotQuickLook` folder beside the download, in
   `~/.aplot/updates/<version>`, and says exactly what to type in Terminal
@@ -38729,10 +38866,13 @@ Installing them:
   press Done, then System Settings > Privacy & Security > **Open Anyway**
   (once) - or in Terminal `xattr -dr com.apple.quarantine
   /Applications/APlot.app`.  "Read me first.txt" in the disk image says
-  this, and the Quick Look extensions are in it as an optional `.zip`.
-* **.deb**: `sudo apt install ./aplot_1.16.0_amd64.deb` (a double click
+  this.  The **Quick Look extensions** are inside this APlot: after its
+  first start the Finder shows the picture of every graph, and the Space
+  bar every diagram (macOS 12 or newer; `Settings > Quick Look` switches
+  them off).
+* **.deb**: `sudo apt install ./aplot_1.16.1_amd64.deb` (a double click
   opens it in the software installer too).  **.rpm**: `sudo dnf install
-  ./aplot-1.16.0-1.x86_64.rpm` (openSUSE: `sudo zypper install
+  ./aplot-1.16.1-1.x86_64.rpm` (openSUSE: `sudo zypper install
   --allow-unsigned-rpm ...`).  APlot is then in the applications menu,
   `aplot` starts it in a terminal, and the graph files have their icon and
   picture; it lives in `/usr/lib/aplot`, and even the thumbnailer runs on
@@ -38796,8 +38936,8 @@ updated with the newest `aplot.py` of the `main` branch, as always.
   the `.rpm` on Fedora and the `.msi` on Windows and tests each, and only
   then publishes the release with every package at once:
 
-        git tag -a v1.16.0 -m "APlot 1.16.0"
-        git push origin v1.16.0
+        git tag -a v1.16.1 -m "APlot 1.16.1"
+        git push origin v1.16.1
 
   (`Actions > Packages > Run workflow` builds and tests everything without
   a release; the packages are then downloads of that run.)  The releases
@@ -39062,9 +39202,22 @@ diagrams** (see `4. Files`).  To make the Finder show the picture - the
 first diagram of the file - as the icon of the file, and show every
 diagram, one page each, when the Space bar is pressed, macOS needs two
 small **Quick Look extensions**.
+
+**The APlot of the `.dmg` has them inside.**  It tells macOS about them at
+its first start from the Applications folder (macOS 12 or newer), and
+`Settings > Quick Look` switches them off and on.  They can also be
+switched in System Settings > General > Login Items & Extensions > Quick
+Look, and APlot leaves that choice alone.  When the separate `APlot Quick
+Look.app` of an earlier version is still there, APlot offers once to remove
+it.
+
+**An APlot that runs on your own Python** (`aplot.py`, or the `APlot.app`
+made from it) needs them beside it.
 They cannot be written in Python: they are in the separate
 `APlotQuickLook` folder, in Swift, with a script that builds and installs
-them - Xcode (free in the App Store) is all it needs:
+them - Xcode (free in the App Store) is all it needs.  They go to
+`~/Library/Application Support/APlot`, so that no second APlot appears
+among the applications:
 
     cd APlotQuickLook
     sh build.sh
@@ -42846,8 +42999,8 @@ still there.
 
 The picture is what a file manager needs to show the graph instead of a
 blank page.  The file managers do not look into an unknown container by
-themselves: a small viewer extension on macOS (the `APlotQuickLook`
-folder, see `The picture of the graph in the Finder`), a thumbnailer entry
+themselves: a small viewer extension on macOS (inside the APlot of the
+`.dmg`, or from the `APlotQuickLook` folder, see `The picture of the graph in the Finder`), a thumbnailer entry
 on Linux (installed with APlot, see `The graph files on a
 Linux desktop`) or a thumbnail handler on Windows has to be installed, and each of
 them only has to copy this one picture out.  It is drawn 2048 pixels
@@ -43166,6 +43319,7 @@ The numbers follow Semantic Versioning, `MAJOR.MINOR.PATCH` - see
 
 | Version | Date | What changed |
 | --- | --- | --- |
+| 1.16.1 | 2026-12-30 | **Quick Look is inside the APlot of the macOS `.dmg`**: the pictures of the graphs in the Finder and the Space bar preview of every diagram come with APlot, as on Linux - no second program, no Xcode.  APlot switches them on at its first start (macOS 12 or newer); `Settings > Quick Look` switches them off.  A separate `APlot Quick Look.app` of before is not needed any more, and APlot offers to remove it.  For an APlot that runs on your own Python the `APlotQuickLook` folder is still built with Xcode, but it is installed out of the Applications folder now. |
 | 1.16.0 | 2026-12-27 | **Seven more plot styles** (24 in all).  `3D Scatter` (`scatter3d`) draws x, y, z as points in space, with the view, the axes, the Z page and the colour scale of the other 3D styles; the points take the colour of their height or one colour.  `Tricontour Lines` and `Filled Tricontours` (`tricontour`, `tricontourf`) draw contours over the triangles that join the points, wherever these lie, with the settings of the colour surface and the contours; the edges of the triangles can be shown.  `Streamplot` (`streamplot`) reads x, y, u, v and draws the streamlines of the field, coloured by the speed; an uneven grid and scattered points are laid out on an even grid first.  `Box Plot` and `Violin Plot` (`boxplot`, `violinplot`) draw every column as a sample, side by side over the names of the columns.  `Error Bar (Median, upper, lower limits)` (`errorbar_limits`) reads the maximum and the minimum themselves instead of the lengths of the bar.  All of them are in Undo, the `.aplt` file, `Copy graph style`, the exported matplotlib program and the scripts (`aplot.Graph`).  On a low screen the lines of the plot style list stand closer, so that all of them show. |
 | 1.15.0 | 2026-12-25 | **The axes cross where you want them**: `Frame and origin` has a new section, `Origin`.  `Set origin` is `Automatic` (the axes on the edges of the plot area, as before) or `Custom`, which takes the value on the X axis where the Y axis stands and the value on the Y axis where the X axis stands - with `X intersects with Y axis at Y = 0` positive and negative bars stand on the two sides of the X axis.  A surface in space takes three values, the point its X, Y and Z axes run through.  The ticks, the numbers and the label move with their axis, the line stays at its value while the diagram is zoomed or gets new data, a value outside the range stands at the nearest end, and a closed frame keeps its four sides.  Undo, the `.aplt` file, `Copy graph style` and the exported matplotlib program know it too. |
 | 1.14.0 | 2026-12-23 | **Projects of other programs**: `File > Import other projects` is a submenu with `GraphPad Prism files (pzfx, prism)...` and `OriginLab project files (opj, opju)...`.  The project is read without the program: every data table or worksheet becomes a sheet (Origin's long names and units are the column names, Prism's sub-columns columns of their own), every graph a diagram with its curves, their styles, colours and symbols, the legend texts, the axis titles with their sub- and superscripts, the ranges, tick intervals and log scales, and the free labels as text boxes; a second Origin layer laid over the first is the right Y axis, Prism's mean and SD data are error bars.  A graph draws from its own sheets, glued together, when no other graph shares them; otherwise it gets a sheet with copies of its columns.  On an empty window the project is a new graph without a file (`Save` asks for a name, the other program's file is never written), beside work it is added; the first six diagrams are shown, the others wait in the `Window` menu; dropped files, the Finder and the command line import them too.  The readers (`opj_read.py`, `prism_read.py`) are written into `aplot.py`; `packaging/embed_readers.py` writes them in again after a change.  **Dates**: a column of dates (`2024-03-01`, `01.03.2024`, `3/1/2024`, `15-Nov-1998`, with a time of the day or without) is drawn on a time axis with dates at the ticks; `Axes properties` shows and takes dates, an interval of 28 or 360 days or more is whole months or years; sorting, glued sheets and the regression follow the days; Excel dates arrive as dates; the matplotlib script writes date ticks too. |
@@ -43497,6 +43651,8 @@ class App:
             # it - for this user or for every user, on a Mac and on Linux
             # alike (on a Mac that also gives it its own name in the Dock)
             self.root.after(600, self._offer_installation)
+            # the APlot of the .dmg shows the graphs in the Finder
+            self.root.after(2500, self.refresh_quicklook)
             # an APlot.app or menu entry of an older APlot that starts this
             # very file gets a copy of its own; the first start of a new
             # version says what is new; then, once a week, GitHub is asked
@@ -45132,6 +45288,79 @@ class App:
         self.install_application(first_start=True)
         return True
 
+    # -- the graphs in the Finder (macOS) ----------------------------------
+    def refresh_quicklook(self, asked=False):
+        """Set up the Quick Look extensions inside this APlot.app, once for
+        every version and place of it, and switch them when the setting has
+        changed.  `asked`: the settings were just saved, so a failure is
+        told.  True when there was something to do."""
+        extensions = quicklook_extensions()
+        if not extensions:
+            return False
+        enabled = bool(self.settings.get("quicklook", "enabled"))
+        if enabled and not self.settings.get("quicklook_state", "asked_old"):
+            self._offer_addon_removal()
+        here = f"{APP_VERSION}|{extensions[0].parents[2]}"
+        wanted = "on" if enabled else "off"
+        switched = self.settings.get("quicklook_state", "switched")
+        if wanted == switched and (
+                not enabled
+                or here == self.settings.get("quicklook_state", "installed")):
+            return False
+        # switched on already: what the user chose in the System Settings
+        # since then is left as it is
+        switch = None if wanted == switched else enabled
+
+        def done(good, error):
+            if good and error is None:
+                self.settings.set("quicklook_state", "installed", here)
+                self.settings.set("quicklook_state", "switched", wanted)
+                try:
+                    self.settings.save()
+                except OSError:
+                    pass
+            elif asked:
+                messagebox.showwarning(
+                    "Quick Look",
+                    f"macOS did not switch the Quick Look extensions of "
+                    f"{APP_NAME} {wanted}.\n\nThey can be switched in System "
+                    f"Settings > General > Login Items & Extensions > Quick "
+                    f"Look (macOS 13 and 14: Privacy & Security > "
+                    f"Extensions).  They need macOS 12 or newer.",
+                    parent=self.root)
+
+        self._in_background(lambda: set_up_quicklook(extensions, switch), done)
+        return True
+
+    def _offer_addon_removal(self):
+        """The separate APlot Quick Look.app is not needed beside an APlot
+        that has the extensions inside: offer, once, to remove it."""
+        addons = old_quicklook_addons()
+        if not addons:
+            return False                # asked when there is one some day
+        self.settings.set("quicklook_state", "asked_old", True)
+        try:
+            self.settings.save()
+        except OSError:
+            pass
+        places = "\n".join(short_path(one) for one in addons)
+        if not messagebox.askyesno(
+                "Quick Look",
+                f"{APP_NAME} now shows the graphs in the Finder and with the "
+                f"Space bar by itself.  The separate program that did it "
+                f"before is not needed any more:\n\n{places}\n\n"
+                f"Remove it?", parent=self.root):
+            return False
+        for one in addons:
+            try:
+                remove_quicklook_addon(one)
+            except OSError as error:
+                messagebox.showwarning(
+                    "Quick Look", f"{short_path(one)} could not be removed: "
+                    f"{error}\n\nIt can be moved to the Trash in the Finder.",
+                    parent=self.root)
+        return True
+
     # -- new versions ------------------------------------------------------
     def _in_background(self, work, done):
         """`work()` in a thread of its own - the network must never freeze
@@ -45429,6 +45658,7 @@ class App:
                 self._cancel_auto_update()
         self.root.geometry(f"{self.settings.get('window', 'main_width')}x"
                            f"{self.settings.get('window', 'main_height')}")
+        self.refresh_quicklook(asked=True)
         messagebox.showinfo(
             "Settings",
             "The settings have been saved and will be used at the next start "
