@@ -136,7 +136,7 @@ BatchExportDialog        File > Batch export from template...
 
 Version
 -------
-1.16.1 (2026-12-30) - see `APP_VERSION` below and VERSION_HISTORY.md (the
+1.16.2 (2026-12-31) - see `APP_VERSION` below and VERSION_HISTORY.md (the
 same text as VERSION_HISTORY in this file).  Numbers follow Semantic Versioning: MAJOR.MINOR.PATCH.
 
 Developer
@@ -370,8 +370,8 @@ APP_WM_CLASS = "Aplot"
 # Each release also gets a line in VERSION_HISTORY (and VERSION_HISTORY.md), the
 # date below, the same number in the description at the top of this file -
 # and, with git, a tag: `git tag -a v1.0.0 -m "APlot 1.0.0"`.
-APP_VERSION = "1.16.1"
-APP_VERSION_DATE = "2026-12-30"
+APP_VERSION = "1.16.2"
+APP_VERSION_DATE = "2026-12-31"
 __version__ = APP_VERSION
 # The Quick Look extensions of a Mac (the APlotQuickLook folder) have their
 # own number: it is raised only when that folder changes, so an update of
@@ -21720,6 +21720,9 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         self.error_partner_low: dict = {}
         self.lines: list[Line2D] = []
         self.series: dict = {}          # Y column name -> curve
+        # the look of the curves whose column was unticked: Y column name ->
+        # `series_entry`; a column ticked again gets it back
+        self.hidden_looks: dict = {}
         self.x_col = str(df.columns[0]) if len(df.columns) else ""
         self._auto_x_label = self.x_col   # the label as long as it is not renamed
         self.legends: dict = {}         # Y column name -> its own legend box
@@ -29387,6 +29390,33 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         line.remove()
         return True
 
+    def take_out(self, column):
+        """A curve that is ticked again looks as it did when it was unticked.
+
+        Its side of the Y axis is what the boxes of the sheet say now.
+        """
+        entry = self.hidden_looks.pop(str(column), None)
+        if entry is None or column not in self.series:
+            return False
+        self._color_index -= 1     # it needs no new colour of the sequence
+        self.dress_series(column, entry, len(self.series) - 1)
+        self.series[column].set_visible(entry.get("visible", True))
+        self.refresh_series_visuals(column)
+        if entry.get("z") is not None:
+            self.set_series_zorder(column, float(entry["z"]))
+        return True
+
+    def rename_hidden_look(self, old, new):
+        """The column of a curve that is switched off has a new name."""
+        entry = self.hidden_looks.pop(str(old), None)
+        if entry is None:
+            return False
+        if entry.get("auto_label"):
+            entry["label"] = str(new)
+        entry["column"] = str(new)
+        self.hidden_looks[str(new)] = entry
+        return True
+
     def update_data(self, df, layout=None):
         """Replace the plotted values but keep every style setting.
 
@@ -29424,12 +29454,14 @@ class PlotWindow(AfterGuard, tk.Toplevel):
                 # it becomes one as soon as a value is typed into it
                 if len(x) and bool(np.isfinite(y).any()):
                     self._create_line(x, y, y_col, x_col, side)
+                    self.take_out(y_col)
             else:
                 line.set_data(x, y)
                 self.move_series(y_col, side)
                 self.refresh_series_visuals(y_col)
 
         for y_col in [name for name in self.series if name not in curves]:
+            self.hidden_looks[str(y_col)] = copy.deepcopy(self.series_entry(y_col))
             self.remove_series(y_col)
 
         # the curves follow the order of the columns, so a column that is
@@ -31023,6 +31055,48 @@ class PlotWindow(AfterGuard, tk.Toplevel):
         return out
 
     # -- saving / restoring the whole diagram ------------------------------
+    def series_entry(self, y_col):
+        """Everything that makes one curve look the way it looks."""
+        line = self.series[y_col]
+        state = self.legend_state.get(y_col) or self.default_legend_state(0)
+        return {
+            "column": str(y_col), "label": line.get_label(),
+            "axis": self.series_side(y_col),
+            "plot_style": self.series_style.get(y_col, self.plot_style),
+            "bar_cfg": dict(self.bar_cfg.get(y_col, {})),
+            "error_cfg": dict(self.error_cfg.get(y_col, {})),
+            "histogram_cfg": dict(self.histogram_cfg.get(y_col, {})),
+            "stairs_cfg": dict(self.stairs_cfg.get(y_col, {})),
+            "hist2d_cfg": dict(self.hist2d_cfg.get(y_col, {})),
+            "surface_cfg": dict(self.surface_cfg.get(y_col, {})),
+            "sample_cfg": dict(self.sample_cfg.get(y_col, {})),
+            "pie_cfg": dict(self.pie_cfg.get(y_col, {})),
+            "legend_pos": [float(state["pos"][0]), float(state["pos"][1])],
+            # still where the program put it: it may be stacked again
+            "legend_auto": bool(self.legend_is_auto(state)),
+            "legend_loc": state["loc"], "legend_size": int(state["size"]),
+            "legend_weight": normalize_weight(state.get("weight")),
+            "legend_style": normalize_fontstyle(state.get("style")),
+            "legend_underline": bool(state.get("underline", False)),
+            "legend_color": safe_hex(state.get("color", "#000000"), "#000000"),
+            "legend_edge": state.get("edge", "#000000"),
+            "legend_face": state.get("face", "#ffffff"),
+            "legend_locked": bool(state.get("locked", False)),
+            "fill": dict(self.fill_state.get(y_col)
+                         or self.default_fill_state(self.settings.section("plot"))),
+            "auto_label": line.get_label() == getattr(line, "aplot_series", None),
+            "color": store_color(line.get_color()),
+            "linestyle": str(line.get_linestyle()),
+            "linewidth": float(line.get_linewidth()),
+            "marker": str(line.get_marker()),
+            "markersize": float(line.get_markersize()),
+            "markerfacecolor": store_color(line.get_markerfacecolor()),
+            "markeredgecolor": store_color(line.get_markeredgecolor()),
+            "markeredgewidth": float(line.get_markeredgewidth()),
+            "visible": bool(line.get_visible()),
+            "z": float(self.object_z("series", y_col) or Z_DEFAULT["series"]),
+        }
+
     def to_state(self):
         """Everything that makes this diagram look the way it looks."""
         axes = {}
@@ -31057,46 +31131,7 @@ class PlotWindow(AfterGuard, tk.Toplevel):
                 "ends_on_ticks": self.ends_on_ticks(which),
                 "grid": dict(cfg["grid"]),
             }
-        series = []
-        for y_col, line in self.series.items():
-            state = self.legend_state.get(y_col) or self.default_legend_state(0)
-            series.append({
-                "column": str(y_col), "label": line.get_label(),
-                "axis": self.series_side(y_col),
-                "plot_style": self.series_style.get(y_col, self.plot_style),
-                "bar_cfg": dict(self.bar_cfg.get(y_col, {})),
-                "error_cfg": dict(self.error_cfg.get(y_col, {})),
-                "histogram_cfg": dict(self.histogram_cfg.get(y_col, {})),
-                "stairs_cfg": dict(self.stairs_cfg.get(y_col, {})),
-                "hist2d_cfg": dict(self.hist2d_cfg.get(y_col, {})),
-                "surface_cfg": dict(self.surface_cfg.get(y_col, {})),
-                "sample_cfg": dict(self.sample_cfg.get(y_col, {})),
-                "pie_cfg": dict(self.pie_cfg.get(y_col, {})),
-                "legend_pos": [float(state["pos"][0]), float(state["pos"][1])],
-                # still where the program put it: it may be stacked again
-                "legend_auto": bool(self.legend_is_auto(state)),
-                "legend_loc": state["loc"], "legend_size": int(state["size"]),
-                "legend_weight": normalize_weight(state.get("weight")),
-                "legend_style": normalize_fontstyle(state.get("style")),
-                "legend_underline": bool(state.get("underline", False)),
-                "legend_color": safe_hex(state.get("color", "#000000"), "#000000"),
-                "legend_edge": state.get("edge", "#000000"),
-                "legend_face": state.get("face", "#ffffff"),
-                "legend_locked": bool(state.get("locked", False)),
-                "fill": dict(self.fill_state.get(y_col)
-                             or self.default_fill_state(self.settings.section("plot"))),
-                "auto_label": line.get_label() == getattr(line, "aplot_series", None),
-                "color": store_color(line.get_color()),
-                "linestyle": str(line.get_linestyle()),
-                "linewidth": float(line.get_linewidth()),
-                "marker": str(line.get_marker()),
-                "markersize": float(line.get_markersize()),
-                "markerfacecolor": store_color(line.get_markerfacecolor()),
-                "markeredgecolor": store_color(line.get_markeredgecolor()),
-                "markeredgewidth": float(line.get_markeredgewidth()),
-                "visible": bool(line.get_visible()),
-                "z": float(self.object_z("series", y_col) or Z_DEFAULT["series"]),
-            })
+        series = [self.series_entry(name) for name in self.series]
         return {
             "geometry": self.geometry(),
             # which point of the page is in the middle of the window: the
@@ -31163,6 +31198,9 @@ class PlotWindow(AfterGuard, tk.Toplevel):
                        if len(grp) >= 2],
             "axes": axes,
             "series": series,
+            # the look of the curves that are switched off in the sheet
+            "hidden_series": [copy.deepcopy(entry)
+                              for entry in self.hidden_looks.values()],
             "x_side": self.x_side,
             "y_both": bool(getattr(self, "y_both", False)),
             # the view of a surface in space
@@ -31175,6 +31213,73 @@ class PlotWindow(AfterGuard, tk.Toplevel):
             "error_partner_low": {str(mean): str(low) for mean, low
                                   in self.error_partner_low.items()},
         }
+
+    def dress_series(self, column, entry, index=0):
+        """Give one curve the look of its `series_entry`.
+
+        The side of the Y axis, whether it is shown and its place in the
+        stack are left to the caller, as is drawing its parts again.
+        """
+        line = self.series[column]
+        saved = self.default_legend_state(index)
+        position = entry.get("legend_pos")
+        self.legend_state[column] = {
+            "pos": tuple(position) if position else saved["pos"],
+            "loc": entry.get("legend_loc", saved["loc"]),
+            "size": int(entry.get("legend_size", saved["size"])),
+            "weight": normalize_weight(entry.get("legend_weight", saved.get("weight"))),
+            "style": normalize_fontstyle(entry.get("legend_style", saved.get("style"))),
+            "underline": bool(entry.get("legend_underline", False)),
+            "color": entry.get("legend_color", saved["color"]),
+            "edge": entry.get("legend_edge", saved["edge"]),
+            "face": entry.get("legend_face", saved["face"]),
+            "locked": bool(entry.get("legend_locked", False)),
+        }
+        # placed by the program, or by hand?  A file of 1.9.1 and
+        # before does not say: a box exactly on the old stack was
+        # never moved
+        placed = entry.get("legend_auto")
+        if placed is None:
+            placed = (not position) or legend_on_grid(
+                position, self.legend_state[column]["loc"])
+        if placed:
+            self._mark_legend_auto(self.legend_state[column])
+        else:
+            self.legend_state[column].pop("auto", None)
+        fill = entry.get("fill")
+        if fill:
+            self.fill_state[column] = {
+                **self.default_fill_state(self.settings.section("plot")), **fill}
+        if "plot_style" in entry:
+            self.series_style[column] = entry["plot_style"]
+        if "bar_cfg" in entry:
+            self.bar_cfg[column] = dict(entry["bar_cfg"])
+        if "error_cfg" in entry:
+            self.error_cfg[column] = dict(entry["error_cfg"])
+        if "histogram_cfg" in entry:
+            self.histogram_cfg[column] = dict(entry["histogram_cfg"])
+        if "stairs_cfg" in entry:
+            self.stairs_cfg[column] = dict(entry["stairs_cfg"])
+        if "hist2d_cfg" in entry:
+            self.hist2d_cfg[column] = dict(entry["hist2d_cfg"])
+        if "surface_cfg" in entry:
+            self.surface_cfg[column] = dict(entry["surface_cfg"])
+        if "sample_cfg" in entry:
+            self.sample_cfg[column] = dict(entry["sample_cfg"])
+        if "pie_cfg" in entry:
+            self.pie_cfg[column] = dict(entry["pie_cfg"])
+        line.set_label(entry.get("label", line.get_label()))
+        line.set_color(entry.get("color", line.get_color()))
+        line.set_linestyle(entry.get("linestyle", line.get_linestyle()))
+        line.set_linewidth(entry.get("linewidth", line.get_linewidth()))
+        line.set_marker(entry.get("marker", line.get_marker()))
+        line.set_markersize(entry.get("markersize", line.get_markersize()))
+        line.set_markerfacecolor(entry.get("markerfacecolor",
+                                           line.get_markerfacecolor()))
+        line.set_markeredgecolor(entry.get("markeredgecolor",
+                                           line.get_markeredgecolor()))
+        line.set_markeredgewidth(entry.get("markeredgewidth",
+                                           line.get_markeredgewidth()))
 
     def apply_state(self, state, place=True):
         """Rebuild the appearance stored by to_state().
@@ -31250,6 +31355,14 @@ class PlotWindow(AfterGuard, tk.Toplevel):
             wanted = set(found.values())
             for column in [name for name in self.series if name not in wanted]:
                 self.remove_series(column)
+            hidden = state.get("hidden_series")
+            if hidden is not None:
+                # ... and a curve of the step that the sheet has switched
+                # off since then waits with the look it had
+                self.hidden_looks = {
+                    str(entry.get("column")): copy.deepcopy(entry)
+                    for entry in [*hidden, *saved_series]
+                    if entry.get("column") not in found}
 
         for index, entry in enumerate(saved_series or []):
             column = found.get(entry.get("column"))
@@ -31258,65 +31371,7 @@ class PlotWindow(AfterGuard, tk.Toplevel):
                 continue
             self.move_series(column, entry.get("axis", "left"))
             self.layout.setdefault("y", {})[str(column)] = self.series_side(column)
-            saved = self.default_legend_state(index)
-            position = entry.get("legend_pos")
-            self.legend_state[column] = {
-                "pos": tuple(position) if position else saved["pos"],
-                "loc": entry.get("legend_loc", saved["loc"]),
-                "size": int(entry.get("legend_size", saved["size"])),
-                "weight": normalize_weight(entry.get("legend_weight", saved.get("weight"))),
-                "style": normalize_fontstyle(entry.get("legend_style", saved.get("style"))),
-                "underline": bool(entry.get("legend_underline", False)),
-                "color": entry.get("legend_color", saved["color"]),
-                "edge": entry.get("legend_edge", saved["edge"]),
-                "face": entry.get("legend_face", saved["face"]),
-                "locked": bool(entry.get("legend_locked", False)),
-            }
-            # placed by the program, or by hand?  A file of 1.9.1 and
-            # before does not say: a box exactly on the old stack was
-            # never moved
-            placed = entry.get("legend_auto")
-            if placed is None:
-                placed = (not position) or legend_on_grid(
-                    position, self.legend_state[column]["loc"])
-            if placed:
-                self._mark_legend_auto(self.legend_state[column])
-            else:
-                self.legend_state[column].pop("auto", None)
-            fill = entry.get("fill")
-            if fill:
-                self.fill_state[column] = {
-                    **self.default_fill_state(self.settings.section("plot")), **fill}
-            if "plot_style" in entry:
-                self.series_style[column] = entry["plot_style"]
-            if "bar_cfg" in entry:
-                self.bar_cfg[column] = dict(entry["bar_cfg"])
-            if "error_cfg" in entry:
-                self.error_cfg[column] = dict(entry["error_cfg"])
-            if "histogram_cfg" in entry:
-                self.histogram_cfg[column] = dict(entry["histogram_cfg"])
-            if "stairs_cfg" in entry:
-                self.stairs_cfg[column] = dict(entry["stairs_cfg"])
-            if "hist2d_cfg" in entry:
-                self.hist2d_cfg[column] = dict(entry["hist2d_cfg"])
-            if "surface_cfg" in entry:
-                self.surface_cfg[column] = dict(entry["surface_cfg"])
-            if "sample_cfg" in entry:
-                self.sample_cfg[column] = dict(entry["sample_cfg"])
-            if "pie_cfg" in entry:
-                self.pie_cfg[column] = dict(entry["pie_cfg"])
-            line.set_label(entry.get("label", line.get_label()))
-            line.set_color(entry.get("color", line.get_color()))
-            line.set_linestyle(entry.get("linestyle", line.get_linestyle()))
-            line.set_linewidth(entry.get("linewidth", line.get_linewidth()))
-            line.set_marker(entry.get("marker", line.get_marker()))
-            line.set_markersize(entry.get("markersize", line.get_markersize()))
-            line.set_markerfacecolor(entry.get("markerfacecolor",
-                                               line.get_markerfacecolor()))
-            line.set_markeredgecolor(entry.get("markeredgecolor",
-                                               line.get_markeredgecolor()))
-            line.set_markeredgewidth(entry.get("markeredgewidth",
-                                               line.get_markeredgewidth()))
+            self.dress_series(column, entry, index)
             if str(column) in mistaken \
                     and self.series_style.get(column) in ERROR_STYLES:
                 self.series_style[column] = "line"
@@ -34127,7 +34182,7 @@ class PlotWindow(AfterGuard, tk.Toplevel):
     # -- the style of the whole graph, copied onto another graph ----------
     # what is not style but this graph's own content: kept as it is
     STYLE_SKIP = ("geometry", "view", "shapes", "arrows", "notes",
-                  "error_partner", "error_partner_low",
+                  "error_partner", "error_partner_low", "hidden_series",
                   # locks and groups name objects of this graph, not a look
                   "locked_texts", "groups")
     # what a curve keeps of its own when it takes the style of the curve
@@ -38716,7 +38771,7 @@ It also answers a few questions on the command line:
 
 ## Version
 
-This is **APlot 1.16.1 (2026-12-30)**.  The number is written in one place
+This is **APlot 1.16.2 (2026-12-31)**.  The number is written in one place
 only, `APP_VERSION` near the top of `aplot.py` (with `APP_VERSION_DATE`
 beside it); the About window, `python3 aplot.py --version`, APlot.app on a
 Mac and every saved `.aplt` file (`application_version` in
@@ -38919,9 +38974,9 @@ Installing them:
   first start the Finder shows the picture of every graph, and the Space
   bar every diagram (macOS 12 or newer; `Settings > Quick Look` switches
   them off).
-* **.deb**: `sudo apt install ./aplot_1.16.1_amd64.deb` (a double click
+* **.deb**: `sudo apt install ./aplot_1.16.2_amd64.deb` (a double click
   opens it in the software installer too).  **.rpm**: `sudo dnf install
-  ./aplot-1.16.1-1.x86_64.rpm` (openSUSE: `sudo zypper install
+  ./aplot-1.16.2-1.x86_64.rpm` (openSUSE: `sudo zypper install
   --allow-unsigned-rpm ...`).  APlot is then in the applications menu,
   `aplot` starts it in a terminal, and the graph files have their icon and
   picture; it lives in `/usr/lib/aplot`, and even the thumbnailer runs on
@@ -38985,8 +39040,8 @@ updated with the newest `aplot.py` of the `main` branch, as always.
   the `.rpm` on Fedora and the `.msi` on Windows and tests each, and only
   then publishes the release with every package at once:
 
-        git tag -a v1.16.1 -m "APlot 1.16.1"
-        git push origin v1.16.1
+        git tag -a v1.16.2 -m "APlot 1.16.2"
+        git push origin v1.16.2
 
   (`Actions > Packages > Run workflow` builds and tests everything without
   a release; the packages are then downloads of that run.)  The releases
@@ -40415,7 +40470,8 @@ The rules are simple:
   volts - readable in one diagram.
 * `Plot` opens a diagram of the ticked columns, and `Update plot` follows
   every change: a column that was unticked disappears, one that is ticked
-  again comes back, and moving the tick from `y_L` to `y_R` (tick `y_R`,
+  again comes back **with the look it had** (colour, line style, marker,
+  filling, legend text; the saved graph remembers it too), and moving the tick from `y_L` to `y_R` (tick `y_R`,
   then untick `y_L`) **moves that curve to the other scale** while it keeps
   its colour, its line style and its legend box.
 * with nothing ticked the program says so instead of drawing an empty
@@ -43370,6 +43426,7 @@ The numbers follow Semantic Versioning, `MAJOR.MINOR.PATCH` - see
 
 | Version | Date | What changed |
 | --- | --- | --- |
+| 1.16.2 | 2026-12-31 | **A curve that is switched off and on keeps its look**: unticking the `y_L` / `y_R` box of a column and ticking it again - or taking the untick back with Undo - brings the curve back with its colour, line style, marker, filling, error bars, legend text and its place among the other curves.  Before, it came back as a new curve with the default look.  The look is kept in the `.aplt` file, so the curve can be switched on again after the graph was closed and opened. |
 | 1.16.1 | 2026-12-30 | **Quick Look is inside the APlot of the macOS `.dmg`**: the pictures of the graphs in the Finder and the Space bar preview of every diagram come with APlot, as on Linux - no second program, no Xcode.  APlot switches them on at its first start (macOS 12 or newer); `Settings > Quick Look` switches them off.  A separate `APlot Quick Look.app` of before is not needed any more, and APlot offers to remove it.  For an APlot that runs on your own Python the `APlotQuickLook` folder is still built with Xcode, but it is installed out of the Applications folder now.  **Several fits over an error bar diagram**: when the median, the maximum and the minimum were fitted together, only the first fit was drawn - the other two were read as its error bars.  Every ticked column of a `Fit` sheet is a line of its own now, and its `y_L` / `y_R` boxes switch it off and on; graphs saved before are read right as well. |
 | 1.16.0 | 2026-12-27 | **Seven more plot styles** (24 in all).  `3D Scatter` (`scatter3d`) draws x, y, z as points in space, with the view, the axes, the Z page and the colour scale of the other 3D styles; the points take the colour of their height or one colour.  `Tricontour Lines` and `Filled Tricontours` (`tricontour`, `tricontourf`) draw contours over the triangles that join the points, wherever these lie, with the settings of the colour surface and the contours; the edges of the triangles can be shown.  `Streamplot` (`streamplot`) reads x, y, u, v and draws the streamlines of the field, coloured by the speed; an uneven grid and scattered points are laid out on an even grid first.  `Box Plot` and `Violin Plot` (`boxplot`, `violinplot`) draw every column as a sample, side by side over the names of the columns.  `Error Bar (Median, upper, lower limits)` (`errorbar_limits`) reads the maximum and the minimum themselves instead of the lengths of the bar.  All of them are in Undo, the `.aplt` file, `Copy graph style`, the exported matplotlib program and the scripts (`aplot.Graph`).  On a low screen the lines of the plot style list stand closer, so that all of them show. |
 | 1.15.0 | 2026-12-25 | **The axes cross where you want them**: `Frame and origin` has a new section, `Origin`.  `Set origin` is `Automatic` (the axes on the edges of the plot area, as before) or `Custom`, which takes the value on the X axis where the Y axis stands and the value on the Y axis where the X axis stands - with `X intersects with Y axis at Y = 0` positive and negative bars stand on the two sides of the X axis.  A surface in space takes three values, the point its X, Y and Z axes run through.  The ticks, the numbers and the label move with their axis, the line stays at its value while the diagram is zoomed or gets new data, a value outside the range stands at the nearest end, and a closed frame keeps its four sides.  Undo, the `.aplt` file, `Copy graph style` and the exported matplotlib program know it too. |
@@ -43831,6 +43888,11 @@ class App:
         table.fit_sheet = True
         self.notebook.select(source + 1)
         self._follow_active_tab()
+        for window in self.open_windows():     # new curves, not old ones
+            if source + 1 in self.tab_chain(self.window_tab(window)):
+                for column in frame.columns:   # that are ticked again
+                    window.hidden_looks.pop(str(column), None)
+                    window.hidden_looks.pop(f"{column} ({title})", None)
         if plot:
             # the new sheet is glued to the one that was fitted, so the
             # diagrams of that sheet now draw the fitted curve as well -
@@ -47652,9 +47714,18 @@ class App:
             at = at_column
         else:
             at = at_column + 1
+        # a new column is a new curve, even when it takes the name of one
+        # that was deleted: it does not get the look of that one
+        index = self.active_tab_index
+        title = str(self.notebook.tab(index, "text"))
+        forget = [window for window in self.open_windows()
+                  if index in self.tab_chain(self.window_tab(window))]
         if not self.table.insert_column(name, at):
             messagebox.showerror("Error", "This column already exists.")
             return False
+        for window in forget:
+            if window.hidden_looks.pop(f"{name} ({title})", None) is None:
+                window.hidden_looks.pop(str(name), None)
         return True
 
     def _column_renamed(self, old, new, index, table=None):
@@ -47694,8 +47765,11 @@ class App:
                 continue
             if len(chain) == 1:            # the names are the sheet's own
                 window.rename_reference(old, new)   # a Z column, say
-            if new not in names:
-                continue                   # not drawn from this sheet at all
+            if new not in names:           # switched off: only its look waits
+                title = str(self.notebook.tab(sheet, "text"))
+                window.rename_hidden_look(f"{old} ({title})", f"{new} ({title})") \
+                    or window.rename_hidden_look(old, new)
+                continue
             drawn_new = names[new]
             # ...and the name it was drawn under before: worked out the same
             # way, as if the column were still called what it was
